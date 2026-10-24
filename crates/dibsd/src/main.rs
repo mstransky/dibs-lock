@@ -1,0 +1,314 @@
+//! `dibsd` — single-node server around `dibs-core`.
+//!
+//! Wire protocol: newline-delimited JSON over TCP (see `docs/protocol.md`).
+//! State lives in memory; a snapshot is written atomically to `--data` when it
+//! changed, and loaded on start. Raft replication (milestone 2) replaces the
+//! snapshot-only durability with a replicated log; the engine is unchanged.
+
+use dibs_core::{Command, Config, Engine, Event, Millis};
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
+
+type ConnId = u64;
+
+struct Opts {
+    listen: String,
+    data: Option<PathBuf>,
+    tick_ms: u64,
+    snapshot_ms: u64,
+    config: Config,
+}
+
+fn parse_opts() -> Result<Opts, String> {
+    let mut o = Opts {
+        listen: "127.0.0.1:7878".into(),
+        data: None,
+        tick_ms: 50,
+        snapshot_ms: 1_000,
+        config: Config::default(),
+    };
+    let mut args = std::env::args().skip(1);
+    while let Some(flag) = args.next() {
+        let mut val = || args.next().ok_or_else(|| format!("{flag} needs a value"));
+        let num = |s: String| s.parse::<u64>().map_err(|e| format!("{flag}: {e}"));
+        match flag.as_str() {
+            "--listen" => o.listen = val()?,
+            "--data" => o.data = Some(val()?.into()),
+            "--tick-ms" => o.tick_ms = num(val()?)?,
+            "--snapshot-ms" => o.snapshot_ms = num(val()?)?,
+            "--cutin-cap-ms" => o.config.cutin_cap_ms = num(val()?)?,
+            "--outcome-ttl-ms" => o.config.outcome_ttl_ms = num(val()?)?,
+            "--max-queue" => o.config.max_queue = num(val()?)? as usize,
+            "-h" | "--help" => {
+                println!(
+                    "dibsd [--listen ADDR] [--data DIR] [--tick-ms N] [--snapshot-ms N]\n      \
+                     [--cutin-cap-ms N] [--outcome-ttl-ms N] [--max-queue N]"
+                );
+                std::process::exit(0);
+            }
+            other => return Err(format!("unknown flag {other}")),
+        }
+    }
+    Ok(o)
+}
+
+fn now_ms() -> Millis {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as Millis)
+        .unwrap_or(0)
+}
+
+#[derive(Default)]
+struct Hub {
+    engine: Engine,
+    dirty: bool,
+    next_conn: ConnId,
+    conns: HashMap<ConnId, UnboundedSender<String>>,
+    subs: HashMap<String, HashSet<ConnId>>,
+}
+
+impl Hub {
+    fn publish(&self, events: &[Event]) {
+        for e in events {
+            let Some(ids) = self.subs.get(e.key()) else {
+                continue;
+            };
+            let line = serde_json::to_string(e).expect("events serialize");
+            for id in ids {
+                if let Some(tx) = self.conns.get(id) {
+                    let _ = tx.send(line.clone());
+                }
+            }
+        }
+    }
+
+    fn subscribe(&mut self, key: &str, conn: ConnId) {
+        self.subs.entry(key.to_owned()).or_default().insert(conn);
+    }
+
+    fn unsubscribe(&mut self, key: &str, conn: ConnId) {
+        if let Some(set) = self.subs.get_mut(key) {
+            set.remove(&conn);
+            if set.is_empty() {
+                self.subs.remove(key);
+            }
+        }
+    }
+
+    fn drop_conn(&mut self, conn: ConnId) {
+        self.conns.remove(&conn);
+        self.subs.retain(|_, set| {
+            set.remove(&conn);
+            !set.is_empty()
+        });
+    }
+
+    /// Handle one request line; returns the reply line.
+    fn handle(&mut self, conn: ConnId, line: &str) -> Value {
+        let req: Value = match serde_json::from_str(line) {
+            Ok(v) => v,
+            Err(e) => {
+                return json!({"result": "error", "code": "bad_request", "message": e.to_string()})
+            }
+        };
+        let id = req.get("id").cloned().unwrap_or(Value::Null);
+        let op = req.get("op").and_then(Value::as_str).unwrap_or("");
+        let key = req.get("key").and_then(Value::as_str).map(str::to_owned);
+        let mut reply = match (op, key) {
+            ("ping", _) => json!({"result": "ok", "now": now_ms()}),
+            ("status", Some(k)) => json!({"result": "status", "record": self.engine.status(&k)}),
+            ("outcome", _) => {
+                let ik = req
+                    .get("idempotency_key")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                json!({"result": "outcome", "outcome": self.engine.outcome(ik)})
+            }
+            ("watch", Some(k)) => {
+                self.subscribe(&k, conn);
+                json!({"result": "ok"})
+            }
+            ("unwatch", Some(k)) => {
+                self.unsubscribe(&k, conn);
+                json!({"result": "ok"})
+            }
+            _ => match serde_json::from_value::<Command>(req) {
+                Ok(cmd) => {
+                    if let Command::Acquire { key, .. } = &cmd {
+                        // Holding or waiting is itself a subscription.
+                        let k = key.clone();
+                        self.subscribe(&k, conn);
+                    }
+                    let (reply, events) = self.engine.apply(cmd, now_ms());
+                    self.dirty = true;
+                    // Reply goes out before the events it caused.
+                    let mut r = serde_json::to_value(reply).expect("replies serialize");
+                    r["id"] = id.clone();
+                    if let Some(tx) = self.conns.get(&conn) {
+                        let _ = tx.send(r.to_string());
+                    }
+                    self.publish(&events);
+                    return Value::Null;
+                }
+                Err(e) => {
+                    json!({"result": "error", "code": "bad_request", "message": e.to_string()})
+                }
+            },
+        };
+        reply["id"] = id;
+        reply
+    }
+}
+
+async fn serve_conn(hub: Arc<Mutex<Hub>>, stream: TcpStream) {
+    let _ = stream.set_nodelay(true);
+    let (rd, mut wr) = stream.into_split();
+    let (tx, mut rx) = unbounded_channel::<String>();
+    let conn = {
+        let mut h = hub.lock().unwrap();
+        h.next_conn += 1;
+        let id = h.next_conn;
+        h.conns.insert(id, tx.clone());
+        id
+    };
+    let writer = tokio::spawn(async move {
+        while let Some(mut line) = rx.recv().await {
+            line.push('\n');
+            // Coalesce whatever else is already queued into one write.
+            while let Ok(mut more) = rx.try_recv() {
+                more.push('\n');
+                line.push_str(&more);
+            }
+            if wr.write_all(line.as_bytes()).await.is_err() {
+                break;
+            }
+        }
+    });
+    let mut lines = BufReader::new(rd).lines();
+    while let Ok(Some(line)) = lines.next_line().await {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let reply = hub.lock().unwrap().handle(conn, &line);
+        if !reply.is_null() {
+            let _ = tx.send(reply.to_string());
+        }
+    }
+    hub.lock().unwrap().drop_conn(conn);
+    drop(tx);
+    let _ = writer.await;
+}
+
+fn snapshot_path(dir: &std::path::Path) -> PathBuf {
+    dir.join("dibs.snapshot.json")
+}
+
+fn load(dir: &std::path::Path, config: Config) -> Engine {
+    match std::fs::read(snapshot_path(dir)) {
+        Ok(bytes) => match serde_json::from_slice::<Engine>(&bytes) {
+            Ok(mut e) => {
+                e.config = config;
+                eprintln!("dibsd: loaded snapshot with {} active keys", e.len());
+                e
+            }
+            Err(err) => {
+                eprintln!("dibsd: ignoring unreadable snapshot: {err}");
+                Engine::new(config)
+            }
+        },
+        Err(_) => Engine::new(config),
+    }
+}
+
+fn save(dir: &std::path::Path, engine: &Engine) -> std::io::Result<()> {
+    let tmp = dir.join("dibs.snapshot.json.tmp");
+    let bytes = serde_json::to_vec(engine).map_err(std::io::Error::other)?;
+    {
+        let mut f = std::fs::File::create(&tmp)?;
+        std::io::Write::write_all(&mut f, &bytes)?;
+        f.sync_all()?;
+    }
+    std::fs::rename(tmp, snapshot_path(dir))
+}
+
+#[tokio::main]
+async fn main() {
+    let opts = match parse_opts() {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("dibsd: {e}");
+            std::process::exit(2);
+        }
+    };
+    let engine = match &opts.data {
+        Some(dir) => {
+            std::fs::create_dir_all(dir).expect("create data dir");
+            load(dir, opts.config.clone())
+        }
+        None => Engine::new(opts.config.clone()),
+    };
+    let hub = Arc::new(Mutex::new(Hub {
+        engine,
+        ..Default::default()
+    }));
+
+    {
+        let hub = hub.clone();
+        let every = Duration::from_millis(opts.tick_ms.max(1));
+        tokio::spawn(async move {
+            let mut iv = tokio::time::interval(every);
+            loop {
+                iv.tick().await;
+                let mut h = hub.lock().unwrap();
+                let (_, events) = h.engine.apply(Command::Tick, now_ms());
+                if !events.is_empty() {
+                    h.dirty = true;
+                    h.publish(&events);
+                }
+            }
+        });
+    }
+
+    if let Some(dir) = opts.data.clone() {
+        let hub = hub.clone();
+        let every = Duration::from_millis(opts.snapshot_ms.max(10));
+        tokio::spawn(async move {
+            let mut iv = tokio::time::interval(every);
+            loop {
+                iv.tick().await;
+                let snap = {
+                    let mut h = hub.lock().unwrap();
+                    if !h.dirty {
+                        continue;
+                    }
+                    h.dirty = false;
+                    h.engine.clone()
+                };
+                let dir = dir.clone();
+                let res = tokio::task::spawn_blocking(move || save(&dir, &snap)).await;
+                if !matches!(res, Ok(Ok(()))) {
+                    eprintln!("dibsd: snapshot failed: {res:?}");
+                    hub.lock().unwrap().dirty = true;
+                }
+            }
+        });
+    }
+
+    let listener = TcpListener::bind(&opts.listen).await.expect("bind");
+    eprintln!("dibsd: listening on {}", opts.listen);
+    loop {
+        match listener.accept().await {
+            Ok((stream, _)) => {
+                tokio::spawn(serve_conn(hub.clone(), stream));
+            }
+            Err(e) => eprintln!("dibsd: accept failed: {e}"),
+        }
+    }
+}

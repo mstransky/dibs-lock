@@ -1,0 +1,27 @@
+# CLAUDE.md
+
+Orientation for agents working in this repo.
+
+## What this is
+Dibs is a standalone, HA, in-memory ownership + FIFO-queue service for records
+edited by humans, AI agents and jobs. Read these in order:
+1. `README.md`
+2. `docs/design.md` (rules 1–11)
+3. `docs/protocol.md`
+4. `docs/decisions/`
+
+## Layout
+- `crates/dibs-core` is the pure state machine. **No I/O, no clock, no async**
+  (ADR 0001). Every behaviour change needs a test in `src/tests.rs`.
+- `crates/dibsd` is the server: TCP/NDJSON, ticker, snapshots, and Raft later.
+- `sdk/{typescript,dotnet,python}` are the clients (not started).
+- `docs/roadmap.md` is the work items, each with a "Done when" acceptance check.
+
+## Rules
+- `cargo fmt`, `cargo clippy --all-targets` (0 warnings) and `cargo test` must
+  pass before commit.
+- Never put correctness on Dibs. The caller's version check stays mandatory (ADR 0003).
+- Time comes from the leader and never goes backwards (ADR 0002).
+- If you change the protocol, update `docs/protocol.md` in the same change.
+- Keep the text generic. Name no employer, customer, or product the design
+  came from.
