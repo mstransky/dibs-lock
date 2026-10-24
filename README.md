@@ -59,6 +59,12 @@ cargo run --release -p dibsd -- --listen 127.0.0.1:7878 --data ./data
 Full wire format: [docs/protocol.md](docs/protocol.md). Model and rules:
 [docs/design.md](docs/design.md).
 
+## Origin
+
+The idea came about while I was building a system for OSA, where humans and AI
+agents edit the same records. Dibs is a separate, generic component, and none
+of that system's code or data is part of it.
+
 ## License
 
 Apache-2.0 (intended). Private until the author decides otherwise.

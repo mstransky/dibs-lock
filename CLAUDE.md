@@ -23,5 +23,6 @@ edited by humans, AI agents and jobs. Read these in order:
 - Never put correctness on Dibs. The caller's version check stays mandatory (ADR 0003).
 - Time comes from the leader and never goes backwards (ADR 0002).
 - If you change the protocol, update `docs/protocol.md` in the same change.
-- Keep the text generic. Name no employer, customer, or product the design
-  came from.
+- Keep the text generic. Apart from the one-line Origin note in `README.md`, don't
+  name the organisation, its systems, vendors or domain data. Don't copy material
+  from that project.
