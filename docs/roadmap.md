@@ -55,6 +55,5 @@ from `docs/design.md` rules 1–9) against a live `dibsd`.
 
 ## Before going public
 
-- Confirm IP ownership with the employer the design came out of.
 - Pick final registry names (`dibs` is taken on crates.io, npm, PyPI).
 - CONTRIBUTING, code of conduct, CI (fmt, clippy, test, conformance).

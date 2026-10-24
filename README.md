@@ -61,4 +61,4 @@ Full wire format: [docs/protocol.md](docs/protocol.md). Model and rules:
 
 ## License
 
-Apache-2.0 (intended; confirm before first public release).
+Apache-2.0 (intended). Private until the author decides otherwise.
