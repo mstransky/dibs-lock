@@ -1,0 +1,293 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+
+namespace Dibs.Tests;
+
+public class Collector : IDibsObserver
+{
+    public ConcurrentQueue<DibsEvent> Events { get; } = new();
+    public int Gaps;
+    public Task OnEventAsync(DibsEvent e) { Events.Enqueue(e); return Task.CompletedTask; }
+    public Task OnGapAsync() { Interlocked.Increment(ref Gaps); return Task.CompletedTask; }
+    public string[] Versions => Events.Where(e => e.Name == "changed").Select(e => e.Change!.Version).ToArray();
+}
+
+public static class Wait
+{
+    public static async Task Until(Func<bool> cond, int timeoutMs = 3000)
+    {
+        var until = Environment.TickCount64 + timeoutMs;
+        while (!cond())
+        {
+            if (Environment.TickCount64 > until) throw new TimeoutException("condition not met");
+            await Task.Delay(10);
+        }
+    }
+}
+
+public sealed class ServerFixture : IDisposable
+{
+    public TestServer Server { get; } = new();
+    public void Dispose() => Server.Dispose();
+}
+
+public class ClientTests : IClassFixture<ServerFixture>
+{
+    private readonly ServerFixture _s;
+    public ClientTests(ServerFixture s) => _s = s;
+
+    private static string Key() => "t/" + Guid.NewGuid().ToString("N");
+    private static HoldOptions Opts(int windowMs = 1000, TimeSpan? waitTimeout = null, Action<int>? onQueued = null) =>
+        new() { Window = TimeSpan.FromMilliseconds(windowMs), WaitTimeout = waitTimeout, OnQueued = onQueued };
+
+    private Task<DibsClient> NewClient(string name) =>
+        DibsClient.ConnectAsync(new DibsClientOptions { Endpoints = [_s.Server.Endpoint], Actor = new DibsActor(name, "code") });
+
+    private static int QueueLength(JsonElement rec) =>
+        rec.ValueKind == JsonValueKind.Null ? 0 : rec.GetProperty("queue").GetArrayLength();
+
+    [Fact]
+    public async Task Hold_waits_and_runs_after_first_releases()
+    {
+        var key = Key();
+        await using var a = await NewClient("a");
+        await using var b = await NewClient("b");
+        var first = await a.HoldAsync(key, Opts());
+        var positions = new ConcurrentQueue<int>();
+        var second = b.HoldAsync(key, Opts(onQueued: positions.Enqueue));
+        await Wait.Until(() => !positions.IsEmpty);
+        Assert.False(second.IsCompleted);
+        Assert.Equal(1, positions.First());
+        await first.DisposeAsync();
+        await using var lease2 = await second.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.NotEqual(first.Token, lease2.Token);
+        Assert.False(lease2.IsLost);
+    }
+
+    [Fact]
+    public async Task Callback_form_releases_in_finally()
+    {
+        var key = Key();
+        await using var a = await NewClient("a");
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            a.HoldAsync(key, Opts(), _ => throw new InvalidOperationException("boom")));
+        var queued = false;
+        await using var l = await a.HoldAsync(key, Opts(onQueued: _ => queued = true));
+        Assert.False(queued);
+    }
+
+    [Fact]
+    public async Task Auto_renew_keeps_lease_past_its_window()
+    {
+        var key = Key();
+        await using var a = await NewClient("a");
+        await using var lease = await a.HoldAsync(key, Opts(300));
+        await Task.Delay(1000);
+        Assert.False(lease.IsLost);
+        var rec = await a.StatusAsync(key);
+        Assert.Equal(lease.Token, rec.GetProperty("owner").GetProperty("token").GetInt64());
+    }
+
+    [Fact]
+    public async Task Lost_fires_when_server_expires_lease()
+    {
+        var key = Key();
+        await using var a = await NewClient("a");
+        await using var lease = await a.HoldAsync(key, Opts(300));
+        lease.PauseRenewal();
+        await Wait.Until(() => lease.Lost.IsCancellationRequested, 3000);
+        Assert.IsType<DibsProtocolException>(lease.LostReason);
+    }
+
+    [Fact]
+    public async Task Release_carries_change_and_observers_get_changed()
+    {
+        var key = Key();
+        await using var viewer = await NewClient("viewer");
+        await using var writer = await NewClient("writer");
+        var col = new Collector();
+        await using var sub = await viewer.ObserveAsync(key, null, col);
+        var lease = await writer.HoldAsync(key, Opts());
+        lease.Report("7", "title", "body");
+        await lease.DisposeAsync();
+        await Wait.Until(() => col.Versions.Length == 1);
+        Assert.Equal(["title", "body"], col.Events.Single(e => e.Name == "changed").Change!.Fields);
+        Assert.Equal("7", col.Versions[0]);
+        Assert.NotNull(await writer.OutcomeAsync(lease.IdempotencyKey));
+        Assert.Null(await writer.OutcomeAsync("never-used"));
+    }
+
+    [Fact]
+    public async Task Observe_with_fields_filters_changes()
+    {
+        var key = Key();
+        await using var viewer = await NewClient("viewer");
+        await using var writer = await NewClient("writer");
+        var col = new Collector();
+        await using var sub = await viewer.ObserveAsync(key, ["body"], col);
+        var l1 = await writer.HoldAsync(key, Opts()); l1.Report("1", "title"); await l1.DisposeAsync();
+        var l2 = await writer.HoldAsync(key, Opts()); l2.Report("2", "body"); await l2.DisposeAsync();
+        await Wait.Until(() => col.Versions.Length >= 1);
+        await Task.Delay(100);
+        Assert.Equal(["2"], col.Versions);
+    }
+
+    [Fact]
+    public async Task Observe_dispose_leaves()
+    {
+        var key = Key();
+        await using var a = await NewClient("a");
+        var sub = await a.ObserveAsync(key, null, new Collector());
+        var rec = await a.StatusAsync(key);
+        Assert.Equal(1, rec.GetProperty("viewers").GetArrayLength());
+        await sub.DisposeAsync();
+        var many = await a.StatusManyAsync([key]);
+        Assert.False(many.TryGetValue(key, out var r) && r.TryGetProperty("viewers", out var v) && v.GetArrayLength() > 0);
+    }
+
+    [Fact]
+    public async Task Cancelling_while_queued_leaves_the_queue()
+    {
+        var key = Key();
+        await using var a = await NewClient("a");
+        await using var b = await NewClient("b");
+        await using var first = await a.HoldAsync(key, Opts());
+        using var cts = new CancellationTokenSource();
+        var pos = new ConcurrentQueue<int>();
+        var waiting = b.HoldAsync(key, Opts(onQueued: pos.Enqueue), cts.Token);
+        await Wait.Until(() => !pos.IsEmpty);
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting);
+        await Wait.Until(() => QueueLength(a.StatusAsync(key).Result) == 0);
+    }
+
+    [Fact]
+    public async Task Wait_timeout_throws_and_leaves_the_queue()
+    {
+        var key = Key();
+        await using var a = await NewClient("a");
+        await using var b = await NewClient("b");
+        await using var first = await a.HoldAsync(key, Opts());
+        await Assert.ThrowsAsync<DibsWaitTimeoutException>(() => b.HoldAsync(key, Opts(waitTimeout: TimeSpan.FromMilliseconds(200))));
+        await Wait.Until(() => QueueLength(a.StatusAsync(key).Result) == 0);
+    }
+
+    [Fact]
+    public async Task Urgent_waiter_is_promoted_first()
+    {
+        var key = Key();
+        await using var a = await NewClient("a");
+        await using var b = await NewClient("b");
+        await using var c = await NewClient("c");
+        var first = await a.HoldAsync(key, Opts());
+        var normal = b.HoldAsync(key, Opts());
+        await Wait.Until(() => QueueLength(a.StatusAsync(key).Result) == 1);
+        var urgent = c.HoldAsync(key, Opts() with { Urgency = Urgency.High });
+        await Wait.Until(() => QueueLength(a.StatusAsync(key).Result) == 2);
+        await first.DisposeAsync();
+        var got = await urgent.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.False(normal.IsCompleted);
+        await got.DisposeAsync();
+        await using var l = await normal.WaitAsync(TimeSpan.FromSeconds(3));
+    }
+}
+
+public class UnavailableTests
+{
+    [Fact]
+    public async Task Connect_to_nothing_is_unavailable()
+    {
+        var opts = new DibsClientOptions { Endpoints = [$"127.0.0.1:{TestServer.FreePort()}"], ConnectTimeout = TimeSpan.FromMilliseconds(300) };
+        await Assert.ThrowsAsync<DibsUnavailableException>(() => DibsClient.ConnectAsync(opts));
+    }
+
+    [Fact]
+    public async Task Hold_fails_closed_when_server_is_stopped()
+    {
+        using var server = new TestServer();
+        await using var c = await DibsClient.ConnectAsync(server.Endpoint);
+        server.Stop();
+        await Assert.ThrowsAsync<DibsUnavailableException>(() =>
+            c.HoldAsync("t/x", new HoldOptions { Window = TimeSpan.FromMilliseconds(300) }));
+    }
+}
+
+public class ReconnectTests
+{
+    private static HoldOptions Opts(int ms) => new() { Window = TimeSpan.FromMilliseconds(ms) };
+
+    private static DibsClientOptions Via(string ep, string name) =>
+        new() { Endpoints = [ep], Actor = new DibsActor(name, "code"), MaxBackoff = TimeSpan.FromMilliseconds(200) };
+
+    [Fact]
+    public async Task Observer_resumes_and_replays_missed_changes_without_duplicates()
+    {
+        using var server = new TestServer();
+        using var proxy = new CutProxy(server.Endpoint);
+        await using var viewer = await DibsClient.ConnectAsync(Via(proxy.Endpoint, "viewer"));
+        await using var writer = await DibsClient.ConnectAsync(server.Endpoint);
+        var col = new Collector();
+        await using var sub = await viewer.ObserveAsync("t/r", null, col);
+
+        async Task Write(string v) { var l = await writer.HoldAsync("t/r", Opts(1000)); l.Report(v, "f"); await l.DisposeAsync(); }
+        await Write("1");
+        await Wait.Until(() => col.Versions.Length == 1);
+
+        proxy.Block();
+        await Write("2");
+        await Write("3");
+        proxy.Unblock();
+
+        await Wait.Until(() => col.Versions.Length == 3, 5000);
+        Assert.Equal(["1", "2", "3"], col.Versions);
+        Assert.Equal(0, col.Gaps);
+
+        await Write("4");
+        await Wait.Until(() => col.Versions.Length == 4);
+        Assert.Equal(["1", "2", "3", "4"], col.Versions);
+    }
+
+    [Fact]
+    public async Task Observer_gets_gap_when_the_log_cannot_cover_the_outage()
+    {
+        using var server = new TestServer("--change-log-len", "2");
+        using var proxy = new CutProxy(server.Endpoint);
+        await using var viewer = await DibsClient.ConnectAsync(Via(proxy.Endpoint, "viewer"));
+        await using var writer = await DibsClient.ConnectAsync(server.Endpoint);
+        var col = new Collector();
+        await using var sub = await viewer.ObserveAsync("t/g", null, col);
+        proxy.Block();
+        for (var i = 1; i <= 5; i++) { var l = await writer.HoldAsync("t/g", Opts(1000)); l.Report(i.ToString(), "f"); await l.DisposeAsync(); }
+        proxy.Unblock();
+        await Wait.Until(() => Volatile.Read(ref col.Gaps) == 1, 5000);
+        Assert.Empty(col.Versions);
+    }
+
+    [Fact]
+    public async Task Lease_survives_a_short_outage()
+    {
+        using var server = new TestServer();
+        using var proxy = new CutProxy(server.Endpoint);
+        await using var c = await DibsClient.ConnectAsync(Via(proxy.Endpoint, "holder"));
+        await using var lease = await c.HoldAsync("t/s", Opts(1500));
+        proxy.Block();
+        await Task.Delay(300);
+        proxy.Unblock();
+        await Task.Delay(800);
+        Assert.False(lease.IsLost);
+        var rec = await c.StatusAsync("t/s");
+        Assert.Equal(lease.Token, rec.GetProperty("owner").GetProperty("token").GetInt64());
+    }
+
+    [Fact]
+    public async Task Lease_is_lost_when_the_outage_outlasts_the_window()
+    {
+        using var server = new TestServer();
+        using var proxy = new CutProxy(server.Endpoint);
+        await using var c = await DibsClient.ConnectAsync(Via(proxy.Endpoint, "holder"));
+        await using var lease = await c.HoldAsync("t/l", Opts(300));
+        proxy.Block();
+        await Wait.Until(() => lease.Lost.IsCancellationRequested, 3000);
+        await Assert.ThrowsAsync<DibsUnavailableException>(() => c.HoldAsync("t/l2", Opts(300)));
+    }
+}

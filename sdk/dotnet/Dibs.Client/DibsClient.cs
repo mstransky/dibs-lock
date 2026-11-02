@@ -1,0 +1,347 @@
+using System.Collections.Concurrent;
+using System.Net.Sockets;
+using System.Text.Json;
+
+namespace Dibs;
+
+public interface IDibsClient : IAsyncDisposable
+{
+    /// <summary>Waits for the key, then returns a held lease. Dispose it to release.</summary>
+    Task<Lease> HoldAsync(string key, HoldOptions? options = null, CancellationToken ct = default);
+
+    /// <summary>Callback form: runs <paramref name="body"/> while holding, releases in finally.</summary>
+    Task HoldAsync(string key, HoldOptions options, Func<Lease, Task> body, CancellationToken ct = default);
+
+    /// <summary>Read presence on a key. Dispose the result to leave.</summary>
+    Task<IAsyncDisposable> ObserveAsync(string key, string[]? fields, IDibsObserver handler,
+        TimeSpan? window = null, CancellationToken ct = default);
+
+    /// <summary>The key's record, or a JSON null element if the key is idle.</summary>
+    Task<JsonElement> StatusAsync(string key, CancellationToken ct = default);
+    Task<IReadOnlyDictionary<string, JsonElement>> StatusManyAsync(IEnumerable<string> keys, CancellationToken ct = default);
+    /// <summary>The recorded outcome of a release, or null if unknown or expired.</summary>
+    Task<JsonElement?> OutcomeAsync(string idempotencyKey, CancellationToken ct = default);
+}
+
+public static class DibsClientExtensions
+{
+    private sealed class Lambda(Func<DibsEvent, Task> h, Func<Task>? gap) : IDibsObserver
+    {
+        public Task OnEventAsync(DibsEvent e) => h(e);
+        public Task OnGapAsync() => gap?.Invoke() ?? Task.CompletedTask;
+    }
+
+    public static Task<IAsyncDisposable> ObserveAsync(this IDibsClient c, string key, string[]? fields,
+        Func<DibsEvent, Task> handler, Func<Task>? onGap = null, TimeSpan? window = null, CancellationToken ct = default) =>
+        c.ObserveAsync(key, fields, new Lambda(handler, onGap), window, ct);
+}
+
+/// <summary>
+/// High-level client: one multiplexed connection with automatic reconnect
+/// (jittered backoff). Claims are server state, so after reconnecting it
+/// renews live leases and re-watches observed keys from the last seen seq.
+/// </summary>
+public sealed class DibsClient : IDibsClient
+{
+    private readonly DibsClientOptions _opt;
+    private readonly CancellationTokenSource _stop = new();
+    private readonly object _gate = new();
+    private TaskCompletionSource<DibsConnection> _ready = NewReady();
+    private DibsConnection? _conn;
+    private readonly Task _supervisor;
+    private readonly ConcurrentDictionary<long, Lease> _leases = new();
+    private readonly ConcurrentDictionary<long, (TaskCompletionSource<long> Tcs, long At)> _grants = new();
+    private readonly Dictionary<string, List<Observation>> _observers = new();
+    private bool _disposed;
+
+    private static TaskCompletionSource<DibsConnection> NewReady() =>
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private DibsClient(DibsClientOptions o)
+    {
+        _opt = o;
+        _supervisor = Task.Run(SuperviseAsync);
+    }
+
+    public DibsActor Actor => _opt.Actor;
+
+    public static Task<DibsClient> ConnectAsync(string endpoint, CancellationToken ct = default) =>
+        ConnectAsync(new DibsClientOptions { Endpoints = [endpoint] }, ct);
+
+    /// <summary>Starts the client and waits for the first connection (DibsUnavailableException on timeout).</summary>
+    public static async Task<DibsClient> ConnectAsync(DibsClientOptions options, CancellationToken ct = default)
+    {
+        var c = new DibsClient(options);
+        try { await c.GetConnAsync(options.ConnectTimeout, ct); }
+        catch { await c.DisposeAsync(); throw; }
+        return c;
+    }
+
+    // ---- connection management -------------------------------------------------
+
+    private async Task<DibsConnection> GetConnAsync(TimeSpan wait, CancellationToken ct)
+    {
+        if (_disposed) throw new ObjectDisposedException(nameof(DibsClient));
+        Task<DibsConnection> t;
+        lock (_gate) t = _ready.Task;
+        if (t.IsCompletedSuccessfully) return t.Result;
+        try { return await t.WaitAsync(wait, ct); }
+        catch (TimeoutException) { throw new DibsUnavailableException("no connection to dibs"); }
+    }
+
+    internal async Task<T> CallAsync<T>(Func<DibsConnection, Task<T>> f, TimeSpan wait, CancellationToken ct)
+    {
+        var c = await GetConnAsync(wait, ct);
+        try { return await f(c); }
+        catch (Exception e) when (IsConnectionError(e))
+        {
+            throw new DibsUnavailableException("dibs connection lost", e);
+        }
+    }
+
+    internal Task CallAsync(Func<DibsConnection, Task> f, TimeSpan wait, CancellationToken ct) =>
+        CallAsync<bool>(async c => { await f(c); return true; }, wait, ct);
+
+    private static bool IsConnectionError(Exception e) =>
+        e is IOException or ObjectDisposedException or SocketException or InvalidOperationException;
+
+    private async Task SuperviseAsync()
+    {
+        var attempt = 0;
+        var ep = 0;
+        while (!_stop.IsCancellationRequested)
+        {
+            DibsConnection? c = null;
+            try
+            {
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
+                cts.CancelAfter(_opt.ConnectTimeout);
+                c = await DibsConnection.ConnectAsync(_opt.Endpoints[ep++ % _opt.Endpoints.Length], cts.Token);
+                c.Event += Dispatch;
+                await ResumeAsync(c);
+                lock (_gate) { _conn = c; _ready.TrySetResult(c); }
+                attempt = 0;
+                await c.Closed;
+            }
+            catch (Exception) { /* retry below */ }
+            finally
+            {
+                lock (_gate)
+                {
+                    if (_conn == c) _conn = null;
+                    if (_ready.Task.IsCompleted) _ready = NewReady();
+                }
+                if (c is not null) { try { await c.DisposeAsync(); } catch { } }
+            }
+            if (_stop.IsCancellationRequested) break;
+            attempt++;
+            var cap = Math.Min(_opt.MaxBackoff.TotalMilliseconds, _opt.MinBackoff.TotalMilliseconds * Math.Pow(2, attempt - 1));
+            try { await Task.Delay(TimeSpan.FromMilliseconds(Random.Shared.NextDouble() * cap + 5), _stop.Token); }
+            catch (OperationCanceledException) { break; }
+        }
+    }
+
+    /// <summary>Runs on a fresh connection before it is published.</summary>
+    private async Task ResumeAsync(DibsConnection c)
+    {
+        foreach (var lease in _leases.Values)
+        {
+            if (lease.IsLost) continue;
+            try
+            {
+                var claim = await c.RenewAsync(lease.Key, lease.Token);
+                lease.ApplyRenew(claim);
+                await c.WatchAsync(lease.Key);
+            }
+            catch (DibsProtocolException e) { lease.Fail(e); }
+        }
+        Observation[] obs;
+        lock (_gate) obs = _observers.Values.SelectMany(x => x).ToArray();
+        foreach (var o in obs) await o.ResumeAsync(c);
+    }
+
+    // ---- events ----------------------------------------------------------------
+
+    private void Dispatch(JsonElement m)
+    {
+        var name = m.GetProperty("event").GetString() ?? "";
+        var key = m.TryGetProperty("key", out var k) ? k.GetString() ?? "" : "";
+        var seq = m.TryGetProperty("seq", out var s) && s.TryGetInt64(out var sv) ? sv : 0;
+        long? token = m.TryGetProperty("token", out var t) && t.TryGetInt64(out var tv) ? tv : null;
+
+        if (token is { } tk)
+        {
+            if (name == "granted")
+            {
+                var exp = m.TryGetProperty("expires_at", out var e) ? e.GetInt64() : 0;
+                GrantSlot(tk).Tcs.TrySetResult(exp);
+            }
+            else if (name == "ended" && _leases.TryGetValue(tk, out var lease))
+            {
+                var reason = m.TryGetProperty("reason", out var r) ? r.GetString() : "ended";
+                lease.Fail(new DibsProtocolException("lease_ended", $"lease ended: {reason}"));
+            }
+        }
+        if (name == "queue_changed" && m.TryGetProperty("queue", out var q) && q.ValueKind == JsonValueKind.Array)
+        {
+            var i = 0;
+            foreach (var entry in q.EnumerateArray())
+            {
+                if (entry.TryGetProperty("token", out var et) && et.TryGetInt64(out var etv)
+                    && _leases.TryGetValue(etv, out var l)) l.NotePosition(i + 1);
+                i++;
+            }
+        }
+        Observation[]? obs = null;
+        lock (_gate) if (_observers.TryGetValue(key, out var list)) obs = list.ToArray();
+        if (obs is not null)
+        {
+            var ev = new DibsEvent(name, key, seq, m);
+            foreach (var o in obs) o.Enqueue(ev);
+        }
+    }
+
+    internal (TaskCompletionSource<long> Tcs, long At) GrantSlot(long token)
+    {
+        if (_grants.Count > 256)
+        {
+            var cutoff = Environment.TickCount64 - 60_000;
+            foreach (var kv in _grants) if (kv.Value.At < cutoff) _grants.TryRemove(kv.Key, out _);
+        }
+        return _grants.GetOrAdd(token, _ => (new(TaskCreationOptions.RunContinuationsAsynchronously), Environment.TickCount64));
+    }
+
+    // ---- hold ------------------------------------------------------------------
+
+    public async Task<Lease> HoldAsync(string key, HoldOptions? options = null, CancellationToken ct = default)
+    {
+        var o = options ?? new HoldOptions();
+        var windowMs = (int)o.Window.TotalMilliseconds;
+        var actor = o.Actor ?? _opt.Actor;
+        var cls = o.Class == LeaseClass.Short ? "short" : "long";
+        var urg = o.Urgency == Urgency.High ? "high" : "normal";
+
+        using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        if (o.WaitTimeout is { } wt) wait.CancelAfter(wt);
+
+        DibsClaim claim;
+        try
+        {
+            // Re-acquire by the same actor is a pure retry, so one retry after a drop is safe.
+            try { claim = await CallAsync(c => c.AcquireAsync(key, actor, windowMs, cls, o.Intent, urg, wait.Token), o.Window, wait.Token); }
+            catch (DibsUnavailableException) { claim = await CallAsync(c => c.AcquireAsync(key, actor, windowMs, cls, o.Intent, urg, wait.Token), o.Window, wait.Token); }
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new DibsWaitTimeoutException(key); }
+
+        var lease = new Lease(this, key, claim.Token, o.Window, o.IdempotencyKey ?? Guid.NewGuid().ToString("N"), o.OnQueued);
+        _leases[claim.Token] = lease;
+        lease.Start();
+        try
+        {
+            if (claim.Result == "queued")
+            {
+                lease.NotePosition(claim.Position);
+                await GrantSlot(claim.Token).Tcs.Task.WaitAsync(wait.Token);
+            }
+            _grants.TryRemove(claim.Token, out _);
+            // Ack right away (design rule 5); the reply says whether we still own it.
+            var ack = await CallAsync(c => c.RenewAsync(key, claim.Token, wait.Token), o.Window, wait.Token);
+            if (ack.Result != "owner") throw new DibsProtocolException("not_granted", $"expected owner, got {ack.Result}");
+            lease.ApplyRenew(ack);
+            lease.MarkHeld();
+            return lease;
+        }
+        catch (Exception e)
+        {
+            _grants.TryRemove(claim.Token, out _);
+            await lease.AbandonAsync();
+            if (e is OperationCanceledException)
+            {
+                if (ct.IsCancellationRequested) throw;
+                throw new DibsWaitTimeoutException(key);
+            }
+            throw;
+        }
+    }
+
+    public async Task HoldAsync(string key, HoldOptions options, Func<Lease, Task> body, CancellationToken ct = default)
+    {
+        await using var lease = await HoldAsync(key, options, ct);
+        await body(lease);
+    }
+
+    internal Task<DibsClaim> RenewAsync(string key, long token) =>
+        CallAsync(c => c.RenewAsync(key, token), TimeSpan.Zero, CancellationToken.None);
+
+    internal void ForgetLease(long token) => _leases.TryRemove(token, out _);
+
+    internal async Task ReleaseAsync(Lease l, DibsChange? change)
+    {
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            try
+            {
+                await CallAsync(c => c.ReleaseAsync(l.Key, l.Token, change, l.IdempotencyKey), TimeSpan.FromSeconds(2), CancellationToken.None);
+                return;
+            }
+            catch (DibsUnavailableException) { /* retry once after the reconnect */ }
+            catch (DibsProtocolException) { return; } // already gone (expired or ended); the caller's version check protects the data
+        }
+    }
+
+    // ---- observe ---------------------------------------------------------------
+
+    public async Task<IAsyncDisposable> ObserveAsync(string key, string[]? fields, IDibsObserver handler,
+        TimeSpan? window = null, CancellationToken ct = default)
+    {
+        var obs = new Observation(this, key, fields, handler, window ?? TimeSpan.FromSeconds(15), _opt.Actor);
+        lock (_gate)
+        {
+            if (!_observers.TryGetValue(key, out var list)) _observers[key] = list = [];
+            list.Add(obs);
+        }
+        try
+        {
+            await CallAsync(c => obs.StartAsync(c, ct), _opt.ConnectTimeout, ct);
+        }
+        catch
+        {
+            await obs.DisposeAsync();
+            throw;
+        }
+        return obs;
+    }
+
+    internal void Unregister(Observation o)
+    {
+        lock (_gate)
+            if (_observers.TryGetValue(o.Key, out var list))
+            {
+                list.Remove(o);
+                if (list.Count == 0) _observers.Remove(o.Key);
+            }
+    }
+
+    // ---- reads -----------------------------------------------------------------
+
+    public Task<JsonElement> StatusAsync(string key, CancellationToken ct = default) =>
+        CallAsync(c => c.StatusAsync(key, ct), _opt.ConnectTimeout, ct);
+
+    public async Task<IReadOnlyDictionary<string, JsonElement>> StatusManyAsync(IEnumerable<string> keys, CancellationToken ct = default) =>
+        await CallAsync(c => c.StatusManyAsync(keys, ct), _opt.ConnectTimeout, ct);
+
+    public Task<JsonElement?> OutcomeAsync(string idempotencyKey, CancellationToken ct = default) =>
+        CallAsync(c => c.OutcomeAsync(idempotencyKey, ct), _opt.ConnectTimeout, ct);
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _stop.Cancel();
+        DibsConnection? c;
+        lock (_gate) c = _conn;
+        if (c is not null) { try { await c.DisposeAsync(); } catch { } }
+        try { await _supervisor; } catch { }
+        foreach (var l in _leases.Values) l.Fail(new DibsUnavailableException("client disposed"));
+    }
+}

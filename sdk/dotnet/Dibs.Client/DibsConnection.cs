@@ -1,0 +1,216 @@
+using System.Collections.Concurrent;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace Dibs;
+
+/// <summary>
+/// Small Dibs client: one TCP connection, NDJSON, requests multiplexed by id,
+/// one reader loop. Events go to <see cref="Event"/> on the reader thread, so
+/// handlers must not block (queue the work elsewhere). The server writes a reply
+/// before the events it caused; the reader keeps that order.
+/// </summary>
+public sealed class DibsConnection : IAsyncDisposable
+{
+    private readonly TcpClient _tcp;
+    private readonly NetworkStream _stream;
+    private readonly SemaphoreSlim _writeLock = new(1, 1);
+    private readonly ConcurrentDictionary<long, TaskCompletionSource<JsonElement>> _pending = new();
+    // Grants are keyed by token and created on demand, so a grant that arrives
+    // before the caller starts waiting is not lost.
+    private readonly ConcurrentDictionary<long, TaskCompletionSource<JsonElement>> _grants = new();
+    private readonly Task _reader;
+    private long _nextId;
+    private volatile bool _dead;
+
+    /// <summary>Every event line (granted, ended, changed, queue_changed, ...).</summary>
+    public event Action<JsonElement>? Event;
+
+    /// <summary>Completes when the connection is lost or disposed.</summary>
+    public Task Closed => _reader;
+
+    private DibsConnection(TcpClient tcp)
+    {
+        _tcp = tcp;
+        _stream = tcp.GetStream();
+        _reader = Task.Run(ReadLoop);
+    }
+
+    public static async Task<DibsConnection> ConnectAsync(string endpoint, CancellationToken ct = default)
+    {
+        var i = endpoint.LastIndexOf(':');
+        var host = endpoint[..i];
+        var port = int.Parse(endpoint[(i + 1)..]);
+        var tcp = new TcpClient { NoDelay = true };
+        await tcp.ConnectAsync(host, port, ct);
+        return new DibsConnection(tcp);
+    }
+
+    private async Task ReadLoop()
+    {
+        try
+        {
+            using var sr = new StreamReader(_stream, new UTF8Encoding(false));
+            while (await sr.ReadLineAsync() is { } line)
+            {
+                if (line.Length == 0) continue;
+                JsonElement m;
+                try { m = JsonSerializer.Deserialize<JsonElement>(line); }
+                catch (JsonException) { continue; }
+
+                if (m.TryGetProperty("event", out var ev))
+                {
+                    if (ev.GetString() == "granted" && m.TryGetProperty("token", out var t))
+                        Grant(t.GetInt64()).TrySetResult(m);
+                    try { Event?.Invoke(m); } catch { /* a bad handler must not kill the reader */ }
+                }
+                else if (m.TryGetProperty("id", out var idEl) && idEl.TryGetInt64(out var id)
+                         && _pending.TryRemove(id, out var tcs))
+                {
+                    tcs.TrySetResult(m);
+                }
+            }
+        }
+        catch { /* connection lost */ }
+        finally
+        {
+            _dead = true;
+            var err = new IOException("dibs connection closed");
+            foreach (var p in _pending.Values) p.TrySetException(err);
+            foreach (var g in _grants.Values) g.TrySetException(err);
+        }
+    }
+
+    private TaskCompletionSource<JsonElement> Grant(long token) =>
+        _grants.GetOrAdd(token, _ => new(TaskCreationOptions.RunContinuationsAsynchronously));
+
+    private async Task<JsonElement> RequestAsync(JsonObject req, CancellationToken ct = default)
+    {
+        var id = Interlocked.Increment(ref _nextId);
+        req["id"] = id;
+        var tcs = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _pending[id] = tcs;
+        if (_dead) { _pending.TryRemove(id, out _); throw new IOException("dibs connection closed"); }
+        var bytes = Encoding.UTF8.GetBytes(req.ToJsonString() + "\n");
+        await _writeLock.WaitAsync(ct);
+        try { await _stream.WriteAsync(bytes, ct); }
+        catch { _pending.TryRemove(id, out _); throw; }
+        finally { _writeLock.Release(); }
+        var reply = await tcs.Task.WaitAsync(ct);
+        if (reply.TryGetProperty("result", out var r) && r.GetString() == "error")
+            throw new DibsProtocolException(reply.GetProperty("code").GetString() ?? "unknown");
+        return reply;
+    }
+
+    private static JsonObject ActorJson(DibsActor a)
+    {
+        var o = new JsonObject { ["id"] = a.Id, ["kind"] = a.Kind };
+        if (a.Principal is not null) o["principal"] = a.Principal;
+        return o;
+    }
+
+    private static JsonArray Strings(IEnumerable<string> s) => new(s.Select(x => (JsonNode)x).ToArray());
+
+    private static DibsClaim Claim(JsonElement r) => new(
+        r.GetProperty("result").GetString()!,
+        r.TryGetProperty("token", out var t) ? t.GetInt64() : 0,
+        r.TryGetProperty("expires_at", out var e) ? e.GetInt64() : 0,
+        r.TryGetProperty("position", out var p) ? p.GetInt32() : 0);
+
+    /// <summary>Owner, or queued (then await <see cref="GrantedAsync"/>).</summary>
+    public async Task<DibsClaim> AcquireAsync(string key, DibsActor actor, int windowMs,
+        string cls = "long", string[]? intent = null, string urgency = "normal", CancellationToken ct = default)
+    {
+        var req = new JsonObject
+        {
+            ["op"] = "acquire", ["key"] = key, ["actor"] = ActorJson(actor),
+            ["window_ms"] = windowMs, ["class"] = cls,
+        };
+        if (urgency != "normal") req["urgency"] = urgency;
+        if (intent is not null) req["intent"] = Strings(intent);
+        return Claim(await RequestAsync(req, ct));
+    }
+
+    /// <summary>Lease renewal; also the ack after a grant.</summary>
+    public async Task<DibsClaim> RenewAsync(string key, long token, CancellationToken ct = default) =>
+        Claim(await RequestAsync(new JsonObject { ["op"] = "renew", ["key"] = key, ["token"] = token }, ct));
+
+    public async Task ReleaseAsync(string key, long token, DibsChange? change = null,
+        string? idempotencyKey = null, CancellationToken ct = default)
+    {
+        var req = new JsonObject { ["op"] = "release", ["key"] = key, ["token"] = token };
+        if (change is not null)
+            req["change"] = new JsonObject { ["version"] = change.Version, ["fields"] = Strings(change.Fields) };
+        if (idempotencyKey is not null) req["idempotency_key"] = idempotencyKey;
+        await RequestAsync(req, ct);
+    }
+
+    public Task LeaveAsync(string key, long token, CancellationToken ct = default) =>
+        RequestAsync(new JsonObject { ["op"] = "leave", ["key"] = key, ["token"] = token }, ct);
+
+    public Task DelegateAsync(string key, long ownerToken, long toToken, CancellationToken ct = default) =>
+        RequestAsync(new JsonObject { ["op"] = "delegate", ["key"] = key, ["token"] = ownerToken, ["to"] = toToken }, ct);
+
+    /// <summary>Read presence. Also subscribes this connection to the key's events.</summary>
+    public async Task<DibsClaim> ObserveAsync(string key, DibsActor actor, int windowMs,
+        string[]? fields = null, CancellationToken ct = default)
+    {
+        var req = new JsonObject
+        {
+            ["op"] = "observe", ["key"] = key, ["actor"] = ActorJson(actor), ["window_ms"] = windowMs,
+        };
+        if (fields is not null) req["fields"] = Strings(fields);
+        return Claim(await RequestAsync(req, ct));
+    }
+
+    /// <summary>The key's record, or a JSON null element if the key is idle.</summary>
+    public async Task<JsonElement> StatusAsync(string key, CancellationToken ct = default) =>
+        (await RequestAsync(new JsonObject { ["op"] = "status", ["key"] = key }, ct)).GetProperty("record");
+
+    public async Task<Dictionary<string, JsonElement>> StatusManyAsync(IEnumerable<string> keys, CancellationToken ct = default)
+    {
+        var r = await RequestAsync(new JsonObject { ["op"] = "status_many", ["keys"] = Strings(keys) }, ct);
+        var d = new Dictionary<string, JsonElement>();
+        foreach (var p in r.GetProperty("records").EnumerateObject()) d[p.Name] = p.Value;
+        return d;
+    }
+
+    /// <summary>The recorded outcome of a release, or null if unknown/expired.</summary>
+    public async Task<JsonElement?> OutcomeAsync(string idempotencyKey, CancellationToken ct = default)
+    {
+        var r = await RequestAsync(new JsonObject { ["op"] = "outcome", ["idempotency_key"] = idempotencyKey }, ct);
+        var o = r.GetProperty("outcome");
+        return o.ValueKind == JsonValueKind.Null ? null : o;
+    }
+
+    public Task ReprioritizeAsync(string key, long token, string urgency, DibsActor by, CancellationToken ct = default) =>
+        RequestAsync(new JsonObject { ["op"] = "reprioritize", ["key"] = key, ["token"] = token, ["urgency"] = urgency, ["actor"] = ActorJson(by) }, ct);
+
+    public Task UnwatchAsync(string key, CancellationToken ct = default) =>
+        RequestAsync(new JsonObject { ["op"] = "unwatch", ["key"] = key }, ct);
+
+    /// <summary>Anonymous subscription. Returns the reply ("ok" or "gap"; gap carries "seq").</summary>
+    public Task<JsonElement> WatchAsync(string key, long? since = null, CancellationToken ct = default)
+    {
+        var req = new JsonObject { ["op"] = "watch", ["key"] = key };
+        if (since is not null) req["since"] = since;
+        return RequestAsync(req, ct);
+    }
+
+    /// <summary>Completes with the granted event for <paramref name="token"/> (safe to call late).</summary>
+    public async Task<JsonElement> GrantedAsync(long token, CancellationToken ct = default)
+    {
+        var g = await Grant(token).Task.WaitAsync(ct);
+        _grants.TryRemove(token, out _);
+        return g;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _tcp.Dispose();
+        try { await _reader; } catch { }
+        _writeLock.Dispose();
+    }
+}

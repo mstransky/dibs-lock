@@ -41,6 +41,22 @@ Tracks `seq` and resumes after reconnect. On `gap` it calls
 `handler.onGap()`, and the app re-reads from its DB. Disposing the
 subscription sends `leave`.
 
+Implementation notes (.NET):
+
+- Queue positions are 1-based, as on the wire (`1` = next in line). `onQueued`
+  is called again when `queue_changed` moves the claim.
+- `lease.Lost` also fires when the connection has been down for a full lease
+  window (the server has expired the lease by then). A shorter outage is
+  invisible: leases are renewed first thing after the reconnect.
+- Queued claims are renewed by the same timer, and re-renewed after a
+  reconnect, so a `granted` event missed during an outage is recovered from
+  the `owner` reply.
+- `observe` takes a baseline `seq` with `watch since=<huge>` (the server
+  answers `gap{seq: head}`; the SDK swallows that first gap). Dedupe is by
+  `seq <= last`, and `changed` is also field-filtered client-side because
+  `watch` turns off the server-side filter.
+- The body's `Report` is sent on release even if the body threw.
+
 ## Other calls
 
 `status(key)`, `statusMany(keys)`, `outcome(idempotencyKey)`, `delegate`,

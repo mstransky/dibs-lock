@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hello, Dibs</title>
+<style>
+  :root { --bg:#f5f6f8; --card:#fff; --ink:#1c2230; --mute:#6b7384; --line:#dde1e8; --me:#3b6fe0;
+          --ok:#1d8a4b; --warn:#c77700; --bad:#c62f3b; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--ink); }
+  header { background:var(--me); color:#fff; padding:14px 22px; display:flex; align-items:baseline; gap:18px; }
+  header h1 { margin:0; font-size:34px; }
+  header .sub { opacity:.85; }
+  header .role { margin-left:auto; font-weight:600; font-size:16px; }
+  main { display:grid; grid-template-columns: minmax(340px,1fr) minmax(340px,1fr); gap:16px; padding:16px; }
+  @media (max-width:800px) { main { grid-template-columns: 1fr; } }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:14px 16px; }
+  .card h2 { margin:0 0 10px; font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--mute); }
+  label { display:block; font-size:12px; color:var(--mute); margin-top:8px; }
+  input[type=text], textarea { width:100%; font:inherit; padding:6px 8px; border:1px solid var(--line); border-radius:5px; background:#fff; }
+  input:disabled, textarea:disabled { background:#eef0f3; color:#444; }
+  textarea { height:90px; resize:vertical; }
+  .ver { float:right; font-weight:600; color:var(--ink); }
+  .row { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; align-items:center; }
+  button { font:inherit; padding:6px 12px; border:1px solid var(--line); background:#fff; border-radius:5px; cursor:pointer; }
+  button.primary { background:var(--me); color:#fff; border-color:var(--me); }
+  button:disabled { opacity:.45; cursor:default; }
+  select { font:inherit; padding:5px; }
+  .banner { margin-top:10px; padding:8px 10px; border-radius:5px; background:#eef2fb; }
+  .banner.warn { background:#fff3dc; } .banner.bad { background:#fde7e9; } .banner.ok { background:#e3f5ea; }
+  .bots button { background:#f0f2f6; }
+  ul { list-style:none; margin:0; padding:0; }
+  li { padding:4px 0; border-bottom:1px solid var(--line); display:flex; gap:8px; align-items:baseline; }
+  li:last-child { border-bottom:0; }
+  .dot { width:10px; height:10px; border-radius:50%; display:inline-block; flex:none; }
+  .tag { font-size:11px; padding:1px 6px; border-radius:9px; background:#e8ebf1; color:#444; }
+  .tag.cut { background:#ffe7b8; color:#7a4a00; } .tag.me { background:var(--me); color:#fff; }
+  .mute { color:var(--mute); }
+  .who { font-weight:600; }
+  #log { height:230px; overflow:auto; font:12px/1.5 ui-monospace, Consolas, monospace; background:#101521; color:#c9d3ea; border-radius:6px; padding:8px; }
+  #log .ev { color:#7fd1a3; } #log .own { color:#f2c46d; } #log .bad { color:#f08a93; }
+  .full { grid-column: 1 / -1; }
+  .big { font-size:20px; font-weight:600; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="name">?</h1>
+  <span class="sub">a human actor, <code>note/1</code></span>
+  <span class="role" id="role">connecting...</span>
+</header>
+<main>
+  <section class="card">
+    <h2>Record <span class="ver" id="ver"></span></h2>
+    <label>title</label><input type="text" id="title" disabled>
+    <label>body</label><textarea id="body" disabled></textarea>
+    <label>counter <span class="mute">(bumped by the short bot)</span></label><input type="text" id="counter" disabled>
+    <div id="banner"></div>
+    <div class="row">
+      <button class="primary" id="edit">Start editing</button>
+      <button id="save">Save</button>
+      <button id="cancel">Cancel</button>
+      <button id="reload" title="Re-read the record from the server">Reload</button>
+    </div>
+    <div class="row">
+      <button id="delegate">Let next go first</button>
+      <select id="delegateTo"></select>
+    </div>
+    <h2 style="margin-top:18px">Automatic actors</h2>
+    <div class="row bots">
+      <button id="botShort">Start short bot (code, short)</button>
+      <button id="botLong">Start long agent (autonomous, ~10 s)</button>
+      <button id="botRogue">Rogue writer (no Dibs)</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Live: who has it</h2>
+    <div><span class="mute">Owner</span> <span id="owner" class="big">nobody</span></div>
+    <div id="ownerInfo" class="mute"></div>
+    <div id="suspended" class="mute"></div>
+    <h2 style="margin-top:16px">Queue (promotion order)</h2>
+    <ul id="queue"></ul>
+    <h2 style="margin-top:16px">Viewers</h2>
+    <ul id="viewers"></ul>
+  </section>
+
+  <section class="card full">
+    <h2>Event log</h2>
+    <div id="log"></div>
+  </section>
+</main>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+let me = params.get("actor");
+if (!me) {
+  me = (prompt("Who are you? (e.g. Alice)") || "Anonymous").trim();
+  location.replace("?actor=" + encodeURIComponent(me));
+}
+const colorOf = n => { let h = 0; for (const c of n) h = (h * 31 + c.charCodeAt(0)) % 360; return `hsl(${h} 55% 45%)`; };
+document.documentElement.style.setProperty("--me", colorOf(me));
+$("name").textContent = me;
+document.title = me + " - Hello, Dibs";
+
+let ws, note = null, state = null, draft = null, draftBase = 0, wasOwner = false;
+
+function connect() {
+  ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws?actor=" + encodeURIComponent(me));
+  ws.onopen = () => log("websocket connected", "own");
+  ws.onclose = () => { $("role").textContent = "disconnected - reload the page"; log("websocket closed", "bad"); };
+  ws.onmessage = m => handle(JSON.parse(m.data));
+}
+const send = o => ws.readyState === 1 && ws.send(JSON.stringify(o));
+
+function handle(m) {
+  switch (m.type) {
+    case "note": note = m.note; if (draft === null) fill(); renderRecord(); break;
+    case "state": state = m; renderState(); break;
+    case "event": logEvent(m.event); break;
+    case "reply": log(`${m.op} -> ${m.result}` + (m.position ? ` (position ${m.position})` : ""), "own"); break;
+    case "error": banner(m.message, "bad"); log(m.message, "bad"); break;
+  }
+}
+
+function logEvent(e) {
+  let d = "";
+  if (e.event === "granted") d = e.cut_in ? "CUT-IN ahead of the queue" : (e.why || "");
+  if (e.event === "ended") d = e.reason;
+  if (e.event === "changed") d = `v${e.change.version} fields: ${e.change.fields.join(",")}`;
+  if (e.event === "queue_changed") d = `${e.depth} waiting` + (e.bypassed_by ? ` (${e.bypassed_by.why})` : "");
+  if (e.event === "viewer_left") d = e.reason;
+  const who = (e.actor && typeof e.actor === "object" ? e.actor.id : e.actor) || "";
+  log(`#${e.seq} ${e.event} ${who} ${d}`.trim(), "ev");
+}
+
+function log(t, cls) {
+  const l = $("log"), div = document.createElement("div");
+  if (cls) div.className = cls;
+  div.textContent = new Date().toLocaleTimeString() + "  " + t;
+  l.appendChild(div);
+  while (l.children.length > 300) l.removeChild(l.firstChild);
+  l.scrollTop = l.scrollHeight;
+}
+
+function banner(text, cls) {
+  const b = $("banner");
+  b.innerHTML = "";
+  if (!text) return;
+  const d = document.createElement("div");
+  d.className = "banner " + (cls || "");
+  d.textContent = text;
+  b.appendChild(d);
+}
+
+const role = () => (state && state.me.role) || "none";
+
+function fill() {
+  if (!note) return;
+  $("title").value = note.title; $("body").value = note.body; $("counter").value = note.counter;
+}
+
+function renderRecord() {
+  if (!note) return;
+  $("ver").textContent = "version " + note.version;
+  if (draft === null) { $("counter").value = note.counter; $("title").value = note.title; $("body").value = note.body; }
+  else $("counter").value = note.counter;
+}
+
+function renderState() {
+  const s = state, r = role(), owner = r === "owner";
+  // Edit mode only while owner. Losing it keeps the draft and says why.
+  if (owner && !wasOwner) {
+    draft = { title: note.title, body: note.body }; draftBase = note.version;
+    banner("You own the record. Edit, then Save. Keep moving the mouse: if you go idle your lease expires.", "ok");
+  }
+  if (!owner && wasOwner && r !== "delegated") {
+    if (draft !== null) banner("You no longer own the record (lease expired or ended). Your draft is kept below; Start editing joins the queue again.", "warn");
+  }
+  if (r === "delegated" && wasOwner) banner("You let someone go first. You get the record back when they are done.", "");
+  wasOwner = owner || (r === "delegated" && wasOwner);
+
+  const editable = owner && draft !== null;
+  $("title").disabled = $("body").disabled = !editable;
+  if (draft !== null) { if (!editable) { $("title").value = draft.title; $("body").value = draft.body; } }
+  else renderRecord();
+
+  $("edit").disabled = r !== "none";
+  $("save").disabled = !editable;
+  $("cancel").disabled = r === "none" && draft === null;
+  $("edit").textContent = r === "queued" ? `You are #${s.me.position} in queue` : "Start editing";
+  $("role").textContent = r === "owner" ? "OWNER" : r === "queued" ? `#${s.me.position} in queue` : r === "delegated" ? "delegated" : "viewing";
+
+  $("owner").textContent = s.owner ? s.owner.actor : "nobody";
+  $("ownerInfo").textContent = s.owner ? `${s.owner.kind}, ${s.owner.class}` + (s.owner.acked ? "" : ", waiting for ack") : "free: Start editing takes it at once";
+  $("suspended").textContent = s.suspended ? `${s.suspended.actor} delegated and gets it back afterwards` : "";
+
+  const q = $("queue"); q.innerHTML = "";
+  if (!s.queue.length) q.innerHTML = '<li class="mute">nobody waiting</li>';
+  for (const w of s.queue) {
+    const li = document.createElement("li");
+    li.innerHTML = `<span class="mute">#${w.position}</span><span class="dot" style="background:${colorOf(w.actor)}"></span><span class="who"></span><span class="tag"></span>`;
+    li.querySelector(".who").textContent = w.actor + (w.actor === me ? " (you)" : "");
+    li.querySelector(".tag").textContent = `${w.kind}, ${w.class}`;
+    if (w.why === "cut_in") { const t = document.createElement("span"); t.className = "tag cut"; t.textContent = "will cut in"; li.appendChild(t); }
+    q.appendChild(li);
+  }
+  const v = $("viewers"); v.innerHTML = "";
+  if (!s.viewers.length) v.innerHTML = '<li class="mute">nobody</li>';
+  for (const x of s.viewers) {
+    const li = document.createElement("li");
+    li.innerHTML = '<span class="dot"></span><span class="who"></span><span class="tag"></span>';
+    li.querySelector(".dot").style.background = colorOf(x.actor);
+    li.querySelector(".who").textContent = x.actor + (x.actor === me ? " (you)" : "");
+    li.querySelector(".tag").textContent = x.kind;
+    v.appendChild(li);
+  }
+  const sel = $("delegateTo"), prev = sel.value; sel.innerHTML = "";
+  for (const w of s.queue) { const o = document.createElement("option"); o.value = w.token; o.textContent = `#${w.position} ${w.actor}`; sel.appendChild(o); }
+  if ([...sel.options].some(o => o.value === prev)) sel.value = prev;
+  $("delegate").disabled = !(owner && s.queue.length);
+  tick();
+}
+
+// Countdown to lease expiry, drawn locally from the owner's expires_at.
+function tick() {
+  if (!state || !state.owner) return;
+  const left = Math.max(0, Math.round((state.owner.expiresAt - Date.now()) / 1000));
+  const mine = state.owner.actor === me;
+  $("ownerInfo").textContent = `${state.owner.kind}, ${state.owner.class}, lease ends in ${left}s` + (state.owner.acked ? "" : ", waiting for ack")
+    + (mine && left <= 8 ? " - move the mouse to keep it" : "");
+}
+setInterval(tick, 500);
+
+// Activity: the backend renews our lease only while we report activity.
+let lastActive = 0;
+function active() { const n = Date.now(); if (n - lastActive > 2000) { lastActive = n; send({ cmd: "active" }); } }
+for (const ev of ["mousemove", "keydown", "input", "click", "scroll"]) addEventListener(ev, active, { passive: true });
+
+$("edit").onclick = () => { banner(""); send({ cmd: "acquire" }); };
+$("cancel").onclick = () => { send({ cmd: "cancel" }); draft = null; wasOwner = false; banner(""); fill(); };
+$("reload").onclick = async () => { await reloadNote(); banner("Reloaded from server.", ""); };
+$("delegate").onclick = () => send({ cmd: "delegate", to: Number($("delegateTo").value) });
+$("title").oninput = () => { if (draft) draft.title = $("title").value; };
+$("body").oninput = () => { if (draft) draft.body = $("body").value; };
+
+async function reloadNote() {
+  const r = await fetch("/api/note"); note = await r.json();
+  if (draft !== null && role() === "owner") { draft = { title: note.title, body: note.body }; draftBase = note.version; }
+  $("title").value = draft ? draft.title : note.title; $("body").value = draft ? draft.body : note.body;
+  renderRecord();
+}
+
+$("save").onclick = async () => {
+  const patch = { title: $("title").value, body: $("body").value };
+  const r = await fetch("/api/note", { method: "PUT", headers: { "Content-Type": "application/json", "If-Match": String(draftBase) }, body: JSON.stringify(patch) });
+  const j = await r.json();
+  if (r.status === 409) {
+    const c = j.note;
+    banner(`CONFLICT: someone wrote to the record without Dibs (server is at version ${c.version}, yours was based on ${draftBase}). Nothing was overwritten. Server has title "${c.title}", body "${c.body.slice(0, 80)}". Your draft is kept; press Reload to take the server values.`, "bad");
+    log(`PUT rejected: 409, server version ${c.version}`, "bad");
+    note = c; $("ver").textContent = "version " + c.version;
+    return;
+  }
+  if (!r.ok) { banner("Save failed: " + r.status, "bad"); return; }
+  note = j.note; draft = null; wasOwner = false;
+  log(`PUT ok: version ${note.version}`, "own");
+  send({ cmd: "release", version: note.version, fields: j.fields });
+  banner("Saved and released.", "ok");
+  fill(); renderRecord();
+};
+
+const bot = (kind) => fetch(`/api/bots/${kind}?actor=${encodeURIComponent(me)}`, { method: "POST" }).then(r => r.json()).then(j => {
+  log(kind === "rogue" ? `rogue wrote version ${j.note.version} without Dibs` : `started ${j.actor}`, "own");
+});
+$("botShort").onclick = () => bot("short");
+$("botLong").onclick = () => bot("long");
+$("botRogue").onclick = () => bot("rogue");
+
+connect();
+</script>
+</body>
+</html>

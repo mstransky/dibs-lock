@@ -1,0 +1,81 @@
+using System.Text.Json;
+
+namespace Dibs;
+
+public sealed record DibsActor(string Id, string Kind, string? Principal = null);
+
+/// <summary>The change a writer reports on release (docs/protocol.md).</summary>
+public sealed record DibsChange(string Version, string[] Fields);
+
+/// <summary>Reply to acquire / renew / observe. Position (1-based: 1 = next in line) is only set for "queued".</summary>
+public sealed record DibsClaim(string Result, long Token, long ExpiresAt, int Position);
+
+public enum LeaseClass { Long, Short }
+
+public enum Urgency { Normal, High }
+
+public sealed record HoldOptions
+{
+    /// <summary>Lease window. Renewed every window/3.</summary>
+    public TimeSpan Window { get; init; } = TimeSpan.FromSeconds(30);
+    public LeaseClass Class { get; init; } = LeaseClass.Long;
+    public Urgency Urgency { get; init; } = Urgency.Normal;
+    /// <summary>Field names the holder intends to write.</summary>
+    public string[]? Intent { get; init; }
+    /// <summary>Give up waiting in the queue after this long (DibsWaitTimeoutException).</summary>
+    public TimeSpan? WaitTimeout { get; init; }
+    /// <summary>Defaults to the client's actor.</summary>
+    public DibsActor? Actor { get; init; }
+    /// <summary>Called with the 1-based queue position (1 = next in line) when queued and whenever it changes.</summary>
+    public Action<int>? OnQueued { get; init; }
+    /// <summary>Idempotency key for the release; generated when null.</summary>
+    public string? IdempotencyKey { get; init; }
+}
+
+public sealed record DibsClientOptions
+{
+    /// <summary>host:port list, tried in order on (re)connect.</summary>
+    public string[] Endpoints { get; init; } = ["127.0.0.1:7878"];
+    public DibsActor Actor { get; init; } = new("dibs-client-" + Guid.NewGuid().ToString("N")[..8], "code");
+    public TimeSpan MinBackoff { get; init; } = TimeSpan.FromMilliseconds(50);
+    public TimeSpan MaxBackoff { get; init; } = TimeSpan.FromSeconds(2);
+    /// <summary>How long the initial connect, and read calls while disconnected, wait.</summary>
+    public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(2);
+}
+
+/// <summary>One event line for a key. <see cref="Raw"/> holds the full JSON.</summary>
+public sealed record DibsEvent(string Name, string Key, long Seq, JsonElement Raw)
+{
+    public long? Token => Raw.TryGetProperty("token", out var t) && t.TryGetInt64(out var v) ? v : null;
+
+    /// <summary>The reported change of a "changed" event.</summary>
+    public DibsChange? Change
+    {
+        get
+        {
+            if (!Raw.TryGetProperty("change", out var c) || c.ValueKind != JsonValueKind.Object) return null;
+            return new DibsChange(c.GetProperty("version").ToString(),
+                c.TryGetProperty("fields", out var f) ? f.EnumerateArray().Select(x => x.GetString()!).ToArray() : []);
+        }
+    }
+}
+
+public interface IDibsObserver
+{
+    Task OnEventAsync(DibsEvent e);
+    /// <summary>The server could not replay everything missed: re-read from your database.</summary>
+    Task OnGapAsync() => Task.CompletedTask;
+}
+
+public class DibsException(string message, Exception? inner = null) : Exception(message, inner);
+
+public sealed class DibsProtocolException(string code, string? message = null)
+    : DibsException(message ?? $"dibs error: {code}")
+{
+    public string Code { get; } = code;
+}
+
+/// <summary>No connection to a Dibs server (fail closed, design rule 10).</summary>
+public sealed class DibsUnavailableException(string message, Exception? inner = null) : DibsException(message, inner);
+
+public sealed class DibsWaitTimeoutException(string key) : DibsException($"timed out waiting for '{key}'");
