@@ -84,6 +84,20 @@ ships with a testing package (`DibsTestServer`) and a sample CRUD app
   (scope annotations, key resolver, `OPTIMISTIC_FORCE_INCREMENT` listener),
   `dibs-testing` (JUnit 5).
 
+- **Web middleware (all SDKs; .NET first)** — the small-footprint integration:
+  one `AddDibs(...)` plus one `.WithDibs(key: "note/{id}")` per governed write
+  endpoint (ASP.NET filter, Spring filter, Express middleware). It resolves the
+  key ([scoping.md](scoping.md)), runs `hold` around the handler (acquire, wait,
+  ack, auto-renew, release in `finally` with change + idempotency key) and
+  maps failures to `423`/`409` with `{owner, queue_position, retry_after}`.
+  Reads add a `dibs` block (owner, queue, viewers, `seq`) via `status` /
+  `status_many`. Optional SSE/WebSocket relay of `watch`/`observe` for
+  browsers. Fails closed with 503 when dibsd is unreachable; the caller's
+  version check stays mandatory (ADR 0003). Editor sessions (acquire on open,
+  heartbeat, release on save) are a separate helper from the per-request hold.
+  *Done when:* a sample API gains locking, `dibs` read blocks and 423 responses
+  with no more than one line per endpoint plus startup registration.
+
 Same shape in each:
 
 - `client.hold(key, actor, {window, class})` → waits for grant if queued,
