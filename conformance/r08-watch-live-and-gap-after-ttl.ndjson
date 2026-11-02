@@ -1,0 +1,23 @@
+{"note":"Rule 8: watch delivers live events; after the change log TTL the log is gone and an old since is a gap."}
+{"conn":"w","send":{"id":1,"op":"watch","key":"k"}}
+{"conn":"w","expect":{"id":1,"result":"ok"}}
+{"conn":"alice","send":{"id":1,"op":"acquire","key":"k","actor":{"id":"alice","kind":"human"},"window_ms":1000}}
+{"conn":"alice","expect":{"expires_at":1000,"id":1,"result":"owner","token":"$t1"}}
+{"conn":"alice","send":{"id":2,"op":"release","key":"k","token":"$t1","change":{"version":"v1","fields":["a"]}}}
+{"conn":"alice","expect":{"id":2,"result":"ok"}}
+{"conn":"alice","expect":{"event":"changed","seq":1,"key":"k","token":"$t1","change":{"version":"v1","fields":["a"]}}}
+{"conn":"alice","expect":{"event":"ended","seq":2,"key":"k","token":"$t1","reason":"released"}}
+{"conn":"w","expect":{"event":"changed","seq":1,"key":"k","token":"$t1","change":{"version":"v1","fields":["a"]}}}
+{"conn":"w","expect":{"event":"ended","seq":2,"key":"k","token":"$t1","reason":"released"}}
+{"conn":"w","send":{"id":2,"op":"unwatch","key":"k"}}
+{"conn":"w","expect":{"id":2,"result":"ok"}}
+{"conn":"alice","send":{"id":3,"op":"acquire","key":"k","actor":{"id":"alice","kind":"human"},"window_ms":1000}}
+{"conn":"alice","expect":{"expires_at":1000,"id":3,"result":"owner","token":"$t2"}}
+{"conn":"alice","send":{"id":4,"op":"release","key":"k","token":"$t2","change":{"version":"v2","fields":["a"]}}}
+{"conn":"alice","expect":{"id":4,"result":"ok"}}
+{"conn":"alice","expect":{"event":"changed","seq":3,"key":"k","token":"$t2","change":{"version":"v2","fields":["a"]}}}
+{"conn":"alice","expect":{"event":"ended","seq":4,"key":"k","token":"$t2","reason":"released"}}
+{"conn":"w","expect_none":true}
+{"clock":700000}
+{"conn":"w2","send":{"id":1,"op":"watch","key":"k","since":1}}
+{"conn":"w2","expect":{"id":1,"result":"gap","seq":4}}

@@ -1,0 +1,22 @@
+{"note":"Rule 6: an owner that stops renewing expires and the next waiter is granted."}
+{"conn":"alice","send":{"id":1,"op":"acquire","key":"k","actor":{"id":"alice","kind":"human"},"window_ms":1000}}
+{"conn":"alice","expect":{"expires_at":1000,"id":1,"result":"owner","token":"$t1"}}
+{"conn":"bob","send":{"id":1,"op":"acquire","key":"k","actor":{"id":"bob","kind":"human"},"window_ms":1000}}
+{"conn":"alice","expect":{"event":"queue_changed","key":"k","depth":1,"queue":[{"token":"$t2","why":"fifo"}]}}
+{"conn":"bob","expect":{"id":1,"position":1,"result":"queued","token":"$t2"}}
+{"conn":"bob","expect":{"event":"queue_changed","key":"k","depth":1,"queue":[{"token":"$t2","why":"fifo"}]}}
+{"clock":999}
+{"conn":"alice","expect_none":true}
+{"conn":"bob","expect_none":true}
+{"clock":1000}
+{"conn":"alice","expect":{"event":"ended","key":"k","token":"$t1","reason":"expired"}}
+{"conn":"alice","expect":{"event":"granted","key":"k","token":"$t2","expires_at":2000,"cut_in":false,"why":"fifo"}}
+{"conn":"alice","expect":{"event":"queue_changed","key":"k","depth":0,"queue":[]}}
+{"conn":"bob","expect":{"event":"ended","key":"k","token":"$t1","reason":"expired"}}
+{"conn":"bob","expect":{"event":"granted","key":"k","token":"$t2","expires_at":2000,"cut_in":false,"why":"fifo"}}
+{"conn":"bob","expect":{"event":"queue_changed","key":"k","depth":0,"queue":[]}}
+{"note":"alice's token is gone"}
+{"conn":"alice","send":{"id":2,"op":"renew","key":"k","token":"$t1"}}
+{"conn":"alice","expect":{"code":"unknown_token","id":2,"result":"error"}}
+{"conn":"alice","send":{"id":3,"op":"release","key":"k","token":"$t1"}}
+{"conn":"alice","expect":{"id":3,"result":"ok"}}

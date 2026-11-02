@@ -1,0 +1,21 @@
+{"note":"Rule 12: observe records read presence; viewers never block, queue or get promoted."}
+{"conn":"viewer","send":{"id":1,"op":"observe","key":"k","actor":{"id":"vera","kind":"human"},"window_ms":1000}}
+{"conn":"viewer","expect":{"expires_at":1000,"id":1,"result":"viewer","token":"$t1"}}
+{"conn":"viewer","expect":{"event":"viewer_joined","key":"k","token":"$t1","actor":{"id":"vera","kind":"human"}}}
+{"note":"observing again as the same actor returns the same token"}
+{"conn":"viewer","send":{"id":2,"op":"observe","key":"k","actor":{"id":"vera","kind":"human"},"window_ms":1000}}
+{"conn":"viewer","expect":{"expires_at":1000,"id":2,"result":"viewer","token":"$t1"}}
+{"conn":"alice","send":{"id":1,"op":"acquire","key":"k","actor":{"id":"alice","kind":"human"},"window_ms":1000}}
+{"conn":"alice","expect":{"expires_at":1000,"id":1,"result":"owner","token":"$t2"}}
+{"conn":"alice","send":{"id":2,"op":"status","key":"k"}}
+{"conn":"alice","expect":{"id":2,"result":"status","record":{"owner":{"token":"$t2","expires_at":1000},"queue":[],"viewers":[{"token":"$t1","actor":{"id":"vera"},"expires_at":1000,"fields":[]}]},"queue":[]}}
+{"conn":"alice","send":{"id":3,"op":"release","key":"k","token":"$t2"}}
+{"conn":"alice","expect":{"id":3,"result":"ok"}}
+{"conn":"alice","expect":{"event":"ended","key":"k","token":"$t2","reason":"released"}}
+{"conn":"viewer","expect":{"event":"ended","key":"k","token":"$t2","reason":"released"}}
+{"conn":"viewer","send":{"id":3,"op":"leave","key":"k","token":"$t1"}}
+{"conn":"alice","expect":{"event":"viewer_left","key":"k","token":"$t1","reason":"left"}}
+{"conn":"viewer","expect":{"id":3,"result":"ok"}}
+{"conn":"viewer","expect":{"event":"viewer_left","key":"k","token":"$t1","reason":"left"}}
+{"conn":"alice","send":{"id":4,"op":"status","key":"k"}}
+{"conn":"alice","expect":{"id":4,"result":"status","record":null,"queue":[]}}

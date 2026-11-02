@@ -24,6 +24,7 @@ A reply is always written before the events it caused.
 | `watch` | `key`, `since?` (last event `seq` seen) | `ok` · `gap{seq}` |
 | `unwatch` | `key` | `ok` |
 | `ping` | – | `ok{now}` |
+| `advance` | `to` (ms) | `ok{now}` · `error` (`bad_request`); test-only, see below |
 
 `watch` subscribes the connection. With `since`, the server then writes every
 retained `changed` event of `key` with `seq > since`, oldest first, before any
@@ -77,6 +78,22 @@ table equal to the file at boot. New server flag: `--age-to-high-ms` (default
 
 Error codes: `invalid_window`, `queue_full`, `unknown_token`, `not_owner`,
 `not_queued`, `nested_delegation`, `bad_request`.
+
+## Dev and test mode
+
+`dibsd --dev` is for app test suites: it listens on `127.0.0.1:0` (an
+ephemeral port; `--listen` overrides), keeps no data dir and writes no
+snapshots. The first line on stdout is `dibsd: listening on 127.0.0.1:PORT`
+with the real port. `--data` together with `--dev` is refused.
+
+`dibsd --manual-clock` (only allowed with `--dev`, else exit code 2) replaces
+the wall clock: server time starts at 0, the ticker does not run, and time
+moves only through `{"id":1,"op":"advance","to":N}`. It sets the time to `N`
+(`N` equal to the current time is fine; smaller is `bad_request`, time never
+goes backwards), runs a `Tick` at `N`, writes `{"id":1,"result":"ok","now":N}`
+and then the events the tick caused. Without `--manual-clock` the op is
+refused with `bad_request`. `ping` returns the manual time. Shared scenario
+files that use this: [testing.md](testing.md), `conformance/`.
 
 ## Events
 

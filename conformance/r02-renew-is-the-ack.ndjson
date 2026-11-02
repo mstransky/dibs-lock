@@ -1,0 +1,29 @@
+{"note":"Rule 2: renew extends the lease and is the ack after a grant."}
+{"conn":"alice","send":{"id":1,"op":"acquire","key":"k","actor":{"id":"alice","kind":"human"},"window_ms":1000}}
+{"conn":"alice","expect":{"expires_at":1000,"id":1,"result":"owner","token":"$t1"}}
+{"conn":"bob","send":{"id":1,"op":"acquire","key":"k","actor":{"id":"bob","kind":"human"},"window_ms":1000}}
+{"conn":"alice","expect":{"event":"queue_changed","key":"k","depth":1,"queue":[{"token":"$t2","why":"fifo"}]}}
+{"conn":"bob","expect":{"id":1,"position":1,"result":"queued","token":"$t2"}}
+{"conn":"bob","expect":{"event":"queue_changed","key":"k","depth":1,"queue":[{"token":"$t2","why":"fifo"}]}}
+{"clock":600}
+{"conn":"alice","send":{"id":2,"op":"renew","key":"k","token":"$t1"}}
+{"conn":"alice","expect":{"expires_at":1600,"id":2,"result":"owner","token":"$t1"}}
+{"note":"original lease would end at 1000; renewed to 1600"}
+{"clock":1200}
+{"conn":"alice","expect_none":true}
+{"conn":"bob","expect_none":true}
+{"clock":1600}
+{"conn":"alice","expect":{"event":"ended","key":"k","token":"$t1","reason":"expired"}}
+{"conn":"alice","expect":{"event":"granted","key":"k","token":"$t2","expires_at":2600,"cut_in":false,"why":"fifo"}}
+{"conn":"alice","expect":{"event":"queue_changed","key":"k","depth":0,"queue":[]}}
+{"conn":"bob","expect":{"event":"ended","key":"k","token":"$t1","reason":"expired"}}
+{"conn":"bob","expect":{"event":"granted","key":"k","token":"$t2","expires_at":2600,"cut_in":false,"why":"fifo"}}
+{"conn":"bob","expect":{"event":"queue_changed","key":"k","depth":0,"queue":[]}}
+{"note":"bob was granted at 1600 and now acks within its window"}
+{"conn":"bob","send":{"id":2,"op":"renew","key":"k","token":"$t2"}}
+{"conn":"bob","expect":{"expires_at":2600,"id":2,"result":"owner","token":"$t2"}}
+{"clock":2000}
+{"conn":"bob","expect_none":true}
+{"note":"renew of a token that is not on the key"}
+{"conn":"alice","send":{"id":3,"op":"renew","key":"k","token":999}}
+{"conn":"alice","expect":{"code":"unknown_token","id":3,"result":"error"}}

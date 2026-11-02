@@ -1,0 +1,26 @@
+{"note":"Error codes: invalid_window, unknown_token, not_owner, not_queued, nested_delegation (see r07), bad_request; time never goes backwards."}
+{"conn":"alice","send":{"id":1,"op":"acquire","key":"k","actor":{"id":"alice","kind":"human"},"window_ms":0}}
+{"conn":"alice","expect":{"code":"invalid_window","id":1,"result":"error"}}
+{"conn":"alice","send":{"id":2,"op":"renew","key":"k","token":42}}
+{"conn":"alice","expect":{"code":"unknown_token","id":2,"result":"error"}}
+{"conn":"alice","send":{"id":3,"op":"leave","key":"k","token":42}}
+{"conn":"alice","expect":{"code":"unknown_token","id":3,"result":"error"}}
+{"conn":"alice","send":{"id":4,"op":"observe","key":"k","actor":{"id":"vera","kind":"human"},"window_ms":0}}
+{"conn":"alice","expect":{"code":"invalid_window","id":4,"result":"error"}}
+{"conn":"alice","send":{"id":5,"op":"frobnicate","key":"k"}}
+{"conn":"alice","expect":{"code":"bad_request","id":5,"result":"error"}}
+{"conn":"alice","send":{"id":6,"op":"acquire","key":"k"}}
+{"conn":"alice","expect":{"code":"bad_request","id":6,"result":"error"}}
+{"conn":"alice","send":{"id":7,"op":"delegate","key":"k","token":42,"to":43}}
+{"conn":"alice","expect":{"code":"not_owner","id":7,"result":"error"}}
+{"conn":"alice","send":{"id":8,"op":"ping"}}
+{"conn":"alice","expect":{"id":8,"now":0,"result":"ok"}}
+{"clock":500}
+{"conn":"alice","send":{"id":9,"op":"ping"}}
+{"conn":"alice","expect":{"id":9,"now":500,"result":"ok"}}
+{"conn":"alice","send":{"id":10,"op":"advance","to":100}}
+{"conn":"alice","expect":{"code":"bad_request","id":10,"result":"error"}}
+{"conn":"alice","send":{"id":11,"op":"advance","to":"soon"}}
+{"conn":"alice","expect":{"code":"bad_request","id":11,"result":"error"}}
+{"conn":"alice","send":{"id":12,"op":"advance","to":500}}
+{"conn":"alice","expect":{"id":12,"now":500,"result":"ok"}}

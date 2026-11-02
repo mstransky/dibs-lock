@@ -24,23 +24,51 @@ One file per scenario, named after the design rule it proves
 {"conn":"bot","expect_none":true}
 ```
 
-- `send` writes a request on the named connection (opened on first use).
-- `expect` reads the next message on that connection and **subset-matches**
-  it: fields not listed are ignored, `seq` included. `"$name"` binds on first
-  use and must be equal afterwards. `"*"` matches anything.
+- `send` writes a request on the named connection (opened on first use). A
+  `"$name"` string anywhere in the request is replaced by its bound value
+  (e.g. `"token":"$t1"`); using a name before it is bound is an error. The
+  runner then waits until the reply has arrived (without consuming it), so
+  steps on different connections run in file order.
+- `expect` reads the next message on that connection (waits up to 2 s) and
+  **subset-matches** it: objects match if every listed field matches (other
+  fields, `seq` included, are ignored); arrays must have the same length and
+  match element-wise; scalars must be equal. `"$name"` binds on first use
+  (any JSON value) and must be equal afterwards; names are shared by all
+  connections of the file. `"*"` matches anything.
 - `expect_none` asserts there's no pending message (runner waits 50 ms).
-- `{"clock": N}` sets server time to N ms with the test-only `advance` op,
-  which also runs `Tick`.
+- `{"clock": N}` sets server time to N ms with the test-only `advance` op
+  (sent on a hidden control connection), which also runs `Tick`. Time starts
+  at 0 and never goes backwards.
+- `{"conn":"x","close":true}` closes the connection `x`.
+- `{"note":"..."}` is a comment; blank lines and lines starting with `#` are
+  skipped. Failures report file, line, step number, expected and actual.
+
+Order on a connection: a reply comes before the events it caused, and a
+connection hears every event of every key it acquired, observed or watched
+(including its own `queue_changed`), so fixtures `expect` those too, or end a
+scenario with `expect_none` to prove nothing else arrived. Token numbers are
+deterministic per fresh server (1, 2, ...) but fixtures bind them with
+`$name` anyway.
+
+Not covered by fixtures: `queue_full` (needs a smaller `--max-queue`).
 
 **Runner contract:** about 150 lines in any language. Start
-`dibsd --dev --manual-clock`, read the port from the first stdout line
-(`dibsd: listening on 127.0.0.1:PORT`), then play each file. The Rust runner
-is the reference implementation; the .NET runner and the Java runner are
-xUnit / JUnit 5 parameterized tests over the same directory.
+`dibsd --dev --manual-clock` (a fresh one per file), read the port from the
+first stdout line (`dibsd: listening on 127.0.0.1:PORT`), then play the file.
+The Rust runner is the reference implementation; the .NET runner and the Java
+runner are xUnit / JUnit 5 parameterized tests over the same directory.
 
-**Server support needed** (roadmap "Agent-ready adoption" 1 and 3):
-`--dev` (port 0, no data dir, no snapshots) and `--manual-clock` (time
-starts at 0, moves only via `{"op":"advance","to":N}`; refused otherwise).
+```text
+cargo test -p dibs-conformance                       # builds dibsd, runs conformance/
+cargo run -p dibs-conformance -- target/debug/dibsd conformance
+DIBSD_BIN=/path/to/dibsd cargo test -p dibs-conformance
+```
+
+**Server flags** (test-only; see [protocol.md](protocol.md)): `--dev` listens
+on `127.0.0.1:0` unless `--listen` is given, uses no data dir and no
+snapshots, and prints the bound address first on stdout. `--manual-clock`
+(only with `--dev`) starts time at 0, disables the ticker and moves time only
+through `{"op":"advance","to":N}`.
 
 ## Level 3: in the integrating app
 

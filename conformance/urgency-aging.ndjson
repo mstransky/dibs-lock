@@ -1,0 +1,35 @@
+{"note":"ADR 0006: a normal waiter ages into high after age_to_high_ms (per-prefix policy); the moment is reported."}
+{"conn":"admin","send":{"id":1,"op":"set_policy","prefix":"doc/","policy":{"age_to_high_ms":1000}}}
+{"conn":"admin","expect":{"id":1,"result":"ok"}}
+{"conn":"alice","send":{"id":1,"op":"acquire","key":"doc/1","actor":{"id":"alice","kind":"human"},"window_ms":100000}}
+{"conn":"alice","expect":{"expires_at":100000,"id":1,"result":"owner","token":"$t1"}}
+{"conn":"bob","send":{"id":1,"op":"acquire","key":"doc/1","actor":{"id":"bob","kind":"human"},"window_ms":5000}}
+{"conn":"alice","expect":{"event":"queue_changed","key":"doc/1","depth":1,"queue":[{"token":"$t2","why":"fifo"}]}}
+{"conn":"bob","expect":{"id":1,"position":1,"result":"queued","token":"$t2"}}
+{"conn":"bob","expect":{"event":"queue_changed","key":"doc/1","depth":1,"queue":[{"token":"$t2","why":"fifo"}]}}
+{"clock":600}
+{"conn":"carol","send":{"id":1,"op":"acquire","key":"doc/1","actor":{"id":"carol","kind":"human"},"window_ms":5000,"class":"short"}}
+{"conn":"alice","expect":{"event":"queue_changed","key":"doc/1","depth":2,"queue":[{"token":"$t3","why":"cut_in"},{"token":"$t2","why":"fifo"}],"bypassed_by":{"token":"$t3","why":"cut_in","over":["$t2"]}}}
+{"conn":"bob","expect":{"event":"queue_changed","key":"doc/1","depth":2,"queue":[{"token":"$t3","why":"cut_in"},{"token":"$t2","why":"fifo"}],"bypassed_by":{"token":"$t3","why":"cut_in","over":["$t2"]}}}
+{"conn":"carol","expect":{"id":1,"position":1,"result":"queued","token":"$t3"}}
+{"conn":"carol","expect":{"event":"queue_changed","key":"doc/1","depth":2,"queue":[{"token":"$t3","why":"cut_in"},{"token":"$t2","why":"fifo"}],"bypassed_by":{"token":"$t3","why":"cut_in","over":["$t2"]}}}
+{"note":"before bob ages, carol (short, arrived later) would cut in over him"}
+{"conn":"alice","send":{"id":2,"op":"status","key":"doc/1"}}
+{"conn":"alice","expect":{"id":2,"result":"status","record":{"owner":{"token":"$t1","expires_at":100000},"queue":[{"token":"$t2"},{"token":"$t3"}],"viewers":[]},"queue":[{"token":"$t3","why":"cut_in"},{"token":"$t2","why":"fifo"}]}}
+{"clock":1000}
+{"conn":"alice","expect":{"event":"queue_changed","key":"doc/1","depth":2,"queue":[{"token":"$t2","why":"aged"},{"token":"$t3","why":"fifo"}],"bypassed_by":{"token":"$t2","why":"aged","over":["$t3"]}}}
+{"conn":"bob","expect":{"event":"queue_changed","key":"doc/1","depth":2,"queue":[{"token":"$t2","why":"aged"},{"token":"$t3","why":"fifo"}],"bypassed_by":{"token":"$t2","why":"aged","over":["$t3"]}}}
+{"conn":"carol","expect":{"event":"queue_changed","key":"doc/1","depth":2,"queue":[{"token":"$t2","why":"aged"},{"token":"$t3","why":"fifo"}],"bypassed_by":{"token":"$t2","why":"aged","over":["$t3"]}}}
+{"conn":"alice","send":{"id":3,"op":"status","key":"doc/1"}}
+{"conn":"alice","expect":{"id":3,"result":"status","record":{"owner":{"token":"$t1","expires_at":100000},"queue":[{"token":"$t2"},{"token":"$t3"}],"viewers":[]},"queue":[{"token":"$t2","why":"aged"},{"token":"$t3","why":"fifo"}]}}
+{"conn":"alice","send":{"id":4,"op":"release","key":"doc/1","token":"$t1"}}
+{"conn":"alice","expect":{"id":4,"result":"ok"}}
+{"conn":"alice","expect":{"event":"ended","key":"doc/1","token":"$t1","reason":"released"}}
+{"conn":"alice","expect":{"event":"granted","key":"doc/1","token":"$t2","expires_at":6000,"cut_in":false,"why":"aged"}}
+{"conn":"alice","expect":{"event":"queue_changed","key":"doc/1","depth":1,"queue":[{"token":"$t3","why":"fifo"}]}}
+{"conn":"bob","expect":{"event":"ended","key":"doc/1","token":"$t1","reason":"released"}}
+{"conn":"bob","expect":{"event":"granted","key":"doc/1","token":"$t2","expires_at":6000,"cut_in":false,"why":"aged"}}
+{"conn":"bob","expect":{"event":"queue_changed","key":"doc/1","depth":1,"queue":[{"token":"$t3","why":"fifo"}]}}
+{"conn":"carol","expect":{"event":"ended","key":"doc/1","token":"$t1","reason":"released"}}
+{"conn":"carol","expect":{"event":"granted","key":"doc/1","token":"$t2","expires_at":6000,"cut_in":false,"why":"aged"}}
+{"conn":"carol","expect":{"event":"queue_changed","key":"doc/1","depth":1,"queue":[{"token":"$t3","why":"fifo"}]}}

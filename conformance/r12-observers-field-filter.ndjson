@@ -1,0 +1,28 @@
+{"note":"Rule 12: a viewer-only connection gets changed only when fields overlap its observed fields; a waiter hears everything."}
+{"conn":"viewer","send":{"id":1,"op":"observe","key":"k","actor":{"id":"vera","kind":"human"},"window_ms":100000,"fields":["title"]}}
+{"conn":"viewer","expect":{"expires_at":100000,"id":1,"result":"viewer","token":"$t1"}}
+{"conn":"viewer","expect":{"event":"viewer_joined","key":"k","token":"$t1","actor":{"id":"vera","kind":"human"}}}
+{"conn":"all","send":{"id":1,"op":"observe","key":"k","actor":{"id":"vic","kind":"human"},"window_ms":100000}}
+{"conn":"all","expect":{"expires_at":100000,"id":1,"result":"viewer","token":"$t2"}}
+{"conn":"all","expect":{"event":"viewer_joined","key":"k","token":"$t2","actor":{"id":"vic","kind":"human"}}}
+{"conn":"viewer","expect":{"event":"viewer_joined","key":"k","token":"$t2","actor":{"id":"vic","kind":"human"}}}
+{"conn":"alice","send":{"id":1,"op":"acquire","key":"k","actor":{"id":"alice","kind":"human"},"window_ms":1000}}
+{"conn":"alice","expect":{"expires_at":1000,"id":1,"result":"owner","token":"$t3"}}
+{"conn":"alice","send":{"id":2,"op":"release","key":"k","token":"$t3","change":{"version":"v2","fields":["body"]}}}
+{"conn":"alice","expect":{"id":2,"result":"ok"}}
+{"conn":"alice","expect":{"event":"changed","key":"k","token":"$t3","change":{"version":"v2","fields":["body"]}}}
+{"conn":"alice","expect":{"event":"ended","key":"k","token":"$t3","reason":"released"}}
+{"conn":"all","expect":{"event":"changed","key":"k","token":"$t3","change":{"version":"v2","fields":["body"]}}}
+{"conn":"all","expect":{"event":"ended","key":"k","token":"$t3","reason":"released"}}
+{"conn":"viewer","expect":{"event":"ended","key":"k","token":"$t3","reason":"released"}}
+{"note":"viewer got no changed for body (only ended); 'all' (empty fields) heard it"}
+{"conn":"alice","send":{"id":3,"op":"acquire","key":"k","actor":{"id":"alice","kind":"human"},"window_ms":1000}}
+{"conn":"alice","expect":{"expires_at":1000,"id":3,"result":"owner","token":"$t4"}}
+{"conn":"alice","send":{"id":4,"op":"release","key":"k","token":"$t4","change":{"version":"v3","fields":["title","body"]}}}
+{"conn":"alice","expect":{"id":4,"result":"ok"}}
+{"conn":"alice","expect":{"event":"changed","key":"k","token":"$t4","change":{"version":"v3","fields":["title","body"]}}}
+{"conn":"alice","expect":{"event":"ended","key":"k","token":"$t4","reason":"released"}}
+{"conn":"all","expect":{"event":"changed","key":"k","token":"$t4","change":{"version":"v3","fields":["title","body"]}}}
+{"conn":"all","expect":{"event":"ended","key":"k","token":"$t4","reason":"released"}}
+{"conn":"viewer","expect":{"event":"changed","key":"k","token":"$t4","change":{"version":"v3","fields":["title","body"]}}}
+{"conn":"viewer","expect":{"event":"ended","key":"k","token":"$t4","reason":"released"}}

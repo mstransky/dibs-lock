@@ -1,0 +1,13 @@
+{"note":"Rule 4: cut-in happens only on release; a short waiter never takes a held key."}
+{"conn":"alice","send":{"id":1,"op":"acquire","key":"k","actor":{"id":"alice","kind":"human"},"window_ms":1000}}
+{"conn":"alice","expect":{"expires_at":1000,"id":1,"result":"owner","token":"$t1"}}
+{"conn":"bob","send":{"id":1,"op":"acquire","key":"k","actor":{"id":"bob","kind":"human"},"window_ms":500,"class":"short"}}
+{"conn":"alice","expect":{"event":"queue_changed","key":"k","depth":1,"queue":[{"token":"$t2","why":"fifo"}]}}
+{"conn":"bob","expect":{"id":1,"position":1,"result":"queued","token":"$t2"}}
+{"conn":"bob","expect":{"event":"queue_changed","key":"k","depth":1,"queue":[{"token":"$t2","why":"fifo"}]}}
+{"clock":400}
+{"conn":"alice","expect_none":true}
+{"conn":"alice","send":{"id":2,"op":"renew","key":"k","token":"$t1"}}
+{"conn":"alice","expect":{"expires_at":1400,"id":2,"result":"owner","token":"$t1"}}
+{"conn":"alice","send":{"id":3,"op":"status","key":"k"}}
+{"conn":"alice","expect":{"id":3,"result":"status","record":{"owner":{"token":"$t1","expires_at":1400},"queue":[{"token":"$t2"}],"viewers":[]},"queue":[{"token":"$t2","why":"fifo"}]}}

@@ -1,0 +1,37 @@
+{"note":"Rule 8: watch since replays missed changed events oldest first, and answers gap when it cannot prove completeness."}
+{"conn":"alice","send":{"id":1,"op":"acquire","key":"k","actor":{"id":"alice","kind":"human"},"window_ms":1000}}
+{"conn":"alice","expect":{"expires_at":1000,"id":1,"result":"owner","token":"$t1"}}
+{"conn":"alice","send":{"id":2,"op":"release","key":"k","token":"$t1","change":{"version":"v1","fields":["a"]}}}
+{"conn":"alice","expect":{"id":2,"result":"ok"}}
+{"conn":"alice","expect":{"event":"changed","seq":1,"key":"k","token":"$t1","change":{"version":"v1","fields":["a"]}}}
+{"conn":"alice","expect":{"event":"ended","seq":2,"key":"k","token":"$t1","reason":"released"}}
+{"conn":"alice","send":{"id":3,"op":"acquire","key":"k","actor":{"id":"alice","kind":"human"},"window_ms":1000}}
+{"conn":"alice","expect":{"expires_at":1000,"id":3,"result":"owner","token":"$t2"}}
+{"conn":"alice","send":{"id":4,"op":"release","key":"k","token":"$t2","change":{"version":"v2","fields":["b"]}}}
+{"conn":"alice","expect":{"id":4,"result":"ok"}}
+{"conn":"alice","expect":{"event":"changed","seq":3,"key":"k","token":"$t2","change":{"version":"v2","fields":["b"]}}}
+{"conn":"alice","expect":{"event":"ended","seq":4,"key":"k","token":"$t2","reason":"released"}}
+{"conn":"alice","send":{"id":5,"op":"acquire","key":"k","actor":{"id":"alice","kind":"human"},"window_ms":1000}}
+{"conn":"alice","expect":{"expires_at":1000,"id":5,"result":"owner","token":"$t3"}}
+{"conn":"alice","send":{"id":6,"op":"release","key":"k","token":"$t3","change":{"version":"v3","fields":["c"]}}}
+{"conn":"alice","expect":{"id":6,"result":"ok"}}
+{"conn":"alice","expect":{"event":"changed","seq":5,"key":"k","token":"$t3","change":{"version":"v3","fields":["c"]}}}
+{"conn":"alice","expect":{"event":"ended","seq":6,"key":"k","token":"$t3","reason":"released"}}
+{"note":"seqs: changed 1, ended 2, changed 3, ended 4, changed 5, ended 6. A subscriber that last saw seq 2 gets the later changes oldest first"}
+{"conn":"late","send":{"id":1,"op":"watch","key":"k","since":2}}
+{"conn":"late","expect":{"id":1,"result":"ok"}}
+{"conn":"late","expect":{"event":"changed","seq":3,"key":"k","token":"$t2","change":{"version":"v2","fields":["b"]}}}
+{"conn":"late","expect":{"event":"changed","seq":5,"key":"k","token":"$t3","change":{"version":"v3","fields":["c"]}}}
+{"note":"since 0 replays everything retained"}
+{"conn":"late0","send":{"id":1,"op":"watch","key":"k","since":0}}
+{"conn":"late0","expect":{"id":1,"result":"ok"}}
+{"conn":"late0","expect":{"event":"changed","seq":1,"key":"k","token":"$t1","change":{"version":"v1","fields":["a"]}}}
+{"conn":"late0","expect":{"event":"changed","seq":3,"key":"k","token":"$t2","change":{"version":"v2","fields":["b"]}}}
+{"conn":"late0","expect":{"event":"changed","seq":5,"key":"k","token":"$t3","change":{"version":"v3","fields":["c"]}}}
+{"note":"since at the head: nothing to replay"}
+{"conn":"late2","send":{"id":1,"op":"watch","key":"k","since":6}}
+{"conn":"late2","expect":{"id":1,"result":"ok"}}
+{"conn":"late2","expect_none":true}
+{"note":"since beyond the head is a gap carrying the head seq"}
+{"conn":"late3","send":{"id":1,"op":"watch","key":"k","since":1000}}
+{"conn":"late3","expect":{"id":1,"result":"gap","seq":6}}

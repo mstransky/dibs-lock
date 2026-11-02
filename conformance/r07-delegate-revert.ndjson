@@ -1,0 +1,41 @@
+{"note":"Rule 7: the owner hands the key to a waiter, is suspended (does not expire), and gets it back when the delegate releases."}
+{"conn":"alice","send":{"id":1,"op":"acquire","key":"k","actor":{"id":"alice","kind":"human"},"window_ms":1000}}
+{"conn":"alice","expect":{"expires_at":1000,"id":1,"result":"owner","token":"$t1"}}
+{"conn":"bob","send":{"id":1,"op":"acquire","key":"k","actor":{"id":"bob","kind":"human"},"window_ms":5000}}
+{"conn":"alice","expect":{"event":"queue_changed","key":"k","depth":1,"queue":[{"token":"$t2","why":"fifo"}]}}
+{"conn":"bob","expect":{"id":1,"position":1,"result":"queued","token":"$t2"}}
+{"conn":"bob","expect":{"event":"queue_changed","key":"k","depth":1,"queue":[{"token":"$t2","why":"fifo"}]}}
+{"conn":"carol","send":{"id":1,"op":"acquire","key":"k","actor":{"id":"carol","kind":"human"},"window_ms":5000}}
+{"conn":"alice","expect":{"event":"queue_changed","key":"k","depth":2,"queue":[{"token":"$t2","why":"fifo"},{"token":"$t3","why":"fifo"}]}}
+{"conn":"bob","expect":{"event":"queue_changed","key":"k","depth":2,"queue":[{"token":"$t2","why":"fifo"},{"token":"$t3","why":"fifo"}]}}
+{"conn":"carol","expect":{"id":1,"position":2,"result":"queued","token":"$t3"}}
+{"conn":"carol","expect":{"event":"queue_changed","key":"k","depth":2,"queue":[{"token":"$t2","why":"fifo"},{"token":"$t3","why":"fifo"}]}}
+{"conn":"alice","send":{"id":2,"op":"delegate","key":"k","token":"$t1","to":"$t2"}}
+{"conn":"alice","expect":{"id":2,"result":"ok"}}
+{"conn":"alice","expect":{"event":"granted","key":"k","token":"$t2","expires_at":5000,"cut_in":false}}
+{"conn":"alice","expect":{"event":"queue_changed","key":"k","depth":1,"queue":[{"token":"$t3","why":"fifo"}]}}
+{"conn":"bob","expect":{"event":"granted","key":"k","token":"$t2","expires_at":5000,"cut_in":false}}
+{"conn":"bob","expect":{"event":"queue_changed","key":"k","depth":1,"queue":[{"token":"$t3","why":"fifo"}]}}
+{"conn":"carol","expect":{"event":"granted","key":"k","token":"$t2","expires_at":5000,"cut_in":false}}
+{"conn":"carol","expect":{"event":"queue_changed","key":"k","depth":1,"queue":[{"token":"$t3","why":"fifo"}]}}
+{"note":"suspended delegator renews with ok and does not expire"}
+{"conn":"alice","send":{"id":3,"op":"renew","key":"k","token":"$t1"}}
+{"conn":"alice","expect":{"id":3,"result":"ok"}}
+{"clock":2000}
+{"conn":"alice","expect_none":true}
+{"conn":"bob","send":{"id":2,"op":"renew","key":"k","token":"$t2"}}
+{"conn":"bob","expect":{"expires_at":7000,"id":2,"result":"owner","token":"$t2"}}
+{"note":"bob is itself a delegate and cannot delegate again"}
+{"conn":"bob","send":{"id":3,"op":"delegate","key":"k","token":"$t2","to":"$t3"}}
+{"conn":"bob","expect":{"code":"nested_delegation","id":3,"result":"error"}}
+{"conn":"bob","send":{"id":4,"op":"release","key":"k","token":"$t2"}}
+{"conn":"alice","expect":{"event":"ended","key":"k","token":"$t2","reason":"released"}}
+{"conn":"alice","expect":{"event":"reverted","key":"k","token":"$t1","expires_at":3000}}
+{"conn":"bob","expect":{"id":4,"result":"ok"}}
+{"conn":"bob","expect":{"event":"ended","key":"k","token":"$t2","reason":"released"}}
+{"conn":"bob","expect":{"event":"reverted","key":"k","token":"$t1","expires_at":3000}}
+{"conn":"carol","expect":{"event":"ended","key":"k","token":"$t2","reason":"released"}}
+{"conn":"carol","expect":{"event":"reverted","key":"k","token":"$t1","expires_at":3000}}
+{"note":"alice owns again with a fresh lease from now (2000 + 1000)"}
+{"conn":"alice","send":{"id":4,"op":"renew","key":"k","token":"$t1"}}
+{"conn":"alice","expect":{"expires_at":3000,"id":4,"result":"owner","token":"$t1"}}

@@ -1,0 +1,23 @@
+{"note":"Rule 9: outcome(idempotency_key) answers whether a write already won; unknown or expired keys give null."}
+{"conn":"alice","send":{"id":1,"op":"outcome","idempotency_key":"nope"}}
+{"conn":"alice","expect":{"id":1,"outcome":null,"result":"outcome"}}
+{"conn":"alice","send":{"id":2,"op":"acquire","key":"k","actor":{"id":"alice","kind":"human"},"window_ms":1000}}
+{"conn":"alice","expect":{"expires_at":1000,"id":2,"result":"owner","token":"$t1"}}
+{"conn":"alice","send":{"id":3,"op":"release","key":"k","token":"$t1","change":{"version":"v7","fields":["x"]},"idempotency_key":"ik-1"}}
+{"conn":"alice","expect":{"id":3,"result":"ok"}}
+{"conn":"alice","expect":{"event":"changed","key":"k","token":"$t1","change":{"version":"v7","fields":["x"]}}}
+{"conn":"alice","expect":{"event":"ended","key":"k","token":"$t1","reason":"released"}}
+{"conn":"bob","send":{"id":1,"op":"outcome","idempotency_key":"ik-1"}}
+{"conn":"bob","expect":{"id":1,"outcome":{"at":0,"key":"k","token":"$t1","version":"v7"},"result":"outcome"}}
+{"note":"release without a change still records the idempotency key"}
+{"conn":"alice","send":{"id":4,"op":"acquire","key":"k","actor":{"id":"alice","kind":"human"},"window_ms":1000}}
+{"conn":"alice","expect":{"expires_at":1000,"id":4,"result":"owner","token":"$t2"}}
+{"conn":"alice","send":{"id":5,"op":"release","key":"k","token":"$t2","idempotency_key":"ik-2"}}
+{"conn":"alice","expect":{"id":5,"result":"ok"}}
+{"conn":"alice","expect":{"event":"ended","key":"k","token":"$t2","reason":"released"}}
+{"conn":"bob","send":{"id":2,"op":"outcome","idempotency_key":"ik-2"}}
+{"conn":"bob","expect":{"id":2,"outcome":{"at":0,"key":"k","token":"$t2"},"result":"outcome"}}
+{"note":"outcomes are kept 24 h"}
+{"clock":86400000}
+{"conn":"bob","send":{"id":3,"op":"outcome","idempotency_key":"ik-1"}}
+{"conn":"bob","expect":{"id":3,"outcome":null,"result":"outcome"}}

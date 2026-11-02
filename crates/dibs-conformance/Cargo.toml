@@ -1,0 +1,9 @@
+[package]
+name = "dibs-conformance"
+description = "Plays the shared conformance scenario files against a dibsd --dev --manual-clock."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde_json.workspace = true

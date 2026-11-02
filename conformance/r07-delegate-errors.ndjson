@@ -1,0 +1,13 @@
+{"note":"Rule 7 errors: only the owner delegates, and only to a waiter."}
+{"conn":"alice","send":{"id":1,"op":"acquire","key":"k","actor":{"id":"alice","kind":"human"},"window_ms":1000}}
+{"conn":"alice","expect":{"expires_at":1000,"id":1,"result":"owner","token":"$t1"}}
+{"conn":"bob","send":{"id":1,"op":"acquire","key":"k","actor":{"id":"bob","kind":"human"},"window_ms":1000}}
+{"conn":"alice","expect":{"event":"queue_changed","key":"k","depth":1,"queue":[{"token":"$t2","why":"fifo"}]}}
+{"conn":"bob","expect":{"id":1,"position":1,"result":"queued","token":"$t2"}}
+{"conn":"bob","expect":{"event":"queue_changed","key":"k","depth":1,"queue":[{"token":"$t2","why":"fifo"}]}}
+{"conn":"bob","send":{"id":2,"op":"delegate","key":"k","token":"$t2","to":"$t2"}}
+{"conn":"bob","expect":{"code":"not_owner","id":2,"result":"error"}}
+{"conn":"alice","send":{"id":2,"op":"delegate","key":"k","token":"$t1","to":999}}
+{"conn":"alice","expect":{"code":"not_queued","id":2,"result":"error"}}
+{"conn":"alice","send":{"id":3,"op":"delegate","key":"nokey","token":"$t1","to":"$t2"}}
+{"conn":"alice","expect":{"code":"not_owner","id":3,"result":"error"}}

@@ -1,0 +1,15 @@
+{"note":"status_many returns records of non-idle keys only."}
+{"conn":"alice","send":{"id":1,"op":"acquire","key":"a","actor":{"id":"alice","kind":"human"},"window_ms":1000}}
+{"conn":"alice","expect":{"expires_at":1000,"id":1,"result":"owner","token":"$t1"}}
+{"conn":"bob","send":{"id":1,"op":"acquire","key":"a","actor":{"id":"bob","kind":"human"},"window_ms":1000}}
+{"conn":"alice","expect":{"event":"queue_changed","key":"a","depth":1,"queue":[{"token":"$t2","why":"fifo"}]}}
+{"conn":"bob","expect":{"id":1,"position":1,"result":"queued","token":"$t2"}}
+{"conn":"bob","expect":{"event":"queue_changed","key":"a","depth":1,"queue":[{"token":"$t2","why":"fifo"}]}}
+{"conn":"carol","send":{"id":1,"op":"acquire","key":"b","actor":{"id":"carol","kind":"human"},"window_ms":1000}}
+{"conn":"carol","expect":{"expires_at":1000,"id":1,"result":"owner","token":"$t3"}}
+{"conn":"alice","send":{"id":2,"op":"status_many","keys":["a","b","idle"]}}
+{"conn":"alice","expect":{"id":2,"result":"status_many","records":{"a":{"owner":{"token":"$t1","expires_at":1000},"queue":[{"token":"$t2"}],"viewers":[]},"b":{"owner":{"token":"$t3","expires_at":1000},"queue":[],"viewers":[]}}}}
+{"conn":"alice","send":{"id":3,"op":"status_many","keys":[]}}
+{"conn":"alice","expect":{"id":3,"result":"status_many","records":{}}}
+{"conn":"alice","send":{"id":4,"op":"status","key":"idle"}}
+{"conn":"alice","expect":{"id":4,"result":"status","record":null,"queue":[]}}

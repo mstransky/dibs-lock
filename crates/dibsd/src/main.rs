@@ -24,6 +24,10 @@ struct Opts {
     snapshot_ms: u64,
     /// JSON file of `{prefix: policy}`; authoritative when given.
     policy: Option<PathBuf>,
+    /// Test mode: ephemeral port, no data dir, no snapshots.
+    dev: bool,
+    /// Test-only clock that moves only through the `advance` op (needs `dev`).
+    manual_clock: bool,
     config: Config,
 }
 
@@ -34,14 +38,22 @@ fn parse_opts() -> Result<Opts, String> {
         tick_ms: 50,
         snapshot_ms: 1_000,
         policy: None,
+        dev: false,
+        manual_clock: false,
         config: Config::default(),
     };
+    let mut listen_given = false;
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
         let mut val = || args.next().ok_or_else(|| format!("{flag} needs a value"));
         let num = |s: String| s.parse::<u64>().map_err(|e| format!("{flag}: {e}"));
         match flag.as_str() {
-            "--listen" => o.listen = val()?,
+            "--listen" => {
+                o.listen = val()?;
+                listen_given = true;
+            }
+            "--dev" => o.dev = true,
+            "--manual-clock" => o.manual_clock = true,
             "--data" => o.data = Some(val()?.into()),
             "--tick-ms" => o.tick_ms = num(val()?)?,
             "--snapshot-ms" => o.snapshot_ms = num(val()?)?,
@@ -54,7 +66,7 @@ fn parse_opts() -> Result<Opts, String> {
             "--change-log-ttl-ms" => o.config.change_log_ttl_ms = num(val()?)?,
             "-h" | "--help" => {
                 println!(
-                    "dibsd [--listen ADDR] [--data DIR] [--tick-ms N] [--snapshot-ms N]\n      \
+                    "dibsd [--dev [--manual-clock]] [--listen ADDR] [--data DIR] [--tick-ms N] [--snapshot-ms N]\n      \
                      [--cutin-cap-ms N] [--outcome-ttl-ms N] [--max-queue N]\n      \
                      [--change-log-len N] [--change-log-ttl-ms N]\n      \
                      [--age-to-high-ms N] [--policy FILE]"
@@ -62,6 +74,17 @@ fn parse_opts() -> Result<Opts, String> {
                 std::process::exit(0);
             }
             other => return Err(format!("unknown flag {other}")),
+        }
+    }
+    if o.manual_clock && !o.dev {
+        return Err("--manual-clock is only allowed together with --dev".into());
+    }
+    if o.dev {
+        if o.data.is_some() {
+            return Err("--dev runs without a data dir; drop --data".into());
+        }
+        if !listen_given {
+            o.listen = "127.0.0.1:0".into();
         }
     }
     Ok(o)
@@ -77,6 +100,8 @@ fn now_ms() -> Millis {
 #[derive(Default)]
 struct Hub {
     engine: Engine,
+    /// `Some(t)` in `--manual-clock` mode: the server time, moved only by `advance`.
+    manual: Option<Millis>,
     dirty: bool,
     next_conn: ConnId,
     conns: HashMap<ConnId, UnboundedSender<String>>,
@@ -89,6 +114,10 @@ struct Hub {
 }
 
 impl Hub {
+    fn now(&self) -> Millis {
+        self.manual.unwrap_or_else(now_ms)
+    }
+
     fn publish(&self, events: &[Event]) {
         for e in events {
             let Some(ids) = self.subs.get(e.key()) else {
@@ -166,11 +195,32 @@ impl Hub {
         let op = req.get("op").and_then(Value::as_str).unwrap_or("");
         let key = req.get("key").and_then(Value::as_str).map(str::to_owned);
         let mut reply = match (op, key) {
-            ("ping", _) => json!({"result": "ok", "now": now_ms()}),
+            ("ping", _) => json!({"result": "ok", "now": self.now()}),
+            ("advance", _) => {
+                let Some(to) = req.get("to").and_then(Value::as_u64) else {
+                    return json!({"id": id, "result": "error", "code": "bad_request",
+                        "message": "advance needs an integer `to`"});
+                };
+                let Some(cur) = self.manual else {
+                    return json!({"id": id, "result": "error", "code": "bad_request",
+                        "message": "advance needs dibsd --dev --manual-clock"});
+                };
+                if to < cur {
+                    return json!({"id": id, "result": "error", "code": "bad_request",
+                        "message": format!("time never goes backwards ({cur} -> {to})")});
+                }
+                self.manual = Some(to);
+                let (_, events) = self.engine.apply(Command::Tick, to);
+                if let Some(tx) = self.conns.get(&conn) {
+                    let _ = tx.send(json!({"id": id, "result": "ok", "now": to}).to_string());
+                }
+                self.publish(&events);
+                return Value::Null;
+            }
             ("status", Some(k)) => json!({
                 "result": "status",
                 "record": self.engine.status(&k),
-                "queue": self.engine.queue_view(&k, now_ms()),
+                "queue": self.engine.queue_view(&k, self.now()),
             }),
             ("status_many", _) => {
                 let keys: Vec<&str> = req
@@ -224,7 +274,8 @@ impl Hub {
                         let (k, f) = (key.clone(), fields.clone());
                         self.subscribe_viewer(&k, conn, &f);
                     }
-                    let (reply, events) = self.engine.apply(cmd, now_ms());
+                    let now = self.now();
+                    let (reply, events) = self.engine.apply(cmd, now);
                     self.dirty = true;
                     // Reply goes out before the events it caused.
                     let mut r = serde_json::to_value(reply).expect("replies serialize");
@@ -381,10 +432,11 @@ async fn main() {
     }
     let hub = Arc::new(Mutex::new(Hub {
         engine,
+        manual: opts.manual_clock.then_some(0),
         ..Default::default()
     }));
 
-    {
+    if !opts.manual_clock {
         let hub = hub.clone();
         let every = Duration::from_millis(opts.tick_ms.max(1));
         tokio::spawn(async move {
@@ -427,7 +479,9 @@ async fn main() {
     }
 
     let listener = TcpListener::bind(&opts.listen).await.expect("bind");
-    eprintln!("dibsd: listening on {}", opts.listen);
+    let bound = listener.local_addr().expect("local addr");
+    println!("dibsd: listening on {bound}");
+    let _ = std::io::Write::flush(&mut std::io::stdout());
     loop {
         match listener.accept().await {
             Ok((stream, _)) => {

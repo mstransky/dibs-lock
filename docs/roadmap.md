@@ -48,11 +48,14 @@ Goal: an agent can wire Dibs into an unfamiliar codebase from the docs alone.
    controllable clock via a test-only `dibsd --manual-clock`). Core tests and
    every SDK run the same files. *Done when:* rules 1–9 each have a fixture and
    a runner in Rust passes them against `dibsd`.
+   *Done:* `conformance/*.ndjson` (rules 1-9, 12, urgency/aging, errors) and
+   `crates/dibs-conformance`; `cargo test` runs them.
 2. **`dibs` CLI** — `dibs status|watch|acquire|release|ping` over the wire
    protocol, for humans and agents debugging an integration.
    *Done when:* `dibs watch title/42` prints live events.
 3. **Zero-config dev mode** — `dibsd --dev`: ephemeral port printed on stdout,
    no data dir, so app test suites start one per run.
+   *Done:* `dibsd --dev [--manual-clock]`, see protocol.md "Dev and test mode".
 4. **`docs/integrate.md` + integration skill** — one page: pick the key
    (aggregate root), wrap writes in `hold` + version check, add `observe` to
    edit screens, test with `--dev`. Shipped also as an agent skill

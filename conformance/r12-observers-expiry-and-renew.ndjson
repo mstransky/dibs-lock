@@ -1,0 +1,22 @@
+{"note":"Rule 12: viewers expire like owners (viewer_left expired); renew extends them."}
+{"conn":"viewer","send":{"id":1,"op":"observe","key":"k","actor":{"id":"vera","kind":"human"},"window_ms":1000}}
+{"conn":"viewer","expect":{"expires_at":1000,"id":1,"result":"viewer","token":"$t1"}}
+{"conn":"viewer","expect":{"event":"viewer_joined","key":"k","token":"$t1","actor":{"id":"vera","kind":"human"}}}
+{"conn":"other","send":{"id":1,"op":"observe","key":"k","actor":{"id":"olga","kind":"human"},"window_ms":1000}}
+{"conn":"other","expect":{"expires_at":1000,"id":1,"result":"viewer","token":"$t2"}}
+{"conn":"other","expect":{"event":"viewer_joined","key":"k","token":"$t2","actor":{"id":"olga","kind":"human"}}}
+{"conn":"viewer","expect":{"event":"viewer_joined","key":"k","token":"$t2","actor":{"id":"olga","kind":"human"}}}
+{"clock":600}
+{"conn":"viewer","send":{"id":2,"op":"renew","key":"k","token":"$t1"}}
+{"conn":"viewer","expect":{"expires_at":1600,"id":2,"result":"viewer","token":"$t1"}}
+{"clock":1000}
+{"conn":"other","expect":{"event":"viewer_left","key":"k","token":"$t2","reason":"expired"}}
+{"conn":"viewer","expect":{"event":"viewer_left","key":"k","token":"$t2","reason":"expired"}}
+{"note":"olga expired; vera renewed to 1600"}
+{"conn":"viewer","send":{"id":3,"op":"status","key":"k"}}
+{"conn":"viewer","expect":{"id":3,"result":"status","record":{"owner":null,"queue":[],"viewers":[{"token":"$t1","actor":{"id":"vera"},"expires_at":1600,"fields":[]}]},"queue":[]}}
+{"clock":1600}
+{"conn":"other","expect":{"event":"viewer_left","key":"k","token":"$t1","reason":"expired"}}
+{"conn":"viewer","expect":{"event":"viewer_left","key":"k","token":"$t1","reason":"expired"}}
+{"conn":"viewer","send":{"id":4,"op":"status","key":"k"}}
+{"conn":"viewer","expect":{"id":4,"result":"status","record":null,"queue":[]}}
