@@ -2,21 +2,78 @@
 
 Newline-delimited JSON over TCP (`TCP_NODELAY`). One request per line; each
 carries an `id` the reply echoes. Events have no `id` and an `event` field.
+Every event carries `seq`, strictly increasing per key (it can skip values and
+never goes backwards, including across idle periods).
 A reply is always written before the events it caused.
 
 ## Requests
 
 | `op` | Fields | Reply `result` |
 |---|---|---|
-| `acquire` | `key`, `actor{id,kind,principal?}`, `window_ms`, `class?` (`short`/`long`, default `long`), `intent?` (string[]) | `owner{token,expires_at}` · `queued{token,position}` · `error` |
-| `renew` | `key`, `token` | `owner{token,expires_at}` · `queued{token,position}` · `ok` (suspended delegator) · `error` |
+| `acquire` | `key`, `actor{id,kind,principal?}`, `window_ms`, `class?` (`short`/`long`, default `long`), `urgency?` (`normal`/`high`, default `normal`), `intent?` (string[]) | `owner{token,expires_at}` · `queued{token,position}` · `error` |
+| `renew` | `key`, `token` | `owner{token,expires_at}` · `queued{token,position}` · `viewer{token,expires_at}` · `ok` (suspended delegator) · `error` |
+| `reprioritize` | `key`, `token` (a waiter), `urgency`, `actor{id,kind,principal?}` (who asks) | `ok` · `error` (`not_queued`) |
+| `set_policy` | `prefix`, `policy?` (`{cutin_cap_ms?, age_to_high_ms?}`; absent/`null` removes) | `ok` |
 | `release` | `key`, `token`, `change?{version,fields[]}`, `idempotency_key?` | `ok` |
-| `leave` | `key`, `token` | `ok` · `error` |
+| `leave` | `key`, `token` | `ok` · `error` (also ends a viewer) |
 | `delegate` | `key`, `token` (owner), `to` (waiter token) | `ok` · `error` |
-| `status` | `key` | `status{record}` (`null` if idle) |
+| `observe` | `key`, `actor{id,kind,principal?}`, `window_ms`, `fields?` (string[]) | `viewer{token,expires_at}` · `error` |
+| `status` | `key` | `status{record, queue}` (`record` is `null` if idle) |
+| `status_many` | `keys` (string[]) | `status_many{records}` (map key → record; idle keys omitted) |
 | `outcome` | `idempotency_key` | `outcome{outcome}` (`null` if unknown/expired) |
-| `watch` / `unwatch` | `key` | `ok` |
+| `watch` | `key`, `since?` (last event `seq` seen) | `ok` · `gap{seq}` |
+| `unwatch` | `key` | `ok` |
 | `ping` | – | `ok{now}` |
+
+`watch` subscribes the connection. With `since`, the server then writes every
+retained `changed` event of `key` with `seq > since`, oldest first, before any
+live event. If the log cannot prove it holds all of them (`since` older than
+the oldest retained entry, or newer than the key's head, e.g. after a purge)
+the reply is `gap{seq}` instead and nothing is replayed; the connection is
+still subscribed. The client re-reads its own data and resumes with
+`since = seq`. Only `changed` is replayed; the log keeps at most
+`change_log_len` entries per key for `change_log_ttl_ms`, even after the key
+goes idle. `viewer_joined`/`viewer_left` get a `seq` but are never replayed.
+
+`observe` declares read presence: a viewer claim with its own token (same
+global counter) and lease, renewed with `renew`, ended with `leave`, expired by
+the server like an owner (`viewer_left` reason `expired`). Viewers never queue,
+block or get promoted, and do not count toward `max_queue`. Observing again as
+the same actor id returns the same token and refreshes the lease and `fields`.
+`status` lists viewers in `record.viewers` (`token`, `actor`, `window_ms`,
+`since`, `expires_at`, `fields`). A key with only viewers has no owner, so
+`acquire` succeeds at once.
+
+`observe` also subscribes the connection to the key. **Field filtering** is
+applied per connection: if the connection's only subscription to the key is as
+viewer(s), it receives a `changed` event only when the change's `fields`
+overlap the union of its observed `fields`; an empty list on either side means
+deliver. A connection that also holds or waits on the key, or used `watch`,
+receives everything. Only `changed` is filtered; replay via `watch since` is
+unfiltered.
+
+## Urgency and aging
+
+Promotion order on release: highest *effective* urgency first; within a level,
+the first `short` waiter cuts in under the cap; then arrival order
+([ADR 0006](decisions/0006-urgency-and-aging.md)). A `normal` waiter becomes
+`high` after `age_to_high_ms` of waiting (`0` disables; clock starts at
+enqueue). Re-`acquire` by a waiting actor is a pure retry and ignores `urgency`.
+`reprioritize` accepts any caller, applies to queued claims only, and is a
+no-op (`ok`, no events) when the urgency is unchanged.
+
+`status.queue[]` is the projected order: `{token, actor, class, urgency,
+effective, why}` with `why` ∈ `urgent` · `aged` · `cut_in` · `fifo`. The same
+shape is in `queue_changed.queue`. `queued.position` is the rank in that order.
+A `queue_changed` is also sent when a waiter ages (`bypassed_by.why = aged`)
+and, without `bypassed_by`, to every waiting key under a prefix whose policy
+changed.
+
+`set_policy` maps a key prefix to overrides of the global `cutin_cap_ms` and
+`age_to_high_ms`; the longest matching prefix wins and unset fields use the
+global value. `dibsd --policy FILE` (a JSON object `{prefix: policy}`) makes the
+table equal to the file at boot. New server flag: `--age-to-high-ms` (default
+300000).
 
 Error codes: `invalid_window`, `queue_full`, `unknown_token`, `not_owner`,
 `not_queued`, `nested_delegation`, `bad_request`.
@@ -25,11 +82,14 @@ Error codes: `invalid_window`, `queue_full`, `unknown_token`, `not_owner`,
 
 | `event` | Fields | Meaning |
 |---|---|---|
-| `granted` | `key`, `token`, `expires_at`, `cut_in` | `token` owns `key`; must `renew` before `expires_at` |
-| `reverted` | `key`, `token`, `expires_at` | delegator owns `key` again |
-| `ended` | `key`, `token`, `reason` (`released`/`left`/`expired`/`not_acked`) | claim is gone |
-| `changed` | `key`, `token`, `change{version,fields}` | a writer committed a new version |
-| `queue_changed` | `key`, `depth` | waiter count changed (UI: "2 actors waiting") |
+| `granted` | `seq`, `key`, `token`, `expires_at`, `cut_in`, `why?` | `token` owns `key`; must `renew` before `expires_at`. `why` = `urgent`/`aged`/`cut_in`/`fifo` (absent for a delegation) |
+| `reverted` | `seq`, `key`, `token`, `expires_at` | delegator owns `key` again |
+| `ended` | `seq`, `key`, `token`, `reason` (`released`/`left`/`expired`/`not_acked`) | claim is gone |
+| `changed` | `seq`, `key`, `token`, `change{version,fields}` | a writer committed a new version |
+| `queue_changed` | `seq`, `key`, `depth`, `queue[]`, `bypassed_by?` | waiters changed (UI: "2 actors waiting"). `queue` is the projected promotion order; `bypassed_by{token,why,over[]}` says who was moved ahead of whom |
+| `reprioritized` | `seq`, `key`, `token`, `from`, `to`, `actor` | a waiter's urgency was changed by `actor` (audit) |
+| `viewer_joined` | `seq`, `key`, `token`, `actor` | someone started observing `key` |
+| `viewer_left` | `seq`, `key`, `token`, `reason` (`left`/`expired`) | viewer is gone |
 
 Times are Unix epoch milliseconds from the server clock.
 

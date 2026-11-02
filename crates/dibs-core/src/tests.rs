@@ -23,6 +23,7 @@ fn acquire(
             key: K.into(),
             actor: actor(id, kind),
             class,
+            urgency: Urgency::Normal,
             window_ms,
             intent: None,
         },
@@ -64,6 +65,15 @@ fn renew(e: &mut Engine, t: Token, now: Millis) -> Reply {
         now,
     )
     .0
+}
+
+/// `ev` contains `want`, ignoring the engine-assigned `seq`.
+fn has(ev: &[Event], want: Event) -> bool {
+    ev.iter().any(|e| {
+        let mut e = e.clone();
+        *e.seq_mut() = 0;
+        e == want
+    })
 }
 
 fn engine() -> Engine {
@@ -179,12 +189,17 @@ fn short_work_cuts_in_ahead_of_long_fifo_head() {
     ));
 
     let ev = release(&mut e, a, 100);
-    assert!(ev.contains(&Event::Granted {
-        key: K.into(),
-        token: bot,
-        expires_at: 600,
-        cut_in: true
-    }));
+    assert!(has(
+        &ev,
+        Event::Granted {
+            seq: 0,
+            key: K.into(),
+            token: bot,
+            expires_at: 600,
+            cut_in: true,
+            why: Some(Why::CutIn)
+        }
+    ));
     // Bot finishes; Bob, the FIFO head, is next.
     release(&mut e, bot, 150);
     assert_eq!(owner(&e), Some(bob));
@@ -276,11 +291,15 @@ fn granted_waiter_that_never_acks_is_skipped() {
     release(&mut e, a, 10);
     assert_eq!(owner(&e), Some(ghost));
     let (_, ev) = e.apply(Command::Tick, 1_010);
-    assert!(ev.contains(&Event::Ended {
-        key: K.into(),
-        token: ghost,
-        reason: EndReason::NotAcked
-    }));
+    assert!(has(
+        &ev,
+        Event::Ended {
+            seq: 0,
+            key: K.into(),
+            token: ghost,
+            reason: EndReason::NotAcked
+        }
+    ));
     assert_eq!(owner(&e), Some(carol));
 }
 
@@ -307,11 +326,15 @@ fn owner_that_stops_renewing_expires_and_queue_proceeds() {
     e.apply(Command::Tick, 1_500);
     assert_eq!(owner(&e), Some(a));
     let (_, ev) = e.apply(Command::Tick, 1_900);
-    assert!(ev.contains(&Event::Ended {
-        key: K.into(),
-        token: a,
-        reason: EndReason::Expired
-    }));
+    assert!(has(
+        &ev,
+        Event::Ended {
+            seq: 0,
+            key: K.into(),
+            token: a,
+            reason: EndReason::Expired
+        }
+    ));
     assert_eq!(owner(&e), Some(b));
 }
 
@@ -509,10 +532,16 @@ fn leave_removes_waiter_and_reports_depth() {
         2,
     );
     assert_eq!(r, Reply::Ok);
-    assert!(ev.contains(&Event::QueueChanged {
-        key: K.into(),
-        depth: 0
-    }));
+    assert!(has(
+        &ev,
+        Event::QueueChanged {
+            seq: 0,
+            key: K.into(),
+            depth: 0,
+            queue: vec![],
+            bypassed_by: None
+        }
+    ));
     let (r, _) = e.apply(
         Command::Leave {
             key: K.into(),
@@ -565,6 +594,7 @@ fn replaying_the_same_log_gives_the_same_state() {
                 key: K.into(),
                 actor: actor("a", ActorKind::Human),
                 class: WorkClass::Long,
+                urgency: Urgency::Normal,
                 window_ms: 1_000,
                 intent: None,
             },
@@ -575,6 +605,7 @@ fn replaying_the_same_log_gives_the_same_state() {
                 key: K.into(),
                 actor: actor("b", ActorKind::Code),
                 class: WorkClass::Short,
+                urgency: Urgency::Normal,
                 window_ms: 200,
                 intent: None,
             },
@@ -620,4 +651,700 @@ fn engine_round_trips_through_json_snapshot() {
     let json = serde_json::to_string(&e).unwrap();
     let back: Engine = serde_json::from_str(&json).unwrap();
     assert_eq!(e, back);
+}
+
+fn commit(e: &mut Engine, version: &str, now: Millis) -> Vec<Event> {
+    let t = token(&acquire(
+        e,
+        "writer",
+        ActorKind::Code,
+        WorkClass::Short,
+        1_000,
+        now,
+    ));
+    e.apply(
+        Command::Release {
+            key: K.into(),
+            token: t,
+            change: Some(Change {
+                version: version.into(),
+                fields: vec![],
+            }),
+            idempotency_key: None,
+        },
+        now,
+    )
+    .1
+}
+
+fn versions(ev: &[Event]) -> Vec<&str> {
+    ev.iter()
+        .map(|e| match e {
+            Event::Changed { change, .. } => change.version.as_str(),
+            other => panic!("not a change: {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn resume_replays_exactly_the_missed_changes_in_order() {
+    let mut e = engine();
+    let first = commit(&mut e, "v1", 0);
+    let seen = first
+        .iter()
+        .find(|x| matches!(x, Event::Changed { .. }))
+        .unwrap()
+        .seq();
+    commit(&mut e, "v2", 10);
+    commit(&mut e, "v3", 20);
+    commit(&mut e, "v4", 30);
+    let missed = e.changes_since(K, seen).unwrap();
+    assert_eq!(versions(&missed), ["v2", "v3", "v4"]);
+    assert!(missed.windows(2).all(|w| w[0].seq() < w[1].seq()));
+    // Fully caught up: nothing to replay.
+    let head = missed.last().unwrap().seq();
+    assert_eq!(e.changes_since(K, head), Ok(vec![]));
+}
+
+#[test]
+fn resume_from_before_the_log_is_a_gap() {
+    let mut e = Engine::new(Config {
+        change_log_len: 2,
+        ..Config::default()
+    });
+    for (i, v) in ["v1", "v2", "v3", "v4"].iter().enumerate() {
+        commit(&mut e, v, i as Millis);
+    }
+    let head = e.streams[K].seq;
+    assert_eq!(e.changes_since(K, 0), Err(Gap { seq: head }));
+    // The two newest are still replayable from just before them.
+    let oldest = e.streams[K].log[0].1.seq();
+    assert_eq!(
+        versions(&e.changes_since(K, oldest - 1).unwrap()),
+        ["v3", "v4"]
+    );
+    // A seq from the future (stream was reset) is a gap too.
+    assert_eq!(e.changes_since(K, head + 1), Err(Gap { seq: head }));
+}
+
+#[test]
+fn change_log_is_purged_by_tick_after_ttl() {
+    let mut e = Engine::new(Config {
+        change_log_ttl_ms: 1_000,
+        ..Config::default()
+    });
+    commit(&mut e, "v1", 0);
+    commit(&mut e, "v2", 600);
+    e.apply(Command::Tick, 999);
+    assert_eq!(versions(&e.changes_since(K, 2).unwrap()), ["v2"]);
+    // v1 expired: resuming from before it can no longer be proven complete.
+    e.apply(Command::Tick, 1_100);
+    assert!(e.changes_since(K, 0).is_err());
+    assert_eq!(versions(&e.changes_since(K, 2).unwrap()), ["v2"]);
+    e.apply(Command::Tick, 1_700);
+    assert!(e.streams.is_empty());
+}
+
+#[test]
+fn seq_is_monotonic_per_key_across_idle_periods() {
+    let mut e = engine();
+    let a = commit(&mut e, "v1", 0);
+    assert!(e.status(K).is_none());
+    let b = commit(&mut e, "v2", 1_000);
+    let mut all: Vec<u64> = a.iter().chain(&b).map(Event::seq).collect();
+    let sorted = {
+        let mut s = all.clone();
+        s.sort();
+        s.dedup();
+        s
+    };
+    assert_eq!(all, sorted);
+    // Even after the stream is purged, a new one for the key starts above.
+    let last = all.pop().unwrap();
+    e.apply(Command::Tick, 100_000_000);
+    assert!(e.streams.is_empty());
+    let c = commit(&mut e, "v3", 100_000_001);
+    assert!(c.iter().all(|x| x.seq() > last));
+}
+
+fn observe(
+    e: &mut Engine,
+    key: &str,
+    id: &str,
+    fields: &[&str],
+    now: Millis,
+) -> (Reply, Vec<Event>) {
+    e.apply(
+        Command::Observe {
+            key: key.into(),
+            actor: actor(id, ActorKind::Human),
+            window_ms: 1_000,
+            fields: fields.iter().map(|s| s.to_string()).collect(),
+        },
+        now,
+    )
+}
+
+fn strs(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
+}
+
+#[test]
+fn viewer_filter_matches_overlap_and_empty() {
+    assert!(wants(&strs(&["a", "b"]), &strs(&["b", "c"])));
+    assert!(!wants(&strs(&["a"]), &strs(&["b"])));
+    // Empty on either side means "everything".
+    assert!(wants(&[], &strs(&["b"])));
+    assert!(wants(&strs(&["a"]), &[]));
+}
+
+#[test]
+fn viewer_fields_are_reported_in_status() {
+    let mut e = engine();
+    let (r, _) = observe(&mut e, K, "v", &["a"], 0);
+    let t = token(&match r {
+        Reply::Viewer { token, .. } => Reply::Owner {
+            token,
+            expires_at: 0,
+        },
+        other => panic!("{other:?}"),
+    });
+    let v = &e.status(K).unwrap().viewers;
+    assert_eq!(v.len(), 1);
+    assert_eq!(v[0].token, t);
+    assert_eq!(v[0].fields, strs(&["a"]));
+}
+
+#[test]
+fn owner_side_sees_viewer_joined_and_left() {
+    let mut e = engine();
+    let o = token(&acquire(
+        &mut e,
+        "o",
+        ActorKind::Human,
+        WorkClass::Long,
+        1_000,
+        0,
+    ));
+    let (r, ev) = observe(&mut e, K, "v", &[], 10);
+    let Reply::Viewer { token: vt, .. } = r else {
+        panic!("{r:?}")
+    };
+    assert!(has(
+        &ev,
+        Event::ViewerJoined {
+            seq: 0,
+            key: K.into(),
+            token: vt,
+            actor: actor("v", ActorKind::Human)
+        }
+    ));
+    let (reply, ev) = e.apply(
+        Command::Leave {
+            key: K.into(),
+            token: vt,
+        },
+        20,
+    );
+    assert_eq!(reply, Reply::Ok);
+    assert!(has(
+        &ev,
+        Event::ViewerLeft {
+            seq: 0,
+            key: K.into(),
+            token: vt,
+            reason: EndReason::Left
+        }
+    ));
+    assert_eq!(owner(&e), Some(o));
+    // Viewer events are seq-stamped but never replayable.
+    assert!(ev.iter().all(|x| x.seq() > 0));
+    assert!(e.changes_since(K, 0).unwrap().is_empty());
+}
+
+#[test]
+fn unrenewed_viewer_expires_and_renew_keeps_it() {
+    let mut e = engine();
+    let Reply::Viewer { token: kept, .. } = observe(&mut e, K, "kept", &[], 0).0 else {
+        panic!()
+    };
+    let Reply::Viewer { token: gone, .. } = observe(&mut e, K, "gone", &[], 0).0 else {
+        panic!()
+    };
+    assert!(matches!(
+        renew(&mut e, kept, 800),
+        Reply::Viewer {
+            expires_at: 1_800,
+            ..
+        }
+    ));
+    let (_, ev) = e.apply(Command::Tick, 1_000);
+    assert!(has(
+        &ev,
+        Event::ViewerLeft {
+            seq: 0,
+            key: K.into(),
+            token: gone,
+            reason: EndReason::Expired
+        }
+    ));
+    assert_eq!(e.status(K).unwrap().viewers.len(), 1);
+    e.apply(Command::Tick, 2_000);
+    assert!(e.status(K).is_none());
+}
+
+#[test]
+fn viewers_do_not_affect_ownership() {
+    let mut e = Engine::new(Config {
+        max_queue: 1,
+        ..Config::default()
+    });
+    observe(&mut e, K, "v1", &[], 0);
+    observe(&mut e, K, "v2", &[], 0);
+    // A key with only viewers is free to acquire.
+    let a = token(&acquire(
+        &mut e,
+        "a",
+        ActorKind::Human,
+        WorkClass::Long,
+        1_000,
+        1,
+    ));
+    assert_eq!(owner(&e), Some(a));
+    // Viewers do not count toward max_queue.
+    let b = token(&acquire(
+        &mut e,
+        "b",
+        ActorKind::Human,
+        WorkClass::Long,
+        1_000,
+        2,
+    ));
+    assert!(matches!(
+        acquire(&mut e, "c", ActorKind::Human, WorkClass::Long, 1_000, 3),
+        Reply::Error {
+            code: ErrorCode::QueueFull
+        }
+    ));
+    // Promotion skips viewers; releasing leaves them in place.
+    release(&mut e, a, 4);
+    assert_eq!(owner(&e), Some(b));
+    release(&mut e, b, 5);
+    assert_eq!(owner(&e), None);
+    assert_eq!(e.status(K).unwrap().viewers.len(), 2);
+}
+
+#[test]
+fn re_observe_by_same_actor_is_idempotent() {
+    let mut e = engine();
+    let (r1, ev1) = observe(&mut e, K, "v", &["a"], 0);
+    let (r2, ev2) = observe(&mut e, K, "v", &["a"], 500);
+    let (
+        Reply::Viewer { token: t1, .. },
+        Reply::Viewer {
+            token: t2,
+            expires_at,
+        },
+    ) = (r1, r2)
+    else {
+        panic!()
+    };
+    assert_eq!(t1, t2);
+    assert_eq!(expires_at, 1_500);
+    assert_eq!(ev1.len(), 1);
+    assert!(ev2.is_empty());
+    assert_eq!(e.status(K).unwrap().viewers.len(), 1);
+}
+
+#[test]
+fn zero_window_observe_is_rejected() {
+    let mut e = engine();
+    let r = e
+        .apply(
+            Command::Observe {
+                key: K.into(),
+                actor: actor("v", ActorKind::Human),
+                window_ms: 0,
+                fields: vec![],
+            },
+            0,
+        )
+        .0;
+    assert_eq!(
+        r,
+        Reply::Error {
+            code: ErrorCode::InvalidWindow
+        }
+    );
+    assert!(e.status(K).is_none());
+}
+
+#[test]
+fn status_many_omits_idle_keys() {
+    let mut e = engine();
+    let held = "held/1";
+    let queued = "queued/1";
+    let seen = "seen/1";
+    for k in [held, queued] {
+        for who in ["o", "w"] {
+            e.apply(
+                Command::Acquire {
+                    key: k.into(),
+                    actor: actor(who, ActorKind::Human),
+                    class: WorkClass::Long,
+                    urgency: Urgency::Normal,
+                    window_ms: 1_000,
+                    intent: None,
+                },
+                0,
+            );
+        }
+    }
+    observe(&mut e, seen, "v", &[], 0);
+    let got = e.status_many(["held/1", "queued/1", "seen/1", "idle/1"]);
+    assert_eq!(got.len(), 3);
+    assert!(got["held/1"].owner.is_some());
+    assert_eq!(got["queued/1"].queue.len(), 1);
+    assert_eq!(got["seen/1"].viewers.len(), 1);
+    assert!(!got.contains_key("idle/1"));
+}
+
+#[test]
+fn old_snapshot_without_viewers_still_loads() {
+    let rec: Record = serde_json::from_str(
+        r#"{"owner":null,"suspended":null,"queue":[],"cutin_spent_ms":0,"version":null}"#,
+    )
+    .unwrap();
+    assert!(rec.viewers.is_empty());
+}
+
+// ---- priority + aging (ADR 0006) ----
+
+fn acquire_u(
+    e: &mut Engine,
+    key: &str,
+    id: &str,
+    class: WorkClass,
+    urgency: Urgency,
+    now: Millis,
+) -> Reply {
+    e.apply(
+        Command::Acquire {
+            key: key.into(),
+            actor: actor(id, ActorKind::Human),
+            class,
+            urgency,
+            window_ms: 60_000,
+            intent: None,
+        },
+        now,
+    )
+    .0
+}
+
+fn reprioritize(e: &mut Engine, t: Token, urgency: Urgency, now: Millis) -> (Reply, Vec<Event>) {
+    e.apply(
+        Command::Reprioritize {
+            key: K.into(),
+            token: t,
+            urgency,
+            actor: actor("ops", ActorKind::Human),
+        },
+        now,
+    )
+}
+
+fn order(e: &Engine, now: Millis) -> Vec<Token> {
+    e.queue_view(K, now).iter().map(|q| q.token).collect()
+}
+
+fn normal(e: &mut Engine, id: &str, class: WorkClass, now: Millis) -> Token {
+    token(&acquire_u(e, K, id, class, Urgency::Normal, now))
+}
+
+/// Alice owns; waiting in arrival order: Bob (long), Job (long), Agent
+/// (short), Carol (long, with the given urgency).
+fn scenario(carol: Urgency) -> (Engine, [Token; 5]) {
+    let mut e = engine();
+    let mut t = [0; 5];
+    for (n, (id, class, u)) in [
+        ("alice", WorkClass::Long, Urgency::Normal),
+        ("bob", WorkClass::Long, Urgency::Normal),
+        ("job", WorkClass::Long, Urgency::Normal),
+        ("agent", WorkClass::Short, Urgency::Normal),
+        ("carol", WorkClass::Long, carol),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        t[n] = token(&acquire_u(&mut e, K, id, class, u, n as Millis));
+    }
+    (e, t)
+}
+
+#[test]
+fn urgent_waiter_goes_before_cut_in_and_fifo() {
+    let (mut e, [a, bob, job, agent, carol]) = scenario(Urgency::High);
+    assert_eq!(order(&e, 10), vec![carol, agent, bob, job]);
+    let ev = release(&mut e, a, 10);
+    assert_eq!(owner(&e), Some(carol));
+    assert!(ev.iter().any(|x| matches!(
+        x,
+        Event::Granted { token, why: Some(Why::Urgent), cut_in: false, .. } if *token == carol
+    )));
+    // Carol's jump neither spent nor reset the budget; cut-in then FIFO resume.
+    release(&mut e, carol, 20);
+    assert_eq!(owner(&e), Some(agent));
+    release(&mut e, agent, 30);
+    assert_eq!(owner(&e), Some(bob));
+}
+
+#[test]
+fn normal_urgency_keeps_todays_order() {
+    let (mut e, [a, bob, _job, agent, _carol]) = scenario(Urgency::Normal);
+    assert_eq!(order(&e, 10)[0], agent);
+    release(&mut e, a, 10);
+    assert_eq!(owner(&e), Some(agent));
+    release(&mut e, agent, 20);
+    assert_eq!(owner(&e), Some(bob));
+}
+
+#[test]
+fn arrival_event_names_who_was_overtaken_and_why() {
+    let mut e = engine();
+    acquire_u(&mut e, K, "alice", WorkClass::Long, Urgency::Normal, 0);
+    let bob = normal(&mut e, "bob", WorkClass::Long, 1);
+    let (r, ev) = e.apply(
+        Command::Acquire {
+            key: K.into(),
+            actor: actor("carol", ActorKind::Human),
+            class: WorkClass::Long,
+            urgency: Urgency::High,
+            window_ms: 60_000,
+            intent: None,
+        },
+        2,
+    );
+    let carol = token(&r);
+    assert!(matches!(r, Reply::Queued { position: 1, .. }));
+    let view = e.queue_view(K, 3);
+    assert_eq!((view[0].token, view[0].why), (carol, Why::Urgent));
+    assert_eq!((view[1].token, view[1].why), (bob, Why::Fifo));
+    assert!(ev.iter().any(|x| matches!(
+        x,
+        Event::QueueChanged { bypassed_by: Some(b), depth: 2, .. }
+            if b.token == carol && b.why == Why::Urgent && b.over == vec![bob]
+    )));
+}
+
+#[test]
+fn reprioritize_reorders_audits_and_is_idempotent() {
+    let (mut e, [_a, bob, job, agent, carol]) = scenario(Urgency::Normal);
+    let (r, ev) = reprioritize(&mut e, carol, Urgency::High, 10);
+    assert_eq!(r, Reply::Ok);
+    assert!(ev.iter().any(|x| matches!(
+        x,
+        Event::Reprioritized { token, from: Urgency::Normal, to: Urgency::High, actor, .. }
+            if *token == carol && actor.id == "ops"
+    )));
+    assert!(ev.iter().any(|x| matches!(
+        x,
+        Event::QueueChanged { bypassed_by: Some(b), .. }
+            if b.token == carol && b.over == vec![agent, bob, job]
+    )));
+    let (r, ev) = reprioritize(&mut e, carol, Urgency::High, 11);
+    assert_eq!((r, ev.len()), (Reply::Ok, 0), "no-op emits nothing");
+    reprioritize(&mut e, carol, Urgency::Normal, 12);
+    assert_eq!(order(&e, 12), vec![agent, bob, job, carol]);
+}
+
+#[test]
+fn reprioritize_only_applies_to_queued_claims() {
+    let (mut e, [a, ..]) = scenario(Urgency::Normal);
+    let not_queued = Reply::Error {
+        code: ErrorCode::NotQueued,
+    };
+    assert_eq!(reprioritize(&mut e, a, Urgency::High, 10).0, not_queued);
+    assert_eq!(reprioritize(&mut e, 999, Urgency::High, 10).0, not_queued);
+}
+
+#[test]
+fn retried_acquire_cannot_change_urgency() {
+    let mut e = engine();
+    normal(&mut e, "alice", WorkClass::Long, 0);
+    let b = normal(&mut e, "bob", WorkClass::Long, 1);
+    acquire_u(&mut e, K, "bob", WorkClass::Long, Urgency::High, 2);
+    let q = &e.status(K).unwrap().queue;
+    assert_eq!((q[0].token, q[0].urgency), (b, Urgency::Normal));
+}
+
+fn aging_engine(age: Millis) -> Engine {
+    Engine::new(Config {
+        cutin_cap_ms: 1_000,
+        age_to_high_ms: age,
+        ..Config::default()
+    })
+}
+
+#[test]
+fn aged_long_waiter_outranks_fresh_short_waiter() {
+    let mut e = aging_engine(1_000);
+    let a = normal(&mut e, "alice", WorkClass::Long, 0);
+    let old = normal(&mut e, "old", WorkClass::Long, 1);
+    let fresh = normal(&mut e, "fresh", WorkClass::Short, 500);
+    // Nobody has aged yet: the short one cuts in.
+    assert_eq!(order(&e, 600), vec![fresh, old]);
+    // `old` has now waited past the threshold; `fresh` has not.
+    assert_eq!(order(&e, 1_200), vec![old, fresh]);
+    let ev = release(&mut e, a, 1_200);
+    assert_eq!(owner(&e), Some(old));
+    assert!(ev.iter().any(|x| matches!(
+        x,
+        Event::Granted { token, why: Some(Why::Aged), .. } if *token == old
+    )));
+}
+
+#[test]
+fn tick_reports_the_moment_a_waiter_ages() {
+    let mut e = aging_engine(1_000);
+    let a = normal(&mut e, "alice", WorkClass::Long, 0);
+    let old = normal(&mut e, "old", WorkClass::Long, 1);
+    let fresh = normal(&mut e, "fresh", WorkClass::Short, 900);
+    let keep = |e: &mut Engine, now| {
+        e.apply(
+            Command::Renew {
+                key: K.into(),
+                token: a,
+            },
+            now,
+        );
+    };
+    keep(&mut e, 400);
+    let (_, ev) = e.apply(Command::Tick, 500);
+    assert!(!ev.iter().any(|x| matches!(x, Event::QueueChanged { .. })));
+    keep(&mut e, 1_000);
+    let (_, ev) = e.apply(Command::Tick, 1_100);
+    assert!(ev.iter().any(|x| matches!(
+        x,
+        Event::QueueChanged { bypassed_by: Some(b), .. }
+            if b.token == old && b.why == Why::Aged && b.over == vec![fresh]
+    )));
+    let (_, ev) = e.apply(Command::Tick, 1_200);
+    assert!(!ev.iter().any(|x| matches!(x, Event::QueueChanged { .. })));
+}
+
+#[test]
+fn zero_age_disables_aging() {
+    let mut e = aging_engine(0);
+    normal(&mut e, "alice", WorkClass::Long, 0);
+    let old = normal(&mut e, "old", WorkClass::Long, 1);
+    let fresh = normal(&mut e, "fresh", WorkClass::Short, 2);
+    assert_eq!(order(&e, 10_000_000), vec![fresh, old]);
+}
+
+#[test]
+fn skipped_waiter_loses_its_age() {
+    let mut e = aging_engine(1_000);
+    let a = normal(&mut e, "alice", WorkClass::Long, 0);
+    let ghost = normal(&mut e, "ghost", WorkClass::Long, 1);
+    // Alice releases late; ghost is granted but never acks and is skipped.
+    release(&mut e, a, 5_000);
+    assert_eq!(owner(&e), Some(ghost));
+    e.apply(Command::Tick, 70_000);
+    assert_eq!(owner(&e), None);
+    // Back again: a fresh claim, so it starts with no age.
+    normal(&mut e, "other", WorkClass::Long, 70_001);
+    let back = normal(&mut e, "ghost", WorkClass::Long, 70_002);
+    let q = &e.status(K).unwrap().queue;
+    assert_eq!((q[0].token, q[0].aged, q[0].since), (back, false, 70_002));
+}
+
+fn set_policy(e: &mut Engine, prefix: &str, p: Option<Policy>, now: Millis) -> Vec<Event> {
+    e.apply(
+        Command::SetPolicy {
+            prefix: prefix.into(),
+            policy: p,
+        },
+        now,
+    )
+    .1
+}
+
+fn age_only(age: Millis) -> Option<Policy> {
+    Some(Policy {
+        cutin_cap_ms: None,
+        age_to_high_ms: Some(age),
+    })
+}
+
+#[test]
+fn prefix_policy_overrides_global_with_longest_match() {
+    let mut e = aging_engine(1_000);
+    set_policy(&mut e, "title/", age_only(0), 0);
+    set_policy(&mut e, "title/4", age_only(50), 0);
+    assert_eq!(e.limits("other/1").age, 1_000);
+    assert_eq!(e.limits("title/9").age, 0);
+    assert_eq!(e.limits("title/42").age, 50);
+    assert_eq!(e.limits("title/42").cap, 1_000, "unset field uses global");
+    set_policy(&mut e, "title/4", None, 0);
+    assert_eq!(e.limits("title/42").age, 0);
+}
+
+#[test]
+fn set_policy_tells_queued_waiters_their_new_order() {
+    let mut e = aging_engine(0);
+    normal(&mut e, "alice", WorkClass::Long, 0);
+    let old = normal(&mut e, "old", WorkClass::Long, 1);
+    let fresh = normal(&mut e, "fresh", WorkClass::Short, 1_900);
+    assert_eq!(order(&e, 2_000), vec![fresh, old]);
+    let ev = set_policy(&mut e, "title/", age_only(500), 2_000);
+    assert!(ev.iter().any(|x| matches!(
+        x,
+        Event::QueueChanged { queue, .. } if queue.first().map(|q| q.token) == Some(old)
+    )));
+    assert_eq!(order(&e, 2_000), vec![old, fresh]);
+}
+
+#[test]
+fn policy_and_urgency_survive_a_snapshot() {
+    let mut e = aging_engine(1_000);
+    set_policy(&mut e, "title/", age_only(7), 0);
+    normal(&mut e, "a", WorkClass::Long, 0);
+    acquire_u(&mut e, K, "b", WorkClass::Long, Urgency::High, 1);
+    let back: Engine = serde_json::from_str(&serde_json::to_string(&e).unwrap()).unwrap();
+    assert_eq!(e, back);
+}
+
+#[test]
+fn old_snapshot_without_urgency_still_loads() {
+    let mut e = engine();
+    acquire(&mut e, "a", ActorKind::Human, WorkClass::Long, 1_000, 0);
+    acquire(&mut e, "b", ActorKind::Human, WorkClass::Long, 1_000, 1);
+    let mut v = serde_json::to_value(&e).unwrap();
+    v.as_object_mut().unwrap().remove("policies");
+    let claim = v["records"][K]["queue"][0].as_object_mut().unwrap();
+    claim.remove("urgency");
+    claim.remove("aged");
+    let back: Engine = serde_json::from_value(v).unwrap();
+    assert_eq!(back.status(K).unwrap().queue[0].urgency, Urgency::Normal);
+}
+
+#[test]
+fn delegation_ignores_urgency_and_reverts() {
+    let (mut e, [a, bob, _job, _agent, carol]) = scenario(Urgency::High);
+    e.apply(
+        Command::Delegate {
+            key: K.into(),
+            token: a,
+            to: bob,
+        },
+        10,
+    );
+    assert_eq!(owner(&e), Some(bob), "explicit hand-off beats urgency");
+    let ev = release(&mut e, bob, 20);
+    assert!(ev
+        .iter()
+        .any(|x| matches!(x, Event::Reverted { token, .. } if *token == a)));
+    assert_eq!(owner(&e), Some(a));
+    assert!(e.status(K).unwrap().queue.iter().any(|c| c.token == carol));
 }

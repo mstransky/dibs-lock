@@ -49,6 +49,43 @@ pub enum WorkClass {
     Long,
 }
 
+/// How pressing the actor's request is, as declared by the actor or set later
+/// by anyone through `reprioritize`. Orders waiters ahead of work class and
+/// FIFO. Unlike [`ActorKind`] it is explicit, never inferred. A `Normal`
+/// waiter that has waited `age_to_high_ms` counts as `High` (aging).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Urgency {
+    #[default]
+    Normal,
+    High,
+}
+
+/// Why a waiter sits where it does in the queue, and why a grant went to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Why {
+    /// Declared `high` urgency.
+    Urgent,
+    /// `Normal` that waited long enough to count as `high`.
+    Aged,
+    /// `Short` work ahead of an earlier waiter of the same urgency.
+    CutIn,
+    /// Arrival order.
+    Fifo,
+}
+
+/// Per key-prefix overrides of the global [`Config`]. A field left `None`
+/// falls back to the global value (not to a shorter matching prefix).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Policy {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cutin_cap_ms: Option<Millis>,
+    /// Waiting time after which `Normal` counts as `High`; 0 disables aging.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub age_to_high_ms: Option<Millis>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Actor {
     pub id: String,
@@ -79,6 +116,57 @@ pub struct Claim {
     /// Optional declared write scope (field names), reported, not enforced.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub intent: Option<Vec<String>>,
+    /// Declared (or reprioritized) urgency while queued.
+    #[serde(default)]
+    pub urgency: Urgency,
+    /// Set once the waiter has aged to `High`; lets `Tick` report the moment
+    /// it happened. Ordering also checks the clock, so it never lags.
+    #[serde(default)]
+    pub aged: bool,
+}
+
+/// One waiter as reported to people: where it is in the projected promotion
+/// order and why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueEntry {
+    pub token: Token,
+    pub actor: String,
+    pub class: WorkClass,
+    pub urgency: Urgency,
+    /// Urgency after aging.
+    pub effective: Urgency,
+    pub why: Why,
+}
+
+/// `token` moved ahead of the waiters in `over`, because of `why`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bypass {
+    pub token: Token,
+    pub why: Why,
+    pub over: Vec<Token>,
+}
+
+/// A read-presence claim: someone is looking at the record. It has a token and
+/// a lease like an owner, but never queues, blocks or gets promoted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Viewer {
+    pub token: Token,
+    pub actor: Actor,
+    pub window_ms: Millis,
+    pub since: Millis,
+    pub expires_at: Millis,
+    /// Fields the viewer cares about. Empty = every change. Filtering is a
+    /// delivery concern (see [`wants`]); the core only reports it.
+    #[serde(default)]
+    pub fields: Vec<String>,
+}
+
+/// Should a viewer watching `viewer_fields` hear about a change touching
+/// `change_fields`? Empty on either side means yes.
+pub fn wants(viewer_fields: &[String], change_fields: &[String]) -> bool {
+    viewer_fields.is_empty()
+        || change_fields.is_empty()
+        || change_fields.iter().any(|f| viewer_fields.contains(f))
 }
 
 /// What a releasing writer reports about the write it just committed.
@@ -101,11 +189,21 @@ pub struct Record {
     pub cutin_spent_ms: Millis,
     /// Last version reported through a release.
     pub version: Option<String>,
+    /// Read-presence claims. Invisible to ownership: they never affect
+    /// acquire, promotion or `max_queue`.
+    #[serde(default)]
+    pub viewers: Vec<Viewer>,
 }
 
 impl Record {
+    /// No owner and nobody waiting; viewers do not count.
     fn is_idle(&self) -> bool {
         self.owner.is_none() && self.suspended.is_none() && self.queue.is_empty()
+    }
+
+    /// Nothing at all to report, so the record can be dropped.
+    fn is_empty(&self) -> bool {
+        self.is_idle() && self.viewers.is_empty()
     }
 
     fn position(&self, token: Token) -> Option<usize> {
@@ -125,6 +223,7 @@ pub struct Outcome {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Config {
     /// Max cumulative cut-in hold time per key before strict FIFO resumes.
     pub cutin_cap_ms: Millis,
@@ -132,6 +231,12 @@ pub struct Config {
     pub outcome_ttl_ms: Millis,
     /// Max waiters per key.
     pub max_queue: usize,
+    /// Max `changed` events kept per key for resumable subscriptions.
+    pub change_log_len: usize,
+    /// How long a `changed` event stays replayable, idle key or not.
+    pub change_log_ttl_ms: Millis,
+    /// Waiting time after which a `Normal` waiter counts as `High`; 0 disables.
+    pub age_to_high_ms: Millis,
 }
 
 impl Default for Config {
@@ -140,6 +245,9 @@ impl Default for Config {
             cutin_cap_ms: 2_000,
             outcome_ttl_ms: 24 * 3_600_000,
             max_queue: 1_024,
+            change_log_len: 64,
+            change_log_ttl_ms: 10 * 60_000,
+            age_to_high_ms: 5 * 60_000,
         }
     }
 }
@@ -153,9 +261,25 @@ pub enum Command {
         actor: Actor,
         #[serde(default)]
         class: WorkClass,
+        #[serde(default)]
+        urgency: Urgency,
         window_ms: Millis,
         #[serde(default)]
         intent: Option<Vec<String>>,
+    },
+    /// Change the urgency of a queued claim. Anyone may ask; `actor` is who
+    /// asked and is recorded in the event. Dibs executes, it does not judge.
+    Reprioritize {
+        key: String,
+        token: Token,
+        urgency: Urgency,
+        actor: Actor,
+    },
+    /// Set (or, with `None`, remove) the policy for keys starting with `prefix`.
+    SetPolicy {
+        prefix: String,
+        #[serde(default)]
+        policy: Option<Policy>,
     },
     /// Heartbeat for an owner; acknowledgement right after a grant.
     Renew { key: String, token: Token },
@@ -178,6 +302,15 @@ pub enum Command {
         token: Token,
         to: Token,
     },
+    /// Announce read presence. Same actor again returns the same token and
+    /// refreshes the lease. Renewed with `Renew`, ended with `Leave`.
+    Observe {
+        key: String,
+        actor: Actor,
+        window_ms: Millis,
+        #[serde(default)]
+        fields: Vec<String>,
+    },
     /// Expire lapsed leases and old outcomes.
     Tick,
 }
@@ -187,6 +320,7 @@ pub enum Command {
 pub enum Reply {
     Owner { token: Token, expires_at: Millis },
     Queued { token: Token, position: usize },
+    Viewer { token: Token, expires_at: Millis },
     Ok,
     Error { code: ErrorCode },
 }
@@ -213,36 +347,73 @@ pub enum EndReason {
     NotAcked,
 }
 
-/// Something subscribers of a key should hear about.
+/// Something subscribers of a key should hear about. Every event carries a
+/// per-key `seq`, strictly increasing in the order the events happened; the
+/// engine stamps it, so constructors elsewhere in this file leave it 0.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
     /// `token` now owns `key` and must renew before `expires_at`.
     Granted {
+        seq: u64,
         key: String,
         token: Token,
         expires_at: Millis,
         cut_in: bool,
+        /// Why this waiter was picked; `None` for a delegation.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<Why>,
     },
     /// The delegator `token` owns `key` again.
     Reverted {
+        seq: u64,
         key: String,
         token: Token,
         expires_at: Millis,
     },
     Ended {
+        seq: u64,
         key: String,
         token: Token,
         reason: EndReason,
     },
     Changed {
+        seq: u64,
         key: String,
         token: Token,
         change: Change,
     },
+    /// The waiters changed. `queue` is the projected promotion order; when
+    /// someone was moved ahead of others, `bypassed_by` says who and why.
     QueueChanged {
+        seq: u64,
         key: String,
         depth: usize,
+        #[serde(default)]
+        queue: Vec<QueueEntry>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bypassed_by: Option<Bypass>,
+    },
+    /// A waiter's urgency was changed by `actor` (audit trail).
+    Reprioritized {
+        seq: u64,
+        key: String,
+        token: Token,
+        from: Urgency,
+        to: Urgency,
+        actor: Actor,
+    },
+    ViewerJoined {
+        seq: u64,
+        key: String,
+        token: Token,
+        actor: Actor,
+    },
+    ViewerLeft {
+        seq: u64,
+        key: String,
+        token: Token,
+        reason: EndReason,
     },
 }
 
@@ -253,9 +424,63 @@ impl Event {
             | Event::Reverted { key, .. }
             | Event::Ended { key, .. }
             | Event::Changed { key, .. }
-            | Event::QueueChanged { key, .. } => key,
+            | Event::QueueChanged { key, .. }
+            | Event::Reprioritized { key, .. }
+            | Event::ViewerJoined { key, .. }
+            | Event::ViewerLeft { key, .. } => key,
         }
     }
+
+    pub fn seq(&self) -> u64 {
+        match self {
+            Event::Granted { seq, .. }
+            | Event::Reverted { seq, .. }
+            | Event::Ended { seq, .. }
+            | Event::Changed { seq, .. }
+            | Event::QueueChanged { seq, .. }
+            | Event::Reprioritized { seq, .. }
+            | Event::ViewerJoined { seq, .. }
+            | Event::ViewerLeft { seq, .. } => *seq,
+        }
+    }
+
+    fn seq_mut(&mut self) -> &mut u64 {
+        match self {
+            Event::Granted { seq, .. }
+            | Event::Reverted { seq, .. }
+            | Event::Ended { seq, .. }
+            | Event::Changed { seq, .. }
+            | Event::QueueChanged { seq, .. }
+            | Event::Reprioritized { seq, .. }
+            | Event::ViewerJoined { seq, .. }
+            | Event::ViewerLeft { seq, .. } => seq,
+        }
+    }
+}
+
+/// `since` is outside what the log can replay: older than the oldest retained
+/// `changed` event, or from a stream that no longer exists. The client should
+/// re-read its source of truth and resume from `seq` (the key's current head).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Gap {
+    pub seq: u64,
+}
+
+/// Per-key event sequence plus a bounded log of recent `changed` events. Kept
+/// apart from [`Record`] so it outlives the key going idle, until the log
+/// empties (length/TTL) and a `Tick` drops it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Stream {
+    /// Last seq handed out for this key.
+    seq: u64,
+    /// Seq of the newest `changed` event dropped from `log`; a resume point
+    /// older than this would silently miss changes.
+    evicted: u64,
+    /// When the last event was stamped; an idle stream lives `change_log_ttl_ms`
+    /// past this so seqs survive short idle periods.
+    touched: Millis,
+    /// `(at, event)`, oldest first; only `Event::Changed`.
+    log: VecDeque<(Millis, Event)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -264,6 +489,16 @@ pub struct Engine {
     next_token: Token,
     records: BTreeMap<String, Record>,
     outcomes: BTreeMap<String, Outcome>,
+    #[serde(default)]
+    streams: BTreeMap<String, Stream>,
+    /// Highest seq of any dropped stream. A stream (re)created later starts
+    /// here, so a key's seq never goes backwards even after its log is purged.
+    #[serde(default)]
+    seq_floor: u64,
+    /// Key-prefix overrides of `config`, longest match wins. Replicated state
+    /// (changed only by `SetPolicy`) so every node orders identically.
+    #[serde(default)]
+    policies: BTreeMap<String, Policy>,
 }
 
 impl Engine {
@@ -279,8 +514,71 @@ impl Engine {
         self.records.get(key)
     }
 
+    /// The waiters of `key` in projected promotion order, each with its
+    /// effective urgency and the reason for its place.
+    pub fn queue_view(&self, key: &str, now: Millis) -> Vec<QueueEntry> {
+        let l = self.limits(key);
+        self.records
+            .get(key)
+            .map_or_else(Vec::new, |r| entries(r, l, now, true))
+    }
+
+    pub fn policies(&self) -> &BTreeMap<String, Policy> {
+        &self.policies
+    }
+
+    /// Cap and aging that apply to `key`: its longest matching policy prefix,
+    /// else the global config.
+    fn limits(&self, key: &str) -> Limits {
+        let p = self
+            .policies
+            .iter()
+            .filter(|(prefix, _)| key.starts_with(prefix.as_str()))
+            .max_by_key(|(prefix, _)| prefix.len())
+            .map(|(_, p)| p);
+        Limits {
+            cap: p
+                .and_then(|p| p.cutin_cap_ms)
+                .unwrap_or(self.config.cutin_cap_ms),
+            age: p
+                .and_then(|p| p.age_to_high_ms)
+                .unwrap_or(self.config.age_to_high_ms),
+        }
+    }
+
+    /// Records for the keys that are not idle; idle keys are omitted.
+    pub fn status_many<'a, I>(&self, keys: I) -> BTreeMap<String, &Record>
+    where
+        I: IntoIterator<Item = &'a str>,
+    {
+        keys.into_iter()
+            .filter_map(|k| self.records.get(k).map(|r| (k.to_owned(), r)))
+            .collect()
+    }
+
     pub fn outcome(&self, idempotency_key: &str) -> Option<&Outcome> {
         self.outcomes.get(idempotency_key)
+    }
+
+    /// `changed` events for `key` with `seq > since`, oldest first, for a
+    /// subscriber resuming after a disconnect. [`Gap`] if the log cannot
+    /// prove it holds every one of them.
+    pub fn changes_since(&self, key: &str, since: u64) -> Result<Vec<Event>, Gap> {
+        let (head, evicted) = self
+            .streams
+            .get(key)
+            .map_or((self.seq_floor, self.seq_floor), |s| (s.seq, s.evicted));
+        if since < evicted || since > head {
+            return Err(Gap { seq: head });
+        }
+        Ok(self
+            .streams
+            .get(key)
+            .into_iter()
+            .flat_map(|s| s.log.iter())
+            .filter(|(_, e)| e.seq() > since)
+            .map(|(_, e)| e.clone())
+            .collect())
     }
 
     pub fn len(&self) -> usize {
@@ -293,14 +591,32 @@ impl Engine {
 
     pub fn apply(&mut self, cmd: Command, now: Millis) -> (Reply, Vec<Event>) {
         let mut ev = Vec::new();
+        let cmd_is_tick = matches!(cmd, Command::Tick);
         let reply = match cmd {
             Command::Acquire {
                 key,
                 actor,
                 class,
+                urgency,
                 window_ms,
                 intent,
-            } => self.acquire(key, actor, class, window_ms, intent, now, &mut ev),
+            } => self.acquire(key, actor, class, urgency, window_ms, intent, now, &mut ev),
+            Command::Reprioritize {
+                key,
+                token,
+                urgency,
+                actor,
+            } => self.reprioritize(key, token, urgency, actor, now, &mut ev),
+            Command::SetPolicy { prefix, policy } => {
+                self.set_policy(prefix, policy, now, &mut ev);
+                Reply::Ok
+            }
+            Command::Observe {
+                key,
+                actor,
+                window_ms,
+                fields,
+            } => self.observe(key, actor, window_ms, fields, now, &mut ev),
             Command::Renew { key, token } => self.renew(&key, token, now),
             Command::Release {
                 key,
@@ -315,7 +631,64 @@ impl Engine {
                 Reply::Ok
             }
         };
+        self.stamp(&mut ev, now);
+        if cmd_is_tick {
+            self.purge_streams(now);
+        }
         (reply, ev)
+    }
+
+    /// Assign per-key seqs in emission order and log `changed` events.
+    fn stamp(&mut self, ev: &mut [Event], now: Millis) {
+        let floor = self.seq_floor;
+        let cap = self.config.change_log_len;
+        for e in ev {
+            let st = self
+                .streams
+                .entry(e.key().to_owned())
+                .or_insert_with(|| Stream {
+                    seq: floor,
+                    evicted: floor,
+                    touched: now,
+                    log: VecDeque::new(),
+                });
+            st.seq += 1;
+            st.touched = now;
+            *e.seq_mut() = st.seq;
+            if matches!(e, Event::Changed { .. }) {
+                st.log.push_back((now, e.clone()));
+                while st.log.len() > cap {
+                    st.evicted = st.log.pop_front().map_or(st.evicted, |(_, o)| o.seq());
+                }
+            }
+        }
+    }
+
+    /// Drop replayable changes past their TTL, then streams that hold nothing
+    /// and whose key is idle and quiet for the TTL.
+    fn purge_streams(&mut self, now: Millis) {
+        let ttl = self.config.change_log_ttl_ms;
+        let mut floor = self.seq_floor;
+        for st in self.streams.values_mut() {
+            while let Some((at, e)) = st.log.front() {
+                if now.saturating_sub(*at) < ttl {
+                    break;
+                }
+                st.evicted = e.seq();
+                st.log.pop_front();
+            }
+        }
+        let records = &self.records;
+        self.streams.retain(|k, st| {
+            let keep = !st.log.is_empty()
+                || records.contains_key(k)
+                || now.saturating_sub(st.touched) < ttl;
+            if !keep {
+                floor = floor.max(st.seq);
+            }
+            keep
+        });
+        self.seq_floor = floor;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -324,6 +697,7 @@ impl Engine {
         key: String,
         actor: Actor,
         class: WorkClass,
+        urgency: Urgency,
         window_ms: Millis,
         intent: Option<Vec<String>>,
         now: Millis,
@@ -334,6 +708,7 @@ impl Engine {
                 code: ErrorCode::InvalidWindow,
             };
         }
+        let l = self.limits(&key);
         let rec = self.records.entry(key.clone()).or_default();
 
         // Retried acquire by an actor already holding or waiting: same answer.
@@ -345,10 +720,12 @@ impl Engine {
                 expires_at: o.expires_at,
             };
         }
-        if let Some(i) = rec.queue.iter().position(|c| c.actor.id == actor.id) {
+        // A retry never changes urgency; only `reprioritize` does.
+        if let Some(c) = rec.queue.iter().find(|c| c.actor.id == actor.id) {
+            let token = c.token;
             return Reply::Queued {
-                token: rec.queue[i].token,
-                position: i + 1,
+                token,
+                position: position_of(rec, l, now, token),
             };
         }
 
@@ -363,6 +740,8 @@ impl Engine {
             acked: true,
             cut_in: false,
             intent,
+            urgency,
+            aged: false,
         };
         if rec.is_idle() {
             self.next_token += 1;
@@ -379,18 +758,137 @@ impl Engine {
             };
         }
         self.next_token += 1;
+        let before = entries(rec, l, now, true);
         rec.queue.push_back(claim);
-        ev.push(Event::QueueChanged {
-            key,
-            depth: rec.queue.len(),
-        });
-        Reply::Queued {
+        let after = entries(rec, l, now, true);
+        let position = after
+            .iter()
+            .position(|e| e.token == token)
+            .map_or(after.len(), |i| i + 1);
+        let by = bypass(&before, &after, token);
+        ev.push(queue_event(&key, after, by));
+        Reply::Queued { token, position }
+    }
+
+    fn reprioritize(
+        &mut self,
+        key: String,
+        token: Token,
+        urgency: Urgency,
+        actor: Actor,
+        now: Millis,
+        ev: &mut Vec<Event>,
+    ) -> Reply {
+        let l = self.limits(&key);
+        let Some(rec) = self.records.get_mut(&key) else {
+            return Reply::Error {
+                code: ErrorCode::NotQueued,
+            };
+        };
+        let Some(i) = rec.position(token) else {
+            return Reply::Error {
+                code: ErrorCode::NotQueued,
+            };
+        };
+        let from = rec.queue[i].urgency;
+        if from == urgency {
+            return Reply::Ok;
+        }
+        let before = entries(rec, l, now, true);
+        rec.queue[i].urgency = urgency;
+        ev.push(Event::Reprioritized {
+            seq: 0,
+            key: key.clone(),
             token,
-            position: rec.queue.len(),
+            from,
+            to: urgency,
+            actor,
+        });
+        let after = entries(rec, l, now, true);
+        let by = bypass(&before, &after, token);
+        ev.push(queue_event(&key, after, by));
+        Reply::Ok
+    }
+
+    /// Install or remove a prefix policy. Waiters under the prefix are
+    /// re-evaluated and told their new order.
+    fn set_policy(
+        &mut self,
+        prefix: String,
+        policy: Option<Policy>,
+        now: Millis,
+        ev: &mut Vec<Event>,
+    ) {
+        match policy {
+            Some(p) => {
+                self.policies.insert(prefix.clone(), p);
+            }
+            None => {
+                self.policies.remove(&prefix);
+            }
+        }
+        let keys: Vec<String> = self
+            .records
+            .iter()
+            .filter(|(k, r)| k.starts_with(&prefix) && !r.queue.is_empty())
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in keys {
+            let l = self.limits(&key);
+            let rec = self.records.get_mut(&key).expect("collected above");
+            mark_aged(rec, l, now);
+            ev.push(queue_event(&key, entries(rec, l, now, true), None));
+        }
+    }
+
+    fn observe(
+        &mut self,
+        key: String,
+        actor: Actor,
+        window_ms: Millis,
+        fields: Vec<String>,
+        now: Millis,
+        ev: &mut Vec<Event>,
+    ) -> Reply {
+        if window_ms == 0 {
+            return Reply::Error {
+                code: ErrorCode::InvalidWindow,
+            };
+        }
+        let rec = self.records.entry(key.clone()).or_default();
+        if let Some(v) = rec.viewers.iter_mut().find(|v| v.actor.id == actor.id) {
+            v.window_ms = window_ms;
+            v.expires_at = now + window_ms;
+            v.fields = fields;
+            return Reply::Viewer {
+                token: v.token,
+                expires_at: v.expires_at,
+            };
+        }
+        let token = self.next_token;
+        self.next_token += 1;
+        rec.viewers.push(Viewer {
+            token,
+            actor: actor.clone(),
+            window_ms,
+            since: now,
+            expires_at: now + window_ms,
+            fields,
+        });
+        ev.push(Event::ViewerJoined {
+            seq: 0,
+            key,
+            token,
+            actor,
+        });
+        Reply::Viewer {
+            token,
+            expires_at: now + window_ms,
         }
     }
 
     fn renew(&mut self, key: &str, token: Token, now: Millis) -> Reply {
+        let l = self.limits(key);
         let Some(rec) = self.records.get_mut(key) else {
             return Reply::Error {
                 code: ErrorCode::UnknownToken,
@@ -407,10 +905,17 @@ impl Engine {
         if rec.suspended.as_ref().is_some_and(|s| s.token == token) {
             return Reply::Ok;
         }
-        match rec.position(token) {
-            Some(i) => Reply::Queued {
+        if let Some(v) = rec.viewers.iter_mut().find(|v| v.token == token) {
+            v.expires_at = now + v.window_ms;
+            return Reply::Viewer {
                 token,
-                position: i + 1,
+                expires_at: v.expires_at,
+            };
+        }
+        match rec.position(token) {
+            Some(_) => Reply::Queued {
+                token,
+                position: position_of(rec, l, now, token),
             },
             None => Reply::Error {
                 code: ErrorCode::UnknownToken,
@@ -431,6 +936,7 @@ impl Engine {
         if let Some(change) = change {
             rec.version = Some(change.version.clone());
             ev.push(Event::Changed {
+                seq: 0,
                 key: key.clone(),
                 token,
                 change,
@@ -471,6 +977,7 @@ impl Engine {
         now: Millis,
         ev: &mut Vec<Event>,
     ) -> Reply {
+        let l = self.limits(key);
         let Some(rec) = self.records.get_mut(key) else {
             return Reply::Error {
                 code: ErrorCode::NotOwner,
@@ -494,11 +1001,8 @@ impl Engine {
         let mut delegate = rec.queue.remove(i).expect("position is in range");
         rec.suspended = rec.owner.take();
         grant(&mut delegate, now, false);
-        ev.push(granted(key, &delegate));
-        ev.push(Event::QueueChanged {
-            key: key.to_owned(),
-            depth: rec.queue.len(),
-        });
+        ev.push(granted(key, &delegate, None));
+        ev.push(queue_event(key, entries(rec, l, now, true), None));
         rec.owner = Some(delegate);
         Reply::Ok
     }
@@ -522,9 +1026,46 @@ impl Engine {
         for (key, token, reason) in lapsed {
             self.end(&key, token, reason, now, ev);
         }
-        self.records.retain(|_, r| !r.is_idle());
+        let stale: Vec<(String, Token)> = self
+            .records
+            .iter()
+            .flat_map(|(k, r)| {
+                r.viewers
+                    .iter()
+                    .filter(|v| v.expires_at <= now)
+                    .map(|v| (k.clone(), v.token))
+            })
+            .collect();
+        for (key, token) in stale {
+            self.end(&key, token, EndReason::Expired, now, ev);
+        }
+        self.age_queues(now, ev);
+        self.records.retain(|_, r| !r.is_empty());
         let ttl = self.config.outcome_ttl_ms;
         self.outcomes.retain(|_, o| now.saturating_sub(o.at) < ttl);
+    }
+
+    /// Report the moment a waiter ages to `High`. Ordering itself checks the
+    /// clock, so this only tells people; it never changes who goes next.
+    fn age_queues(&mut self, now: Millis, ev: &mut Vec<Event>) {
+        let keys: Vec<String> = self
+            .records
+            .iter()
+            .filter(|(_, r)| !r.queue.is_empty())
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in keys {
+            let l = self.limits(&key);
+            let rec = self.records.get_mut(&key).expect("collected above");
+            let before = entries(rec, l, now, false);
+            let newly = mark_aged(rec, l, now);
+            let Some(&first) = newly.first() else {
+                continue;
+            };
+            let after = entries(rec, l, now, false);
+            let by = bypass(&before, &after, first);
+            ev.push(queue_event(&key, after, by));
+        }
     }
 
     /// Remove `token` from `key` in whatever role it has. Returns false if the
@@ -537,13 +1078,14 @@ impl Engine {
         now: Millis,
         ev: &mut Vec<Event>,
     ) -> bool {
-        let cap = self.config.cutin_cap_ms;
+        let l = self.limits(key);
         let Some(rec) = self.records.get_mut(key) else {
             return false;
         };
         let found = if rec.owner.as_ref().is_some_and(|o| o.token == token) {
             let old = rec.owner.take().expect("checked above");
             ev.push(Event::Ended {
+                seq: 0,
                 key: key.to_owned(),
                 token,
                 reason,
@@ -555,19 +1097,21 @@ impl Engine {
                 back.acked = true;
                 back.expires_at = now + back.window_ms;
                 ev.push(Event::Reverted {
+                    seq: 0,
                     key: key.to_owned(),
                     token: back.token,
                     expires_at: back.expires_at,
                 });
                 rec.owner = Some(back);
             } else {
-                promote(key, rec, cap, now, ev);
+                promote(key, rec, l, now, ev);
             }
             true
         } else if rec.suspended.as_ref().is_some_and(|s| s.token == token) {
             // Delegator walked away while its delegate works: no revert.
             rec.suspended = None;
             ev.push(Event::Ended {
+                seq: 0,
                 key: key.to_owned(),
                 token,
                 reason,
@@ -576,19 +1120,26 @@ impl Engine {
         } else if let Some(i) = rec.position(token) {
             rec.queue.remove(i);
             ev.push(Event::Ended {
+                seq: 0,
                 key: key.to_owned(),
                 token,
                 reason,
             });
-            ev.push(Event::QueueChanged {
+            ev.push(queue_event(key, entries(rec, l, now, true), None));
+            true
+        } else if let Some(i) = rec.viewers.iter().position(|v| v.token == token) {
+            rec.viewers.remove(i);
+            ev.push(Event::ViewerLeft {
+                seq: 0,
                 key: key.to_owned(),
-                depth: rec.queue.len(),
+                token,
+                reason,
             });
             true
         } else {
             false
         };
-        if rec.is_idle() {
+        if rec.is_empty() {
             self.records.remove(key);
         }
         found
@@ -602,43 +1153,171 @@ fn grant(c: &mut Claim, now: Millis, cut_in: bool) {
     c.cut_in = cut_in;
 }
 
-fn granted(key: &str, c: &Claim) -> Event {
+fn granted(key: &str, c: &Claim, why: Option<Why>) -> Event {
     Event::Granted {
+        seq: 0,
         key: key.to_owned(),
         token: c.token,
         expires_at: c.expires_at,
         cut_in: c.cut_in,
+        why,
     }
 }
 
-/// Hand the free key to the next waiter: the first `Short` waiter if the
-/// cut-in budget allows, otherwise the FIFO head.
-fn promote(key: &str, rec: &mut Record, cap: Millis, now: Millis, ev: &mut Vec<Event>) {
+/// Cap and aging in force for one key (global config or its prefix policy).
+#[derive(Clone, Copy)]
+struct Limits {
+    cap: Millis,
+    age: Millis,
+}
+
+/// Urgency after aging. With `live`, the clock decides; without it only the
+/// recorded `aged` flag does (used by `Tick` to detect the moment of aging).
+fn effective(c: &Claim, l: Limits, now: Millis, live: bool) -> Urgency {
+    let aged = c.aged || (live && l.age > 0 && now.saturating_sub(c.since) >= l.age);
+    if c.urgency == Urgency::High || aged {
+        Urgency::High
+    } else {
+        Urgency::Normal
+    }
+}
+
+/// Flag waiters that have aged to `High`; returns their tokens.
+fn mark_aged(rec: &mut Record, l: Limits, now: Millis) -> Vec<Token> {
+    if l.age == 0 {
+        return Vec::new();
+    }
+    rec.queue
+        .iter_mut()
+        .filter(|c| !c.aged && now.saturating_sub(c.since) >= l.age)
+        .map(|c| {
+            c.aged = true;
+            c.token
+        })
+        .collect()
+}
+
+/// The waiters in the order they would be promoted: highest effective urgency
+/// first; within a level, `Short` work ahead while the cut-in budget lasts;
+/// then arrival order. The first entry is exactly what `promote` picks.
+fn entries(rec: &Record, l: Limits, now: Millis, live: bool) -> Vec<QueueEntry> {
+    let eff: Vec<Urgency> = rec
+        .queue
+        .iter()
+        .map(|c| effective(c, l, now, live))
+        .collect();
+    let budget = rec.cutin_spent_ms < l.cap;
+    let mut order: Vec<usize> = (0..rec.queue.len()).collect();
+    order.sort_by_key(|&i| {
+        let short = budget && rec.queue[i].class == WorkClass::Short;
+        (std::cmp::Reverse(eff[i]), !short, i)
+    });
+    order
+        .into_iter()
+        .map(|i| {
+            let c = &rec.queue[i];
+            let jumps = budget && c.class == WorkClass::Short && (0..i).any(|j| eff[j] == eff[i]);
+            let why = if jumps {
+                Why::CutIn
+            } else if c.urgency == Urgency::High {
+                Why::Urgent
+            } else if eff[i] == Urgency::High {
+                Why::Aged
+            } else {
+                Why::Fifo
+            };
+            QueueEntry {
+                token: c.token,
+                actor: c.actor.id.clone(),
+                class: c.class,
+                urgency: c.urgency,
+                effective: eff[i],
+                why,
+            }
+        })
+        .collect()
+}
+
+fn position_of(rec: &Record, l: Limits, now: Millis, token: Token) -> usize {
+    entries(rec, l, now, true)
+        .iter()
+        .position(|e| e.token == token)
+        .map_or(rec.queue.len(), |i| i + 1)
+}
+
+/// Who `token` now sits ahead of that it did not before, if anyone.
+fn bypass(before: &[QueueEntry], after: &[QueueEntry], token: Token) -> Option<Bypass> {
+    let now_at = after.iter().position(|e| e.token == token)?;
+    let was_at = before
+        .iter()
+        .position(|e| e.token == token)
+        .unwrap_or(before.len());
+    let over: Vec<Token> = after[now_at + 1..]
+        .iter()
+        .map(|e| e.token)
+        .filter(|t| {
+            before
+                .iter()
+                .position(|e| e.token == *t)
+                .is_some_and(|p| p < was_at)
+        })
+        .collect();
+    (!over.is_empty()).then(|| Bypass {
+        token,
+        why: after[now_at].why,
+        over,
+    })
+}
+
+fn queue_event(key: &str, queue: Vec<QueueEntry>, bypassed_by: Option<Bypass>) -> Event {
+    Event::QueueChanged {
+        seq: 0,
+        key: key.to_owned(),
+        depth: queue.len(),
+        queue,
+        bypassed_by,
+    }
+}
+
+/// Hand the free key to the next waiter. Highest effective urgency goes
+/// first. Within that level, the first `Short` waiter cuts in ahead of the
+/// level's head while the cut-in budget lasts; otherwise the head goes.
+fn promote(key: &str, rec: &mut Record, l: Limits, now: Millis, ev: &mut Vec<Event>) {
     if rec.queue.is_empty() {
         rec.cutin_spent_ms = 0;
         return;
     }
-    let cut = if rec.cutin_spent_ms < cap {
-        rec.queue
+    let eff: Vec<Urgency> = rec
+        .queue
+        .iter()
+        .map(|c| effective(c, l, now, true))
+        .collect();
+    let top = eff.iter().copied().max().expect("queue is non-empty");
+    let level: Vec<usize> = (0..eff.len()).filter(|&i| eff[i] == top).collect();
+    let head = level[0];
+    let short = if rec.cutin_spent_ms < l.cap {
+        level
             .iter()
-            .position(|c| c.class == WorkClass::Short)
-            .filter(|&i| i > 0)
+            .copied()
+            .find(|&i| rec.queue[i].class == WorkClass::Short)
     } else {
         None
     };
-    let mut next = match cut {
-        Some(i) => rec.queue.remove(i).expect("position is in range"),
-        None => {
-            rec.cutin_spent_ms = 0;
-            rec.queue.pop_front().expect("queue is non-empty")
-        }
+    let (i, why) = match short {
+        Some(i) if i != head => (i, Why::CutIn),
+        _ if rec.queue[head].urgency == Urgency::High => (head, Why::Urgent),
+        _ if top == Urgency::High => (head, Why::Aged),
+        _ => (head, Why::Fifo),
     };
-    grant(&mut next, now, cut.is_some());
-    ev.push(granted(key, &next));
-    ev.push(Event::QueueChanged {
-        key: key.to_owned(),
-        depth: rec.queue.len(),
-    });
+    // The budget resets once the overall FIFO head has had its turn. An urgent
+    // jump neither spends nor resets it.
+    if why != Why::CutIn && i == 0 {
+        rec.cutin_spent_ms = 0;
+    }
+    let mut next = rec.queue.remove(i).expect("index is in range");
+    grant(&mut next, now, why == Why::CutIn);
+    ev.push(granted(key, &next, Some(why)));
+    ev.push(queue_event(key, entries(rec, l, now, true), None));
     rec.owner = Some(next);
 }
 

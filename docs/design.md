@@ -33,6 +33,10 @@ because the version check still rejects it.
   operation type. Humans: *comm-time* — how long to wait for them to answer
   before treating them as away. Configure per data type, not globally.
 - **Work class** — `short | long`. Declared by the actor.
+- **Urgency** — `normal | high`. Declared at `acquire` or changed by anyone with
+  `reprioritize` (audited). A `normal` waiter ages into `high` after
+  `age_to_high_ms`. Orders waiters ahead of work class. Per-prefix policy can
+  override the cut-in cap and the aging time ([ADR 0006](decisions/0006-urgency-and-aging.md)).
 
 ## Rules
 
@@ -42,29 +46,45 @@ because the version check still rejects it.
 3. **Release** ends ownership. It may carry a `change` (new version + fields)
    and an `idempotency_key`. Both are recorded *even if the lease already
    lapsed* — the write happened. Release is idempotent.
-4. **Promotion** on release/expiry: the first `short` waiter cuts in, unless
-   cut-in owners have already held the key for `cutin_cap_ms` since the FIFO
-   head last had its turn; then strict FIFO. The budget resets when the head
-   is served. Cut-in only happens on release — **no mid-session preemption**,
-   so a fast actor can't keep stealing the key.
+4. **Promotion** on release/expiry: the highest *effective* urgency goes first.
+   Within that level the first `short` waiter cuts in, unless cut-in owners
+   have already held the key for `cutin_cap_ms` since the FIFO head last had
+   its turn; then strict FIFO. The budget resets when the head is served; an
+   urgent jump neither spends nor resets it. Cut-in and urgent jumps only happen
+   on release — **no mid-session preemption**, so a fast actor can't keep
+   stealing the key.
 5. **Grant needs an ack** within the granted actor's window, or it is skipped
    (`not_acked`) and the next waiter is granted. Covers dead waiters.
 6. **Lapsed lease** (no renew) → `expired`, next waiter granted. Covers away
    humans and crashed actors identically. The away human's client keeps the
    draft locally; on return it re-acquires through the same FIFO queue and
-   reconciles against the `changed` events it missed.
+   reconciles against the `changed` events it missed (rule 8).
 7. **Delegate** — the owner hands the key to a specific waiter; the delegator
    is suspended (does not expire) and gets the key back (`reverted`) when the
    delegate releases or expires. Also serves as "let this agent go first".
 8. **Subscriptions** — acquiring (owner or waiter) subscribes the connection to
-   the key. Observers use `watch`. Events: `granted`, `reverted`, `ended`,
-   `changed`, `queue_changed`.
+   the key. Observers use `watch` or `observe` (rule 12). Events: `granted`,
+   `reverted`, `ended`, `changed`, `queue_changed`, `viewer_joined`,
+   `viewer_left`. Every event has a per-key monotonic `seq`. The
+   engine keeps a bounded, TTL-limited log of recent `changed` events per key
+   (surviving the key going idle), so `watch` with `since` replays what a
+   reconnecting subscriber missed, or answers `gap` when the log no longer
+   reaches back that far and the client must re-read its data.
 9. **Idempotency outcome** — `outcome(idempotency_key)` answers "did my write
    already win?" after a lost ack. Pull is authoritative; push is a courtesy.
 10. **Fail closed** — if Dibs is unreachable, SDKs refuse new *governed writes*
     and keep reads working. HA is what makes this acceptable.
 11. **Lazy state** — a key exists in Dibs only while someone holds or waits on
-    it. Nothing to pre-seed or migrate.
+    it (or is observed, rule 12). Nothing to pre-seed or migrate.
+12. **Observers** — `observe` records read presence as a *viewer* claim: a token
+    and a lease, renewed with `renew`, ended with `leave`, expired like an owner.
+    Viewers never queue, block or get promoted and do not count toward
+    `max_queue`; ownership behaves exactly as if they were absent, and a key
+    with only viewers can be acquired immediately. A record holding only viewers
+    is kept so `status` can list them, but it is not "held". Joins and leaves
+    are events (`viewer_joined`, `viewer_left`). A viewer may declare `fields`
+    of interest; the core only reports them and the server filters `changed`
+    delivery (empty = everything).
 
 ## Write path recipe
 

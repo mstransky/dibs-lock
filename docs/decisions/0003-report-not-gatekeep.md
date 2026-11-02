@@ -23,7 +23,8 @@ update. Fencing tokens help, but only if every storage path checks them.
   next. It never rejects a storage write and never sits in the data path.
 - Cut-in happens only on release, never as mid-session preemption.
 - Actor kind (`human`/`assisted`/`autonomous`/`code`) is reported, never ranked.
-  Priority comes from work class and FIFO order only.
+  Priority comes from work class, explicit urgency ([0006](0006-urgency-and-aging.md))
+  and FIFO order only.
 
 ## Consequences
 - An actor that bypasses Dibs only hurts itself, with a retry. It can't corrupt data.

@@ -5,9 +5,9 @@
 //! changed, and loaded on start. Raft replication (milestone 2) replaces the
 //! snapshot-only durability with a replicated log; the engine is unchanged.
 
-use dibs_core::{Command, Config, Engine, Event, Millis};
+use dibs_core::{wants, Command, Config, Engine, Event, Millis, Policy};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -22,6 +22,8 @@ struct Opts {
     data: Option<PathBuf>,
     tick_ms: u64,
     snapshot_ms: u64,
+    /// JSON file of `{prefix: policy}`; authoritative when given.
+    policy: Option<PathBuf>,
     config: Config,
 }
 
@@ -31,6 +33,7 @@ fn parse_opts() -> Result<Opts, String> {
         data: None,
         tick_ms: 50,
         snapshot_ms: 1_000,
+        policy: None,
         config: Config::default(),
     };
     let mut args = std::env::args().skip(1);
@@ -43,12 +46,18 @@ fn parse_opts() -> Result<Opts, String> {
             "--tick-ms" => o.tick_ms = num(val()?)?,
             "--snapshot-ms" => o.snapshot_ms = num(val()?)?,
             "--cutin-cap-ms" => o.config.cutin_cap_ms = num(val()?)?,
+            "--age-to-high-ms" => o.config.age_to_high_ms = num(val()?)?,
+            "--policy" => o.policy = Some(val()?.into()),
             "--outcome-ttl-ms" => o.config.outcome_ttl_ms = num(val()?)?,
             "--max-queue" => o.config.max_queue = num(val()?)? as usize,
+            "--change-log-len" => o.config.change_log_len = num(val()?)? as usize,
+            "--change-log-ttl-ms" => o.config.change_log_ttl_ms = num(val()?)?,
             "-h" | "--help" => {
                 println!(
                     "dibsd [--listen ADDR] [--data DIR] [--tick-ms N] [--snapshot-ms N]\n      \
-                     [--cutin-cap-ms N] [--outcome-ttl-ms N] [--max-queue N]"
+                     [--cutin-cap-ms N] [--outcome-ttl-ms N] [--max-queue N]\n      \
+                     [--change-log-len N] [--change-log-ttl-ms N]\n      \
+                     [--age-to-high-ms N] [--policy FILE]"
                 );
                 std::process::exit(0);
             }
@@ -72,6 +81,11 @@ struct Hub {
     next_conn: ConnId,
     conns: HashMap<ConnId, UnboundedSender<String>>,
     subs: HashMap<String, HashSet<ConnId>>,
+    /// `(key, conn)` pairs whose only subscription is as a field-filtered
+    /// viewer, with the union of the fields observed (empty = everything).
+    /// Holding, waiting or `watch` removes the entry: that connection hears
+    /// every event.
+    viewer_only: HashMap<(String, ConnId), Vec<String>>,
 }
 
 impl Hub {
@@ -82,6 +96,13 @@ impl Hub {
             };
             let line = serde_json::to_string(e).expect("events serialize");
             for id in ids {
+                if let Event::Changed { key, change, .. } = e {
+                    if let Some(f) = self.viewer_only.get(&(key.clone(), *id)) {
+                        if !wants(f, &change.fields) {
+                            continue;
+                        }
+                    }
+                }
                 if let Some(tx) = self.conns.get(id) {
                     let _ = tx.send(line.clone());
                 }
@@ -89,11 +110,33 @@ impl Hub {
         }
     }
 
+    /// Full subscription: the connection hears every event of the key.
     fn subscribe(&mut self, key: &str, conn: ConnId) {
         self.subs.entry(key.to_owned()).or_default().insert(conn);
+        self.viewer_only.remove(&(key.to_owned(), conn));
+    }
+
+    /// Viewer subscription: filtered unless the connection already has a full one.
+    fn subscribe_viewer(&mut self, key: &str, conn: ConnId, fields: &[String]) {
+        let fresh = self.subs.entry(key.to_owned()).or_default().insert(conn);
+        let entry = (key.to_owned(), conn);
+        if fresh {
+            self.viewer_only.insert(entry, fields.to_vec());
+        } else if let Some(f) = self.viewer_only.get_mut(&entry) {
+            if f.is_empty() || fields.is_empty() {
+                f.clear();
+            } else {
+                for x in fields {
+                    if !f.contains(x) {
+                        f.push(x.clone());
+                    }
+                }
+            }
+        }
     }
 
     fn unsubscribe(&mut self, key: &str, conn: ConnId) {
+        self.viewer_only.remove(&(key.to_owned(), conn));
         if let Some(set) = self.subs.get_mut(key) {
             set.remove(&conn);
             if set.is_empty() {
@@ -104,6 +147,7 @@ impl Hub {
 
     fn drop_conn(&mut self, conn: ConnId) {
         self.conns.remove(&conn);
+        self.viewer_only.retain(|(_, c), _| *c != conn);
         self.subs.retain(|_, set| {
             set.remove(&conn);
             !set.is_empty()
@@ -123,7 +167,19 @@ impl Hub {
         let key = req.get("key").and_then(Value::as_str).map(str::to_owned);
         let mut reply = match (op, key) {
             ("ping", _) => json!({"result": "ok", "now": now_ms()}),
-            ("status", Some(k)) => json!({"result": "status", "record": self.engine.status(&k)}),
+            ("status", Some(k)) => json!({
+                "result": "status",
+                "record": self.engine.status(&k),
+                "queue": self.engine.queue_view(&k, now_ms()),
+            }),
+            ("status_many", _) => {
+                let keys: Vec<&str> = req
+                    .get("keys")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default();
+                json!({"result": "status_many", "records": self.engine.status_many(keys)})
+            }
             ("outcome", _) => {
                 let ik = req
                     .get("idempotency_key")
@@ -132,8 +188,26 @@ impl Hub {
                 json!({"result": "outcome", "outcome": self.engine.outcome(ik)})
             }
             ("watch", Some(k)) => {
+                let since = req.get("since").and_then(Value::as_u64);
+                let replay = match since {
+                    Some(s) => self.engine.changes_since(&k, s),
+                    None => Ok(Vec::new()),
+                };
+                let mut r = match &replay {
+                    Ok(_) => json!({"result": "ok"}),
+                    Err(gap) => json!({"result": "gap", "seq": gap.seq}),
+                };
+                r["id"] = id;
+                // Reply first, then the replay, then live events: the
+                // subscription and the replay are one step under the hub lock.
+                if let Some(tx) = self.conns.get(&conn) {
+                    let _ = tx.send(r.to_string());
+                    for e in replay.iter().flatten() {
+                        let _ = tx.send(serde_json::to_string(e).expect("events serialize"));
+                    }
+                }
                 self.subscribe(&k, conn);
-                json!({"result": "ok"})
+                return Value::Null;
             }
             ("unwatch", Some(k)) => {
                 self.unsubscribe(&k, conn);
@@ -145,6 +219,10 @@ impl Hub {
                         // Holding or waiting is itself a subscription.
                         let k = key.clone();
                         self.subscribe(&k, conn);
+                    }
+                    if let Command::Observe { key, fields, .. } = &cmd {
+                        let (k, f) = (key.clone(), fields.clone());
+                        self.subscribe_viewer(&k, conn, &f);
                     }
                     let (reply, events) = self.engine.apply(cmd, now_ms());
                     self.dirty = true;
@@ -238,6 +316,43 @@ fn save(dir: &std::path::Path, engine: &Engine) -> std::io::Result<()> {
     std::fs::rename(tmp, snapshot_path(dir))
 }
 
+fn load_policy(path: &std::path::Path) -> Result<BTreeMap<String, Policy>, String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+}
+
+/// Make the engine's policy table equal to `file`, proposing only the
+/// differences as `SetPolicy` commands (the same path Raft will replicate).
+fn sync_policies(engine: &mut Engine, file: BTreeMap<String, Policy>) {
+    let now = now_ms();
+    let stale: Vec<String> = engine
+        .policies()
+        .keys()
+        .filter(|k| !file.contains_key(*k))
+        .cloned()
+        .collect();
+    for prefix in stale {
+        engine.apply(
+            Command::SetPolicy {
+                prefix,
+                policy: None,
+            },
+            now,
+        );
+    }
+    for (prefix, p) in file {
+        if engine.policies().get(&prefix) != Some(&p) {
+            engine.apply(
+                Command::SetPolicy {
+                    prefix,
+                    policy: Some(p),
+                },
+                now,
+            );
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() {
     let opts = match parse_opts() {
@@ -254,6 +369,16 @@ async fn main() {
         }
         None => Engine::new(opts.config.clone()),
     };
+    let mut engine = engine;
+    if let Some(path) = &opts.policy {
+        match load_policy(path) {
+            Ok(file) => sync_policies(&mut engine, file),
+            Err(e) => {
+                eprintln!("dibsd: --policy {}: {e}", path.display());
+                std::process::exit(2);
+            }
+        }
+    }
     let hub = Arc::new(Mutex::new(Hub {
         engine,
         ..Default::default()
