@@ -1,7 +1,7 @@
 ---
 type: decision
-title: Product name "Dibs" with qualified registry IDs
-description: The product is Dibs. Package IDs are qualified because plain "dibs" is taken on crates.io, npm and PyPI.
+title: One package name, dibs-lock, on every registry
+description: The product is Dibs. Every client package uses the same ID, dibs-lock, because plain "dibs" is taken on crates.io, npm and PyPI.
 timestamp: 2026-10-24
 ---
 
@@ -20,9 +20,12 @@ npm (2015) and PyPI (2014), both abandoned. NuGet `Dibs` was free.
 | Server binary / crate | `dibsd` |
 | Core crate | `dibs-core` |
 | npm | `dibs-lock` |
-| NuGet | `Dibs.Client` |
-| PyPI | `dibs-lock` (import name `dibs_lock`) |
+| NuGet | `dibs-lock` (namespace `Dibs`) |
+| PyPI | `dibs-lock` (import name `dibs_lock`; a hyphen is not a valid module name) |
+| Maven | artifactId `dibs-lock` |
 | GitHub repo | `dibs-lock` |
 
 ## Consequences
-The product name stays short. The package IDs are consistent and unambiguous.
+The product name stays short. One name to search, install and cite on every platform. Only the language-level
+names differ where the language forces it (C# namespace `Dibs`, Python module
+`dibs_lock`). Re-check NuGet and Maven availability before the first publish.

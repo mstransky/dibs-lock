@@ -1,0 +1,90 @@
+# SDK specification (.NET and Java first)
+
+Every SDK has the same shape. App code learns two calls, `hold` and
+`observe`. Everything else is for SDK internals or advanced cases. The
+contract is the conformance suite ([testing.md](testing.md)). If prose and
+fixtures disagree, the fixtures win, and the prose gets fixed.
+
+## Client
+
+- One TCP connection per client, multiplexed: requests carry `id`, and
+  replies and events are read by one reader loop. `TCP_NODELAY` on.
+- `endpoints`: list of `host:port`. On `not_leader` (after Raft), follow the
+  hint. On connection loss, reconnect with jittered backoff.
+- **Claims survive reconnects.** They are server state, not connection
+  state. After reconnecting, the client renews its live leases and
+  re-`watch`es every subscription with `since = last seen seq`.
+- While disconnected beyond the lease window, the client fails closed:
+  new `hold`s throw `DibsUnavailable`, and reads keep working (design rule 10).
+
+## `hold(key, options, body)`
+
+1. `acquire`. If queued, wait for `granted` (honour cancellation and a
+   `waitTimeout`). Report queue position through an optional callback.
+2. On grant, `renew` immediately (the ack, rule 5), then auto-renew every
+   `window / 3`.
+3. Run `body(lease)`. `lease` exposes `token` (usable as a fencing token),
+   `key` and a cancellation signal that fires if the lease is lost (expired
+   or ended). Dibs never preempts, so the body decides what to do; normally
+   it stops before writing.
+4. In `finally`: `release` with the `change {version, fields}` the body
+   reported, and an idempotency key (generated if not supplied).
+
+Options: `window`, `class` (`short`/`long`), `intent` (field names),
+`waitTimeout`, `actor` (defaults from the client).
+
+## `observe(key, fields?, handler)`
+
+Viewer claim (`observe` op), auto-renewed. The handler gets `changed`,
+`granted`, `ended`, `queue_changed`, `viewer_joined` and `viewer_left`.
+Tracks `seq` and resumes after reconnect. On `gap` it calls
+`handler.onGap()`, and the app re-reads from its DB. Disposing the
+subscription sends `leave`.
+
+## Other calls
+
+`status(key)`, `statusMany(keys)`, `outcome(idempotencyKey)`, `delegate`,
+and `watch` (anonymous, without presence).
+
+`retryConflicts(fn, attempts, baseMs, capMs)` handles the caller's
+version-check failures. It uses full-jitter backoff and checks `outcome()`
+before retrying a write whose ack was lost.
+
+## Errors
+
+`DibsUnavailableException` (fail closed) · `DibsWaitTimeoutException` ·
+`DibsLeaseLostException` (raised by `release` only if the caller asks for
+strict mode) · `DibsProtocolException(code)` for server error codes.
+
+## .NET
+
+- `net8.0`. Only `System.Text.Json` and `System.IO.Pipelines` from the BCL;
+  no other dependencies.
+- `await using var lease = await dibs.HoldAsync(key, opts, ct);`, or the
+  callback form `await dibs.HoldAsync(key, opts, async lease => {...}, ct)`.
+  `lease.Lost` is a `CancellationToken`.
+- `services.AddDibs(o => o.Endpoints = ...)`, `IDibsClient`, `IDibsKeyResolver`.
+- Package `Dibs.EntityFrameworkCore`: a `SaveChangesInterceptor` that bumps
+  the root's concurrency token when any `[DibsRoot]` child changes, plus
+  `[DibsScope]`/`[DibsRoot]`/`[DibsExempt]` and the key resolver.
+- Package `Dibs.Testing`: `DibsTestServer` (see testing.md).
+
+## Java
+
+- Java 17 baseline, and it works well on 21 virtual threads. Uses Jackson
+  only.
+- `try (Lease lease = dibs.hold(key, opts)) { ... }` (`AutoCloseable`),
+  plus `holdAsync` returning `CompletableFuture<Lease>`.
+  `lease.lost()` returns a `CompletableFuture<Void>`.
+- Module `dibs-jpa`: `@DibsScope`/`@DibsRoot`/`@DibsExempt`, key resolver,
+  and a Hibernate event listener that applies
+  `LockModeType.OPTIMISTIC_FORCE_INCREMENT` to the root when a child changes.
+- Module `dibs-spring-boot-starter` (later): auto-config plus a `@Held`
+  method annotation.
+- Module `dibs-testing`: `DibsTestServer`, JUnit 5 extension.
+
+## Done when (per SDK)
+
+- The conformance suite passes against `dibsd --dev --manual-clock`.
+- A sample CRUD app (EF Core, Spring Data JPA) uses `hold` + `observe`, and
+  its integration test runs on Linux and Windows CI.

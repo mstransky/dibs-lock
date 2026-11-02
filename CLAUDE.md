@@ -9,6 +9,10 @@ edited by humans, AI agents and jobs. Read these in order:
 2. `docs/design.md` (rules 1–11)
 3. `docs/protocol.md`
 4. `docs/decisions/`
+5. `docs/agentic-coding.md` — how work is handed to agents and reviewed
+
+Integration and SDK work also needs `docs/scoping.md`, `docs/sdk-spec.md`,
+`docs/testing.md` and `docs/deploy.md`.
 
 ## Layout
 - `crates/dibs-core` is the pure state machine. **No I/O, no clock, no async**
