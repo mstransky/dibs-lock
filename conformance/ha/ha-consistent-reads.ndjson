@@ -1,0 +1,15 @@
+{"cluster":true}
+{"note":"HA: status with consistent:true is answered only by the leader after a quorum check, so it sees every committed write; a follower redirects. Without consistent a follower answers from its own (possibly lagging) state."}
+{"conn":"alice","send":{"id":1,"op":"acquire","key":"k","actor":{"id":"alice","kind":"human"},"window_ms":600000}}
+{"conn":"alice","expect":{"id":1,"result":"owner","token":"$t1"}}
+{"conn":"alice","send":{"id":2,"op":"status","key":"k","consistent":true}}
+{"conn":"alice","expect":{"id":2,"result":"status","record":{"owner":{"token":"$t1","actor":{"id":"alice"}}}}}
+{"conn":"alice","send":{"id":3,"op":"status_many","keys":["k"],"consistent":true}}
+{"conn":"alice","expect":{"id":3,"result":"status_many","records":{"k":{"owner":{"token":"$t1"}}}}}
+{"conn":"f","connect":"follower"}
+{"conn":"f","send":{"id":1,"op":"status","key":"k","consistent":true}}
+{"conn":"f","expect":{"id":1,"result":"error","code":"not_leader","leader":"$leader"}}
+{"conn":"f","send":{"id":2,"op":"status","key":"k"}}
+{"conn":"f","expect":{"id":2,"result":"status"}}
+{"conn":"f","send":{"id":3,"op":"outcome","idempotency_key":"nope","consistent":true}}
+{"conn":"f","expect":{"id":3,"result":"error","code":"not_leader","leader":"$leader"}}

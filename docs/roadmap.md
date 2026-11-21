@@ -107,7 +107,10 @@ Goal: an agent can wire Dibs into an unfamiliar codebase from the docs alone.
    owners, no grant lost after commit (checked by a test harness).
 2. **Client leader routing** — followers reply `not_leader{leader}` ✅ (server);
    the `dibs` CLI and SDKs following it is open (M4).
-3. **Linearizable vs stale reads** for `status`.
+3. **Linearizable vs stale reads** ✅ — `"consistent":true` on `status`,
+   `status_many`, `outcome` (Raft ReadIndex on the leader, `not_leader` from a
+   follower); default is a local, possibly stale read. Fixture
+   `conformance/ha/ha-consistent-reads.ndjson`.
 4. **HA conformance fixtures** ✅ — `conformance/ha/`, runner cluster mode
    (see testing.md): `not_leader{leader}` redirect (and no subscription on the
    refusing follower), owner and queue and tokens kept across a leader kill

@@ -99,8 +99,15 @@ protocol to every node; the differences:
   or `outcome` before retrying, and treat it as unavailable to the governed
   write (fail closed).
 - **Reads** (`status`, `status_many`, `outcome`, `watch`) are answered by the
-  node you ask from its own state; a follower may lag the leader slightly.
-  Reads that must be current go to the leader.
+  node you ask from its own state; a follower may lag the leader slightly
+  (stale, the default).
+- **Linearizable reads:** add `"consistent": true` to `status`, `status_many`
+  or `outcome`. The leader confirms with a quorum that it still leads and has
+  applied everything committed, so the answer reflects every write that was
+  acknowledged before the read began. A follower replies `not_leader`; with no
+  quorum the reply is `unavailable`. Costs one quorum round trip. Ignored on a
+  single node. Use it before acting on a read (e.g. after `unavailable` to
+  learn whether a write took effect); use the default for dashboards.
 - Claims and tokens are server state: they survive a leader change, and tokens
   only increase across it. A renew or release made to the new leader with the
   old token works.

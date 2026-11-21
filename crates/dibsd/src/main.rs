@@ -8,8 +8,9 @@
 
 use dibs_core::{wants, Command, Config, Engine, Event, Millis, Policy};
 use dibs_raft::openraft::async_runtime::watch::WatchReceiver;
-use dibs_raft::openraft::errors::ClientWriteError;
+use dibs_raft::openraft::errors::{ClientWriteError, LinearizableReadError, RaftError};
 use dibs_raft::openraft::impls::ProgressResponder;
+use dibs_raft::openraft::ReadPolicy;
 use dibs_raft::{
     serve_peers, LogStore, Node, NodeId, Origin, Raft, Request, Response, StateMachine, TcpNetwork,
 };
@@ -449,6 +450,39 @@ impl Hub {
     }
 }
 
+/// `"consistent":true` on `status`, `status_many` or `outcome` in a cluster:
+/// confirm with a quorum that this node still leads and has applied everything
+/// committed before the read (Raft ReadIndex), so the answer is linearizable.
+/// Returns the error line to send when that fails (a follower redirects).
+async fn read_barrier(hub: &Arc<Mutex<Hub>>, line: &str) -> Option<String> {
+    let req: Value = serde_json::from_str(line).ok()?;
+    if req.get("consistent") != Some(&Value::Bool(true))
+        || !matches!(
+            req.get("op").and_then(Value::as_str),
+            Some("status" | "status_many" | "outcome")
+        )
+    {
+        return None;
+    }
+    let raft = hub.lock().unwrap().cluster.as_ref()?.raft.clone();
+    let id = req.get("id").cloned().unwrap_or(Value::Null);
+    match raft.ensure_linearizable(ReadPolicy::ReadIndex).await {
+        Ok(_) => None,
+        Err(RaftError::APIError(LinearizableReadError::ForwardToLeader(f))) => {
+            let leader = f.leader_node.as_ref().map(|n| n.client.clone());
+            Some(
+                json!({"id": id, "result": "error", "code": "not_leader", "leader": leader})
+                    .to_string(),
+            )
+        }
+        Err(_) => Some(
+            json!({"id": id, "result": "error", "code": "unavailable",
+                "message": "a quorum did not confirm this read"})
+            .to_string(),
+        ),
+    }
+}
+
 async fn serve_conn(hub: Arc<Mutex<Hub>>, stream: TcpStream) {
     let _ = stream.set_nodelay(true);
     let (rd, mut wr) = stream.into_split();
@@ -476,6 +510,10 @@ async fn serve_conn(hub: Arc<Mutex<Hub>>, stream: TcpStream) {
     let mut lines = BufReader::new(rd).lines();
     while let Ok(Some(line)) = lines.next_line().await {
         if line.trim().is_empty() {
+            continue;
+        }
+        if let Some(refusal) = read_barrier(&hub, &line).await {
+            let _ = tx.send(refusal);
             continue;
         }
         let reply = hub.lock().unwrap().handle(conn, &line);
