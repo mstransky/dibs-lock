@@ -220,6 +220,51 @@ from `docs/design.md` rules 1–9) against a live `dibsd`.
   Event Log). *Done when:* installs, starts, survives reboot on Windows Server.
 - Container image (`FROM scratch`), systemd unit, Helm chart.
 
+## M6 — hardening: performance, stress, security
+
+Goal: find the limits and the breakage before users do. Each item has a
+"Done when" and, where it makes sense, runs in CI (short form) and nightly
+(long form). Results go in `docs/perf.md` and `docs/security.md`.
+
+**Performance**
+- Latency and throughput baselines: p50/p99/p999 per op, 1/20/200/2000
+  clients, hot key vs many keys, single node and 3 nodes (flush and
+  `--no-flush`), loopback and real network. Compare against the 2 s failover
+  target and the cut-in budget. *Done when:* a repeatable `cargo run` bench
+  prints a table and a regression of more than 20% fails CI.
+- Profile and fix hotspots (JSON parsing, event fan-out, the hub lock, tick
+  cost with many keys, snapshot serialization pausing writes).
+- Scale limits: millions of idle keys, 100k live claims, 10k connections,
+  large queues and big `watch` replays; memory per key and per claim.
+
+**Stress and chaos**
+- Soak: days of mixed load with random kills, restarts, slow disks and clock
+  steps; no memory growth, no journal growth beyond the snapshot bound.
+- Fault injection beyond M3 #6: disk full, fsync errors, torn writes at every
+  journal offset, corrupt snapshot, slow or half-open peers, partial network
+  partitions, a follower far behind (large snapshot install).
+- Client abuse: slow readers (backpressure on event queues), connection
+  floods, reconnect storms after a failover, oversized lines, malformed JSON,
+  fuzzing the protocol parser and `Command` decoding.
+- Property tests on `dibs-core` (random command sequences keep the rules:
+  one owner, FIFO, no token reuse), with model-based comparison.
+
+**Security**
+- Auth on connect (the v1 item in protocol.md): token or mTLS, per-actor
+  identity bound to the connection so `actor` cannot be spoofed; TLS for
+  clients and between Raft peers; authorization per key prefix.
+- Threat model in `docs/security.md`: who can reach the client port and the
+  peer port, what a malicious client, a malicious peer and a stolen disk can
+  do. Peer port authenticated (shared secret or mTLS), never exposed.
+- Limits and resource guards: max line size, max keys per `status_many`,
+  max queue, per-connection rate and subscription limits, idle timeouts.
+- Dependency and supply-chain checks in CI (`cargo audit`, `cargo deny`),
+  `cargo fuzz` targets, no `unsafe` outside reviewed spots; an external
+  review before the first public release.
+  *Done when:* an unauthenticated client can do nothing but fail; the fuzz
+  targets run clean for a fixed budget; the threat model has a test or an
+  explicit accepted risk for each item.
+
 ## Before going public
 
 - Pick final registry names (`dibs` is taken on crates.io, npm, PyPI).
