@@ -46,6 +46,41 @@ version = ?`, the SQLite form of the usual database approach. The first version 
 this eval ran a single in-memory instance, where a plain lock was enough, so
 those results are marked below.
 
+## Scenario 2: a human, an agent and a job at once
+
+Dibs is built for records that people, AI agents and background jobs edit at the
+same time while none of them knows what the others are doing. The first scenario
+checks writes; this one checks that situation (`--scenario mixed`, the app is
+`app-mixed/`, the test is `hidden/mixed.py`).
+
+The app gains a small contract: `POST /tickets/{id}/claim` ("I am working on
+this"), `POST /tickets/{id}/release`, a `claim` field on `GET`, and 423 from
+`PATCH` when another actor holds the ticket. Actors send `X-Dibs-Actor` and
+`X-Dibs-Actor-Kind` (`human`, `autonomous` for an agent working alone, `code` for
+a job) and each always talks to the same one of two instances.
+
+The test plays one ticket:
+
+1. The human claims it, reads it, and thinks for 2.5 seconds.
+2. An agent and a job (on different instances) try to edit it all that time, and
+   retry.
+3. The human then saves with the version they read.
+
+It fails if the agent or the job cannot see who is editing, if either edit lands
+during the human's session, if the human's save is refused, or if any of the three
+edits is missing in the end. The lock-column arm builds the claim as a table with
+an expiry; the Dibs arm holds the key in Dibs. The version-check arm does not take
+part, because it has no way to say "someone is working on this". Not covered yet:
+a claimant that vanishes (the claim must free itself), which needs a clock the
+test can control.
+
+```
+eval/agent-adoption/run.sh dibs --scenario mixed
+eval/agent-adoption/run.sh lock-column --scenario mixed
+eval/agent-adoption/run.sh dibs --scenario mixed --reference   # must pass
+eval/agent-adoption/run.sh baseline --scenario mixed           # must fail
+```
+
 ## Run it
 
 ```
@@ -77,6 +112,12 @@ eval/agent-adoption/run.sh dibs --reference            # must pass
   says every client names itself, and `integrate.md` says so too. An agent that
   copies a client without an identity would hit the same thing, and the analyzer
   (DIBS001-003) cannot see it.
+- On the mixed scenario both arms passed, and Dibs cost about three times as many
+  turns and money (31 turns and $0.59 against 7 and $0.20). Two rough edges showed
+  up while writing the Dibs reference: `StatusAsync` returns a JSON null element
+  when nobody holds the key (easy to unwrap wrongly), and the ASP.NET middleware
+  fails with a 500 and a protocol error when `X-Dibs-Actor-Kind` is not one of
+  Dibs's four kinds, where a 400 naming the valid kinds would be easier to act on.
 - The append check runs without a client-side retry, so it asks the arm to wait
   in line or be atomic. With the reference solutions, the Dibs queue ended up
   with 0 to 15 inversions in four runs and a SQLite write lock with 17 to 31, so
@@ -94,6 +135,8 @@ eval/agent-adoption/run.sh dibs --reference            # must pass
 
 | Date | Release | Arm | Runs | Passed first try | Median turns | Notes |
 |---|---|---|---|---|---|---|
+| 2026-11-21 | faab80c | `dibs`, mixed | 1 | 1 of 1 | 31 | $0.59; the agent added an idle limit for abandoned claims unasked |
+| 2026-11-21 | faab80c | `lock-column`, mixed | 1 | 1 of 1 | 7 | $0.20 |
 | 2026-11-21 | ccc54e1 | `dibs` | 1 | 1 of 1 | 15 | $0.31, with the append check; 16 inversions; only PATCH was governed |
 | 2026-11-21 | ccc54e1 | `lock-column` | 1 | 1 of 1 | 7 | $0.15, with the append check; 19 inversions |
 | 2026-11-21 | ccc54e1 | `version-check` | 1 | 1 of 1 | 8 | $0.16, with the append check; 17 inversions |

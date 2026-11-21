@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# usage: run.sh ARM [--reference] [--keep]
+# usage: run.sh ARM [--reference] [--keep] [--scenario mixed]
 #   ARM: baseline | dibs | lock-column | version-check
 #   --reference  overlay the checked-in reference solution instead of asking an agent
 # Starts two instances of the app on one SQLite file.
@@ -7,15 +7,16 @@
 # Agent runs need the `claude` CLI and spend tokens. Prints one JSON line.
 set -euo pipefail
 ARM=${1:?arm}; shift || true
-REF=0; KEEP=0
-for a in "$@"; do case $a in --reference) REF=1;; --keep) KEEP=1;; esac; done
+REF=0; KEEP=0; SCEN=""; APPDIR=app; PFX=""; TEST=test.py; RARM=$ARM
+while [ $# -gt 0 ]; do case $1 in --reference) REF=1;; --keep) KEEP=1;; --scenario) shift; SCEN=$1;; esac; shift; done
+if [ "$SCEN" = mixed ]; then APPDIR=app-mixed; PFX=mixed-; TEST=mixed.py; RARM=mixed-$ARM; fi
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 WORK=$(mktemp -d)
 APP_PORT=$((20000 + RANDOM % 10000)); DIBS_PORT=$((30000 + RANDOM % 10000))
 export DIBS_SDK="$ROOT/sdk/dotnet" DIBS_DOCS="$ROOT/docs"
-cp -r "$HERE/app" "$WORK/app"
+cp -r "$HERE/$APPDIR" "$WORK/app"
 PIDS=()
 cleanup() { for p in "${PIDS[@]:-}"; do kill "$p" 2>/dev/null || true; done; [ "$KEEP" = 1 ] || rm -rf "$WORK"; }
 trap cleanup EXIT
@@ -23,10 +24,10 @@ trap cleanup EXIT
 steps=0; cost=0; started=$(date +%s)
 if [ "$ARM" != baseline ]; then
   if [ "$REF" = 1 ]; then
-    [ -d "$HERE/reference/$ARM" ] || { echo "{\"arm\":\"$ARM\",\"error\":\"no reference solution\"}"; exit 2; }
-    cp "$HERE/reference/$ARM"/* "$WORK/app/"
+    [ -d "$HERE/reference/$RARM" ] || { echo "{\"arm\":\"$ARM\",\"error\":\"no reference solution\"}"; exit 2; }
+    cp "$HERE/reference/$RARM"/* "$WORK/app/"
   else
-    prompt="$(cat "$HERE/prompts/common.md" "$HERE/prompts/$ARM.md" | sed "s#__DIBS_PORT__#$DIBS_PORT#g;s#__DIBS_SDK__#$DIBS_SDK#g;s#__DIBS_DOCS__#$DIBS_DOCS#g")"
+    prompt="$(cat "$HERE/prompts/${PFX}common.md" "$HERE/prompts/${PFX}$ARM.md" | sed "s#__DIBS_PORT__#$DIBS_PORT#g;s#__DIBS_SDK__#$DIBS_SDK#g;s#__DIBS_DOCS__#$DIBS_DOCS#g")"
     [ "$ARM" = dibs ] && { "$ROOT/target/debug/dibsd" --dev --listen "127.0.0.1:$DIBS_PORT" >/dev/null 2>&1 & PIDS+=($!); sleep 1; }
     (cd "$WORK" && claude -p "$prompt" --permission-mode acceptEdits --allowedTools "Bash(dotnet:*)" --add-dir "$DIBS_SDK" --add-dir "$DIBS_DOCS" --output-format json --max-turns 40 > "$WORK/agent.json" 2>"$WORK/agent.err") || true
     AJ="$(cygpath -w "$WORK/agent.json" 2>/dev/null || echo "$WORK/agent.json")"
@@ -50,7 +51,7 @@ if [ "$build_ok" = 1 ]; then
     PIDS+=($!); URLS+=("http://127.0.0.1:$port")
     for _ in $(seq 1 60); do curl -s -o /dev/null "http://127.0.0.1:$port/tickets/x" && break; sleep 0.5; done
   done
-  result=$(python "$HERE/hidden/test.py" "${URLS[@]}" || true)
+  result=$(python "$HERE/hidden/$TEST" "${URLS[@]}" || true)
 fi
 secs=$(( $(date +%s) - started ))
-python -c "import json,sys;r=json.loads(sys.argv[1]);r.update(arm='$ARM',reference=bool($REF),steps=$steps,cost_usd=$cost,seconds=$secs,kept='$([ $KEEP = 1 ] && echo $WORK)');print(json.dumps(r))" "$result"
+python -c "import json,sys;r=json.loads(sys.argv[1]);r.update(arm='$ARM',scenario='$SCEN',reference=bool($REF),steps=$steps,cost_usd=$cost,seconds=$secs,kept='$([ $KEEP = 1 ] && echo $WORK)');print(json.dumps(r))" "$result"
