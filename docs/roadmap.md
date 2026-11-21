@@ -134,8 +134,19 @@ Goal: an agent can wire Dibs into an unfamiliar codebase from the docs alone.
    comma-separated `--addr`, connects to the leader, retries `not_leader`, reads
    from any node, and exits 3 on `unavailable`. The SDKs mapping this to
    `DibsUnavailable` and following `not_leader` is M4.
-6. **Jepsen-style test** — randomized partitions + clock skew, checker asserts
-   single owner per key at every committed index.
+6. **Jepsen-style test** ✅ — `crates/dibs-raft/tests/jepsen.rs`: three
+   in-process nodes with real journals, six concurrent clients and a ticker,
+   while a nemesis randomly isolates a node, crashes and restarts nodes (never
+   two at once) and skews each node's clock by up to 3 s. A checker then asserts:
+   all nodes applied the same entries with the same results; a fresh `Engine`
+   replaying the log reproduces every reply and event; every acknowledged op is
+   in the log once, as acknowledged; a token names one (key, actor) and new
+   tokens only increase; an owner changes only through an end, delegation or
+   revert (never two owners at an index); all nodes end in the same state.
+   Seeded and repeatable (`DIBS_JEPSEN_SEED=N`, `DIBS_JEPSEN_SECS=N`). Checked
+   to have teeth: removing the `max(now, last_now)` rule makes it fail.
+   Not covered: partitions between separate `dibsd` processes (the in-process
+   router stands in), disk faults, and snapshot installs (M6).
 
 ## M4 — SDKs (.NET and Java first, then TypeScript, Python)
 

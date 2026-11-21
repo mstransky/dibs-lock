@@ -95,6 +95,17 @@ snapshots, and prints the bound address first on stdout. `--manual-clock`
 (only with `--dev`) starts time at 0, disables the ticker and moves time only
 through `{"op":"advance","to":N}`.
 
+## Server safety under faults (Jepsen-style)
+
+`cargo test -p dibs-raft --test jepsen` runs a three-node cluster under random
+partitions, node crashes and restarts, and clock skew, then checks the
+histories (same entries and results on every node, a fresh engine replaying the
+log reproduces them, acknowledged ops are never lost or applied twice, tokens
+unique and increasing, one owner per key at every index, equal final state).
+It runs three seeds of three seconds. For a longer hunt:
+`DIBS_JEPSEN_SECS=30 DIBS_JEPSEN_SEED=42 cargo test -p dibs-raft --test jepsen -- --nocapture`.
+A failure names its seed. This is for server developers, not for apps.
+
 ## Level 3: in the integrating app
 
 `DibsTestServer` (in `Dibs.Testing` and `dibs-testing`) starts the `dibsd`

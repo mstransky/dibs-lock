@@ -21,6 +21,8 @@ use crate::{Node, NodeId, Raft, TypeConfig};
 pub struct Router {
     nodes: Arc<Mutex<BTreeMap<NodeId, Raft>>>,
     cut: Arc<Mutex<BTreeSet<NodeId>>>,
+    /// Directed pairs `(from, to)` whose messages are dropped.
+    blocked: Arc<Mutex<BTreeSet<(NodeId, NodeId)>>>,
 }
 
 impl Router {
@@ -37,12 +39,36 @@ impl Router {
         self.cut.lock().unwrap().remove(&id);
     }
 
+    /// Split the cluster: nodes in different groups cannot reach each other.
+    /// Replaces any earlier split; a node in no group is cut off from all.
+    pub fn partition(&self, groups: &[&[NodeId]]) {
+        let all: BTreeSet<NodeId> = self.nodes.lock().unwrap().keys().copied().collect();
+        let group_of = |n: NodeId| groups.iter().position(|g| g.contains(&n));
+        let mut blocked = self.blocked.lock().unwrap();
+        blocked.clear();
+        for a in &all {
+            for b in &all {
+                if a != b && (group_of(*a).is_none() || group_of(*a) != group_of(*b)) {
+                    blocked.insert((*a, *b));
+                }
+            }
+        }
+    }
+
+    /// Remove any split made by `partition`.
+    pub fn heal_partitions(&self) {
+        self.blocked.lock().unwrap().clear();
+    }
+
     fn route(&self, from: NodeId, to: NodeId) -> Result<Raft, Unreachable<TypeConfig>> {
         let cut = self.cut.lock().unwrap();
         if cut.contains(&from) || cut.contains(&to) {
             return Err(unreachable("partitioned"));
         }
         drop(cut);
+        if self.blocked.lock().unwrap().contains(&(from, to)) {
+            return Err(unreachable("partitioned"));
+        }
         self.nodes
             .lock()
             .unwrap()
