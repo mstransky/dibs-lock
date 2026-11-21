@@ -66,4 +66,7 @@ Errors: `DibsUnavailableException` (fail closed), `DibsWaitTimeoutException`,
 `DibsBusyException`, `DibsProtocolException.Code`. `DibsConnection` is the thin wire
 client underneath.
 
+**EF Core.** `Dibs.EntityFrameworkCore` (`dibs-lock-efcore`) raises the root's version when only a
+child row changed, so a stale write still fails; see [docs/integrate.md](../../docs/integrate.md) 3c.
+
 Tests: `cargo build -p dibsd`, then `dotnet test Dibs.Client.Tests` (starts a private copy of `target/debug/dibsd`).

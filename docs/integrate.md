@@ -16,7 +16,8 @@ write path has no version check, add one first.
 | `dibs` CLI (`status`, `watch`, `acquire --hold`, ...) | ready |
 | .NET client `dibs-lock` (`HoldAsync`, `ObserveAsync`, `StatusAsync`, `StatusManyAsync`, `OutcomeAsync`) | ready, see [sdk/dotnet/README.md](../sdk/dotnet/README.md) |
 | ASP.NET web middleware `dibs-lock-aspnetcore` (`AddDibs`, `.WithDibs`, `.WithDibsRead`, shadow mode), sample in [examples/notes-api](../examples/notes-api/) | ready, see section A |
-| EF Core interceptor, `DibsTestServer` | planned ([roadmap](roadmap.md) M4) |
+| EF Core version helper `dibs-lock-efcore` (child-row edits bump the root version), see section 3c | ready |
+| `DibsTestServer`, JPA listener | planned ([roadmap](roadmap.md) M4) |
 | UTCP manual for agents (`utcp/dibs-manual.json`, tools over the `dibs` CLI, [ADR 0007](decisions/0007-utcp-manual-over-cli.md)) | ready, checked with the Python `utcp` client. Allow the `cli` protocol and set `<manual name>_DIBS_ADDR` |
 | Java, TypeScript, Python clients | planned. Until then, speak the [wire protocol](protocol.md) or shell out to `dibs --hold` |
 
@@ -157,6 +158,31 @@ lease.Report(version, "total", "status");
 - **Don't hold across user think-time unless it is an editor session.** For
   an edit screen, acquire on open, renew while the page is alive, release on
   save or close.
+
+### 3c. EF Core: make child edits fail a stale write too
+
+Your version check only protects what it covers. If an order's total lives on
+the `Order` row but a user edits only a `Line`, the order's version does not
+change and a stale write goes through. `dibs-lock-efcore` closes that:
+
+```csharp
+class Order : IDibsRoot { public long DibsVersion { get; set; } /* ... */ }
+class Line  : IDibsChild { public Order? Order { get; set; }
+                           IDibsRoot? IDibsChild.DibsRoot => Order; /* ... */ }
+
+// in your DbContext
+protected override void OnModelCreating(ModelBuilder b) => b.UseDibsVersions();
+// when building options
+options.AddDibsVersioning();
+
+// in the handler: the version the client sent (If-Match), then save
+db.ExpectDibsVersion(order, sentVersion);
+await db.SaveChangesAsync();          // throws DbUpdateConcurrencyException if stale -> 409
+```
+
+Any save that edits the root, or adds, changes or removes one of its children,
+raises the root's `DibsVersion` by one, once per save. Load the root with its
+children (`Include`); a child whose root is not loaded throws a clear error.
 
 Without an SDK, from a script or a language with no client yet:
 
