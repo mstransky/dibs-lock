@@ -1,0 +1,17 @@
+[package]
+name = "dibs-raft"
+description = "Raft replication for dibs-core (ADR 0008): the replicated command, log store, state machine and a test network."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dibs-core = { path = "../dibs-core" }
+futures = "0.3"
+openraft = { version = "0.10.1", features = ["serde", "type-alias"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1", features = ["sync", "rt", "macros", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full"] }
