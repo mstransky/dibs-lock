@@ -47,6 +47,16 @@ public class ClientTests : IClassFixture<ServerFixture>
         rec.ValueKind == JsonValueKind.Null ? 0 : rec.GetProperty("queue").GetArrayLength();
 
     [Fact]
+    public async Task A_server_error_carries_its_code_and_a_hint()
+    {
+        await using var c = await DibsConnection.ConnectAsync(_s.Server.Endpoint);
+        var e = await Assert.ThrowsAsync<DibsProtocolException>(() => c.RenewAsync(Key(), 424242));
+        Assert.Equal("unknown_token", e.Code);
+        Assert.Contains("Acquire again", e.Hint);
+        Assert.Contains(e.Hint!, e.Message);
+    }
+
+    [Fact]
     public async Task Hold_waits_and_runs_after_first_releases()
     {
         var key = Key();

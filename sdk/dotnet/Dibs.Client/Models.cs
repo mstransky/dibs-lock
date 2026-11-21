@@ -75,10 +75,19 @@ public interface IDibsObserver
 
 public class DibsException(string message, Exception? inner = null) : Exception(message, inner);
 
-public sealed class DibsProtocolException(string code, string? message = null)
-    : DibsException(message ?? $"dibs error: {code}")
+public sealed class DibsProtocolException(string code, string? message = null, string? hint = null)
+    : DibsException(Compose(code, message, hint))
 {
     public string Code { get; } = code;
+
+    /// <summary>One line on what to do next, from the server (<c>docs/protocol.md#errors</c>).</summary>
+    public string? Hint { get; } = hint;
+
+    private static string Compose(string code, string? message, string? hint)
+    {
+        var text = message ?? $"dibs error: {code}";
+        return hint is null ? text : $"{text} ({hint})";
+    }
 }
 
 /// <summary>No connection to a Dibs server (fail closed, design rule 10).</summary>

@@ -335,7 +335,7 @@ Items 9-12 are the agent-specific work; 1-8 also count towards it.
     *Done when:* removing the `WithDibs` line or the version check from the
     sample API fails `dotnet build` with a message an agent can act on, and
     restoring it passes.
-11. **Errors an agent can act on.** Every `error` reply and every SDK exception
+11. **Errors an agent can act on** ✅ (every server error reply has `code`, `hint`, `doc`; the CLI prints the hint, .NET `DibsProtocolException.Hint`, middleware 423/503 bodies; the protocol and integrate error tables are generated from `crates/dibs-core/src/errors.rs` and a test fails on drift. The .NET middleware's two own codes are written in the C# source, not generated.). Every `error` reply and every SDK exception
     carries a stable `code`, a one-line `hint` ("another actor owns it; retry
     after `retry_after_ms` or use `wait:true`"), and the doc anchor. `423`/`409`
     bodies from the middleware include the same fields. CLI messages use the

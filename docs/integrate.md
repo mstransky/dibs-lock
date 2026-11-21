@@ -51,7 +51,7 @@ app.MapGet("/notes/{id}", Load).WithDibsRead("note/{id}");          // per read 
 What you get, without touching the handlers:
 
 - A write whose record is being edited by someone else answers `423 Locked`
-  with `{error, key, owner, retry_after_ms}` and a `Retry-After` header.
+  with `{error, code, hint, doc, key, owner, retry_after_ms}` and a `Retry-After` header.
 - A read returns its JSON object plus a `dibs` block: who holds the record and
   who is looking.
 - With dibsd unreachable, writes answer `503` (fail closed); reads still work
@@ -285,6 +285,28 @@ wire-level scenarios live in `conformance/`; see [testing.md](testing.md).
 Run three `dibsd` nodes once HA ships; until then one node with `--data` so a
 restart reloads its snapshot ([deploy.md](deploy.md)). Put a firewall in front
 of the port: there is no auth yet ([protocol.md](protocol.md), "Planned").
+
+## Errors an agent can act on
+
+Every `error` reply from the server carries `code`, `hint` and `doc`; the
+CLI prints them and the .NET `DibsProtocolException` exposes `Code` and `Hint`.
+The middleware's 423 (`code: "locked"`) and 503 (`code: "dibs_unavailable"`)
+bodies carry `hint` too. The protocol codes (same source as
+[protocol.md](protocol.md#errors)):
+
+<!-- errors:begin -->
+| Code | What to do |
+|---|---|
+| `invalid_window` | window_ms must be greater than 0; send a lease length such as 30000. |
+| `queue_full` | the line for this key is at --max-queue; you got no token. Retry later or use wait:false to see the owner. |
+| `unknown_token` | no live claim has this token: it expired, was released or never existed. Acquire again; your version check protects the data. |
+| `not_owner` | only the current owner can do this; check status for who owns the key now. |
+| `not_queued` | this token is not waiting in the line (it may already own the key); check status. |
+| `nested_delegation` | a delegate cannot delegate again; release or wait until the key returns to the delegator. |
+| `bad_request` | the request is malformed or the op is unknown; see the message and the op table in docs/protocol.md. |
+| `not_leader` | this node is a follower; reconnect to the address in `leader` (or try the next node) and resend. |
+| `unavailable` | the cluster did not confirm the command, so it may or may not have applied; ask `outcome` with your idempotency key, and fail closed meanwhile. |
+<!-- errors:end -->
 
 ## Quick reference
 

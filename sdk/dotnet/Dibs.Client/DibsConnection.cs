@@ -100,7 +100,10 @@ public sealed class DibsConnection : IAsyncDisposable
         finally { _writeLock.Release(); }
         var reply = await tcs.Task.WaitAsync(ct);
         if (reply.TryGetProperty("result", out var r) && r.GetString() == "error")
-            throw new DibsProtocolException(reply.GetProperty("code").GetString() ?? "unknown");
+            throw new DibsProtocolException(
+                reply.GetProperty("code").GetString() ?? "unknown",
+                reply.TryGetProperty("message", out var m) ? m.GetString() : null,
+                reply.TryGetProperty("hint", out var h) ? h.GetString() : null);
         return reply;
     }
 

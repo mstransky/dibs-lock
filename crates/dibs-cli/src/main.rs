@@ -432,10 +432,17 @@ fn fmt_reply(key: &str, v: &Value, now: Option<u64>) -> String {
         "status" => fmt_status(key, v, now),
         "error" => {
             let msg = v["message"].as_str().map(|m| format!(" ({m})"));
+            let hint = v["hint"].as_str().map(|h| {
+                format!(
+                    "
+  hint: {h}"
+                )
+            });
             format!(
-                "error {}{}",
+                "error {}{}{}",
                 v["code"].as_str().unwrap_or("?"),
-                msg.unwrap_or_default()
+                msg.unwrap_or_default(),
+                hint.unwrap_or_default()
             )
         }
         r => format!("{r} {}", fmt_fields(v, &["id", "result"]))

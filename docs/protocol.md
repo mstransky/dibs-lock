@@ -206,6 +206,27 @@ and then the events the tick caused. Without `--manual-clock` the op is
 refused with `bad_request`. `ping` returns the manual time. Shared scenario
 files that use this: [testing.md](testing.md), `conformance/`.
 
+## Errors
+
+Every `error` reply has a stable `code`, a one-line `hint` saying what to do,
+and `doc` (this section). Branch on `code`; the `message`, when present, is
+for people. A new code cannot be added without a hint: the table below is
+generated from `crates/dibs-core/src/errors.rs`.
+
+<!-- errors:begin -->
+| Code | What to do |
+|---|---|
+| `invalid_window` | window_ms must be greater than 0; send a lease length such as 30000. |
+| `queue_full` | the line for this key is at --max-queue; you got no token. Retry later or use wait:false to see the owner. |
+| `unknown_token` | no live claim has this token: it expired, was released or never existed. Acquire again; your version check protects the data. |
+| `not_owner` | only the current owner can do this; check status for who owns the key now. |
+| `not_queued` | this token is not waiting in the line (it may already own the key); check status. |
+| `nested_delegation` | a delegate cannot delegate again; release or wait until the key returns to the delegator. |
+| `bad_request` | the request is malformed or the op is unknown; see the message and the op table in docs/protocol.md. |
+| `not_leader` | this node is a follower; reconnect to the address in `leader` (or try the next node) and resend. |
+| `unavailable` | the cluster did not confirm the command, so it may or may not have applied; ask `outcome` with your idempotency key, and fail closed meanwhile. |
+<!-- errors:end -->
+
 ## Events
 
 | `event` | Fields | Meaning |

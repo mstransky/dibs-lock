@@ -96,7 +96,14 @@ public static partial class DibsExtensions
             {
                 log.LogWarning(e, "dibs unavailable, refusing {Key}", key);
                 http.Response.Headers.RetryAfter = "1";
-                return Results.Json(new { error = "dibs_unavailable", key }, statusCode: StatusCodes.Status503ServiceUnavailable);
+                return Results.Json(new
+                {
+                    error = "dibs_unavailable",
+                    code = "dibs_unavailable",
+                    hint = "the Dibs server cannot be reached, so this write is refused (fail closed); retry shortly, or allow this actor with AllowWhenUnavailable.",
+                    doc = ErrorsDoc,
+                    key,
+                }, statusCode: StatusCodes.Status503ServiceUnavailable);
             }
             log.LogWarning(e, "shadow: dibs unavailable, running {Key} without a lock", key);
         }
@@ -133,6 +140,9 @@ public static partial class DibsExtensions
         return Results.Json(new
         {
             error = "locked",
+            code = "locked",
+            hint = "another actor owns this record; retry after retry_after_ms, or use a route with Queue = true to wait in line.",
+            doc = ErrorsDoc,
             key,
             owner = owner is null ? null : new { id = owner.Id, kind = owner.Kind },
             expires_in_ms = expiresInMs,
@@ -140,6 +150,8 @@ public static partial class DibsExtensions
             retry_after_ms = retryMs,
         }, statusCode: StatusCodes.Status423Locked);
     }
+
+    private const string ErrorsDoc = "docs/integrate.md#errors-an-agent-can-act-on";
 
     [GeneratedRegex(@"\{(\w+)\}")]
     private static partial Regex Placeholder();

@@ -128,6 +128,11 @@ fn server_error_exits_1() {
     let (code, out, _) = s.dibs(&["renew", "k", "999"]);
     assert_eq!(code, 1);
     assert!(out.contains("error unknown_token"), "{out}");
+    assert!(out.contains("hint: no live claim has this token"), "{out}");
+    let (_, json, _) = s.dibs(&["--json", "renew", "k", "999"]);
+    let v: Value = serde_json::from_str(json.trim()).unwrap();
+    assert_eq!(v["doc"], "docs/protocol.md#errors");
+    assert!(v["hint"].as_str().unwrap().contains("Acquire again"));
 }
 
 #[test]

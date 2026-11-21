@@ -54,6 +54,9 @@ public class NotesApiTests(DibsdFixture dibsd) : IClassFixture<DibsdFixture>
         Assert.NotNull(res.Headers.RetryAfter);
         var body = await res.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal("bob", body.GetProperty("owner").GetProperty("id").GetString());
+        Assert.Equal("locked", body.GetProperty("code").GetString());
+        Assert.Contains("retry_after_ms", body.GetProperty("hint").GetString());
+        Assert.StartsWith("docs/integrate.md#", body.GetProperty("doc").GetString());
         Assert.Equal(1, app.Services.GetRequiredService<DibsStats>().Refused);
     }
 

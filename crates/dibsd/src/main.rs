@@ -177,18 +177,29 @@ struct Cluster {
     propose: UnboundedSender<Proposal>,
 }
 
+/// Add `hint` and `doc` to an error reply (design: errors an agent can act on).
+fn annotate(mut v: Value) -> Value {
+    if v["result"] == "error" {
+        if let Some(info) = v["code"].as_str().and_then(dibs_core::errors::info) {
+            v["hint"] = json!(info.hint);
+            v["doc"] = json!(dibs_core::errors::DOC);
+        }
+    }
+    v
+}
+
 /// The reply for a command the log did not take. `not_leader` names the leader's
 /// client address when known; anything else is `unavailable`, and the caller
 /// must treat the outcome as unknown (fail closed).
 fn write_error(id: &Value, e: Option<&ClientWriteError<dibs_raft::TypeConfig>>) -> String {
-    match e {
+    annotate(match e {
         Some(ClientWriteError::ForwardToLeader(f)) => {
             let leader = f.leader_node.as_ref().map(|n| n.client.clone());
             json!({"id": id, "result": "error", "code": "not_leader", "leader": leader})
         }
         _ => json!({"id": id, "result": "error", "code": "unavailable",
             "message": "the command may or may not have been applied; check outcome"}),
-    }
+    })
     .to_string()
 }
 
@@ -527,7 +538,7 @@ impl Hub {
                     self.audit(now, Some(&cmd), Some(&reply), &events);
                     self.dirty = true;
                     // Reply goes out before the events it caused.
-                    let mut r = serde_json::to_value(reply).expect("replies serialize");
+                    let mut r = annotate(serde_json::to_value(reply).expect("replies serialize"));
                     r["id"] = id.clone();
                     if let Some(tx) = self.conns.get(&conn) {
                         let _ = tx.send(r.to_string());
@@ -566,13 +577,15 @@ async fn read_barrier(hub: &Arc<Mutex<Hub>>, line: &str) -> Option<String> {
         Err(RaftError::APIError(LinearizableReadError::ForwardToLeader(f))) => {
             let leader = f.leader_node.as_ref().map(|n| n.client.clone());
             Some(
-                json!({"id": id, "result": "error", "code": "not_leader", "leader": leader})
-                    .to_string(),
+                annotate(
+                    json!({"id": id, "result": "error", "code": "not_leader", "leader": leader}),
+                )
+                .to_string(),
             )
         }
         Err(_) => Some(
-            json!({"id": id, "result": "error", "code": "unavailable",
-                "message": "a quorum did not confirm this read"})
+            annotate(json!({"id": id, "result": "error", "code": "unavailable",
+                "message": "a quorum did not confirm this read"}))
             .to_string(),
         ),
     }
@@ -622,7 +635,7 @@ async fn serve_conn(hub: Arc<Mutex<Hub>>, stream: TcpStream) {
         }
         let reply = hub.lock().unwrap().handle(conn, &line);
         if !reply.is_null() {
-            let _ = tx.send(reply.to_string());
+            let _ = tx.send(annotate(reply).to_string());
         }
     }
     hub.lock().unwrap().drop_conn(conn);
@@ -730,7 +743,8 @@ async fn start_cluster(hub: &Arc<Mutex<Hub>>, opts: &Opts) {
                 if h.abandoned.remove(&(o.conn, o.id.to_string())) {
                     // The client was already told `unavailable`.
                 } else if let Some(tx) = h.conns.get(&o.conn) {
-                    let mut r = serde_json::to_value(&resp.reply).expect("replies serialize");
+                    let mut r =
+                        annotate(serde_json::to_value(&resp.reply).expect("replies serialize"));
                     r["id"] = o.id.clone();
                     let _ = tx.send(r.to_string());
                 }
