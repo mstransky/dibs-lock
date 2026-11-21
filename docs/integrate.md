@@ -232,6 +232,49 @@ Things to know about the CLI form:
   is in the OS locale.
 - `--wait` isn't needed with `--hold`: it queues and waits anyway.
 
+### 3d. No version column: use the fencing token as the check
+
+If every write goes through your backend and you do not want ETags or a
+`row_version` visible to clients, the fencing token can be your check. Every
+grant carries a token that only goes up. Store the token of the last writer on
+the row and refuse a write that carries an older one:
+
+```sql
+ALTER TABLE orders ADD COLUMN last_token BIGINT NOT NULL DEFAULT 0;
+
+UPDATE orders SET title = :title, last_token = :token
+ WHERE id = :id AND last_token <= :token;      -- 0 rows changed: refuse (409)
+```
+
+```csharp
+await using var lease = await dibs.HoldAsync($"order/{id}");
+var order = await LoadOrderAsync(id);                      // read AFTER the hold
+var changed = await db.Orders.Where(o => o.Id == id && o.LastToken <= lease.Token)
+    .ExecuteUpdateAsync(s => s.SetProperty(o => o.Title, title)
+                              .SetProperty(o => o.LastToken, lease.Token));
+if (changed == 0) throw new ConflictException();           // a newer holder already wrote
+```
+
+This closes the case a lease alone cannot: a writer that stalls past its lease
+and wakes up after the next holder has written is refused, because its token is
+older. Rules:
+
+- **Read after you hold.** A copy read before the hold can be older than the
+  last write, and a fresh token does not make it fresh.
+- **Every write path passes its token,** including jobs and agents. A path that
+  skips it is not covered.
+- **Use `<=`, not `<`,** so several saves under one hold all pass.
+- **Tokens must survive restarts.** In a cluster they do (they live in the
+  replicated log). A single node needs `--data`, and even then a crash can
+  reissue tokens handed out in the last second (`--snapshot-ms`), so for
+  records you cannot lose prefer a cluster or a real `row_version`.
+- **It does not replace a version for stale screens.** A user who opened a form
+  an hour ago and saves without holding it needs a client-visible version
+  (ETag / `If-Match`) to be told the record moved on.
+
+Without either check, Dibs is a best-effort lock: it orders writers but cannot
+stop an overlap after a lease expires mid-write.
+
 ## 4. Show presence on edit screens
 
 On view, `observe` the key with the fields the screen shows. Render from the
