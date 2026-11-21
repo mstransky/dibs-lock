@@ -1444,3 +1444,30 @@ fn try_mode_still_answers_a_retry_from_a_holder_or_waiter() {
     let (r, _) = try_acquire(&mut e, "bob", 100);
     assert!(matches!(r, Reply::Queued { token, position: 1 } if token == t2));
 }
+
+#[test]
+fn skip_tokens_moves_the_next_token_forward() {
+    let mut e = Engine::new(Config::default());
+    let first = token(&acquire(
+        &mut e,
+        "a",
+        ActorKind::Human,
+        WorkClass::Long,
+        1000,
+        0,
+    ));
+    e.skip_tokens(1000);
+    let r = e.apply(
+        Command::Acquire {
+            wait: true,
+            key: "other/1".into(),
+            actor: actor("b", ActorKind::Human),
+            class: WorkClass::Long,
+            urgency: Urgency::Normal,
+            window_ms: 1000,
+            intent: None,
+        },
+        0,
+    );
+    assert!(token(&r.0) >= first + 1000);
+}

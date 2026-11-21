@@ -615,6 +615,13 @@ impl Engine {
         self.records.iter()
     }
 
+    /// Skip `by` tokens. A server that restores a snapshot calls this, because
+    /// the snapshot can be up to one interval old and tokens handed out since
+    /// then must never be issued again (fencing tokens only ever grow).
+    pub fn skip_tokens(&mut self, by: Token) {
+        self.next_token = self.next_token.saturating_add(by);
+    }
+
     pub fn len(&self) -> usize {
         self.records.len()
     }

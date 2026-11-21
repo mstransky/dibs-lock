@@ -647,11 +647,16 @@ fn snapshot_path(dir: &std::path::Path) -> PathBuf {
     dir.join("dibs.snapshot.json")
 }
 
+/// Tokens granted after the last snapshot are lost in a crash. Jumping ahead
+/// keeps them from being issued twice (a million per snapshot interval).
+const TOKEN_SKIP_ON_RESTORE: u64 = 1_000_000;
+
 fn load(dir: &std::path::Path, config: Config) -> Engine {
     match std::fs::read(snapshot_path(dir)) {
         Ok(bytes) => match serde_json::from_slice::<Engine>(&bytes) {
             Ok(mut e) => {
                 e.config = config;
+                e.skip_tokens(TOKEN_SKIP_ON_RESTORE);
                 eprintln!("dibsd: loaded snapshot with {} active keys", e.len());
                 e
             }

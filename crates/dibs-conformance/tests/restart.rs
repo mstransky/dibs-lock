@@ -110,5 +110,10 @@ fn owner_queue_and_outcome_survive_a_restart() {
     let c =
         second.call(json!({"id":3,"op":"acquire","key":"m","actor":actor("dan"),"window_ms":1000}));
     assert!(c["token"].as_u64() > b["token"].as_u64(), "{c}");
+    // ...and it jumps well past the snapshot, so tokens granted in the lost tail are never reissued.
+    assert!(
+        c["token"].as_u64().unwrap() > a["token"].as_u64().unwrap() + 100_000,
+        "{c}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -265,9 +265,10 @@ older. Rules:
   skips it is not covered.
 - **Use `<=`, not `<`,** so several saves under one hold all pass.
 - **Tokens must survive restarts.** In a cluster they do (they live in the
-  replicated log). A single node needs `--data`, and even then a crash can
-  reissue tokens handed out in the last second (`--snapshot-ms`), so for
-  records you cannot lose prefer a cluster or a real `row_version`.
+  replicated log). A single node needs `--data`; after a crash it restores the last
+  snapshot and skips a million tokens ahead, so none handed out in the lost
+  interval (`--snapshot-ms`) is issued twice. Without `--data` a restart
+  starts again from 1, so do not use the token as the check there.
 - **It does not replace a version for stale screens.** A user who opened a form
   an hour ago and saves without holding it needs a client-visible version
   (ETag / `If-Match`) to be told the record moved on.
