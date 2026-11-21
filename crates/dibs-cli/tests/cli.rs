@@ -1,0 +1,380 @@
+//! End-to-end: the `dibs` binary against a real `dibsd --dev`.
+
+use serde_json::Value;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+const DIBS: &str = env!("CARGO_BIN_EXE_dibs");
+
+/// `DIBSD_BIN` if set, else build `dibsd` into the test's own target directory.
+fn dibsd() -> PathBuf {
+    if let Some(p) = std::env::var_os("DIBSD_BIN") {
+        return p.into();
+    }
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let st = Command::new(cargo)
+        .args(["build", "-p", "dibsd"])
+        .status()
+        .expect("run cargo build -p dibsd");
+    assert!(st.success(), "cargo build -p dibsd failed");
+    let exe = std::env::current_exe().expect("test exe");
+    let profile_dir = exe.parent().and_then(Path::parent).expect("profile dir");
+    profile_dir.join(format!("dibsd{}", std::env::consts::EXE_SUFFIX))
+}
+
+struct Server {
+    child: Child,
+    addr: String,
+    _out: BufReader<std::process::ChildStdout>,
+}
+
+impl Server {
+    fn start() -> Server {
+        let mut child = Command::new(dibsd())
+            .arg("--dev")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("start dibsd");
+        let mut out = BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        out.read_line(&mut line).unwrap();
+        let addr = line
+            .trim()
+            .strip_prefix("dibsd: listening on ")
+            .expect("listening line")
+            .to_owned();
+        Server {
+            child,
+            addr,
+            _out: out,
+        }
+    }
+
+    fn dibs(&self, args: &[&str]) -> (i32, String, String) {
+        let o = Command::new(DIBS)
+            .args(["--addr", &self.addr])
+            .args(args)
+            .output()
+            .expect("run dibs");
+        (
+            o.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&o.stdout).into_owned(),
+            String::from_utf8_lossy(&o.stderr).into_owned(),
+        )
+    }
+
+    /// `dibs --json ...`, parsed.
+    fn json(&self, args: &[&str]) -> Value {
+        let mut a = vec!["--json"];
+        a.extend_from_slice(args);
+        let (code, out, err) = self.dibs(&a);
+        assert_eq!(code, 0, "dibs {args:?} failed: {out} {err}");
+        serde_json::from_str(out.lines().next().expect("one line")).expect("json")
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn version_is_0_2_1() {
+    let o = Command::new(DIBS).arg("--version").output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "dibs 0.2.1");
+}
+
+#[test]
+fn acquire_status_release_round_trip() {
+    let s = Server::start();
+    let a = s.json(&[
+        "acquire", "title/42", "--actor", "alice", "--window", "60000",
+    ]);
+    assert_eq!(a["result"], "owner");
+    let token = a["token"].as_u64().unwrap().to_string();
+
+    let b = s.json(&["acquire", "title/42", "--actor", "bob", "--kind", "human"]);
+    assert_eq!(b["result"], "queued");
+    assert_eq!(b["position"], 1);
+
+    let (code, out, _) = s.dibs(&["status", "title/42"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("held by alice (code)"), "{out}");
+    assert!(out.contains("1. bob token 2"), "{out}");
+
+    let r = s.json(&[
+        "release",
+        "title/42",
+        &token,
+        "--version",
+        "v2",
+        "--fields",
+        "name,price",
+    ]);
+    assert_eq!(r["result"], "ok");
+    let st = s.json(&["status", "title/42"]);
+    assert_eq!(st["record"]["version"], "v2");
+    assert_eq!(st["record"]["owner"]["actor"]["id"], "bob");
+}
+
+#[test]
+fn server_error_exits_1() {
+    let s = Server::start();
+    let (code, out, _) = s.dibs(&["renew", "k", "999"]);
+    assert_eq!(code, 1);
+    assert!(out.contains("error unknown_token"), "{out}");
+}
+
+#[test]
+fn unreachable_dibsd_fails_closed() {
+    let o = Command::new(DIBS)
+        .args(["--addr", "127.0.0.1:1", "ping"])
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("cannot reach dibsd"));
+}
+
+#[test]
+fn usage_errors_exit_2() {
+    let o = Command::new(DIBS)
+        .args(["renew", "k", "notanumber"])
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(2));
+    let o = Command::new(DIBS)
+        .args(["acquire", "k", "--hold"])
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(2));
+}
+
+#[test]
+fn hold_waits_in_queue_then_runs_the_command() {
+    let s = Server::start();
+    let first = s.json(&["acquire", "k", "--actor", "alice", "--window", "60000"]);
+    let token = first["token"].as_u64().unwrap().to_string();
+
+    // bob holds `k` around a command (here: `dibs ping`), queued behind alice.
+    let mut hold = Command::new(DIBS)
+        .args([
+            "--addr", &s.addr, "acquire", "k", "--actor", "bob", "--hold", "--",
+        ])
+        .args([DIBS, "--addr", &s.addr, "ping"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Wait until bob is queued.
+    for _ in 0..100 {
+        let st = s.json(&["status", "k"]);
+        if st["queue"].as_array().is_some_and(|q| !q.is_empty()) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(hold.try_wait().unwrap().is_none(), "must still be waiting");
+    s.json(&["release", "k", &token]);
+
+    let o = hold.wait_with_output().unwrap();
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    // The command's own stdout (the ping reply) is clean; chatter is on stderr.
+    assert!(
+        String::from_utf8_lossy(&o.stdout).starts_with("ok"),
+        "{:?}",
+        o.stdout
+    );
+    assert!(String::from_utf8_lossy(&o.stderr).contains("granted"));
+    // And the key is free again.
+    assert_eq!(s.json(&["status", "k"])["record"], Value::Null);
+}
+
+#[test]
+fn hold_exposes_the_fencing_token_and_releases_with_the_change() {
+    let s = Server::start();
+    let cmd = if cfg!(windows) {
+        vec!["cmd", "/C", "exit 7"]
+    } else {
+        vec!["sh", "-c", "exit 7"]
+    };
+    let o = Command::new(DIBS)
+        .args([
+            "--addr",
+            &s.addr,
+            "acquire",
+            "k",
+            "--hold",
+            "--version",
+            "v9",
+            "--",
+        ])
+        .args(&cmd)
+        .output()
+        .unwrap();
+    // The command's exit code passes through, and a failed run reports no change.
+    assert_eq!(o.status.code(), Some(7));
+    assert_eq!(s.json(&["status", "k"])["record"], Value::Null);
+
+    let ok = if cfg!(windows) {
+        vec!["cmd", "/C", "exit 0"]
+    } else {
+        vec!["sh", "-c", "exit 0"]
+    };
+    let o = Command::new(DIBS)
+        .args([
+            "--addr",
+            &s.addr,
+            "acquire",
+            "k",
+            "--hold",
+            "--version",
+            "v9",
+            "--fields",
+            "a",
+            "--idempotency-key",
+            "idem-1",
+            "--",
+        ])
+        .args(&ok)
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(0));
+    let out = s.json(&["outcome", "idem-1"]);
+    assert_eq!(out["outcome"]["version"], "v9");
+}
+
+#[test]
+fn wait_timeout_leaves_the_queue() {
+    let s = Server::start();
+    s.json(&["acquire", "k", "--actor", "alice", "--window", "60000"]);
+    let (code, _, err) = s.dibs(&[
+        "acquire",
+        "k",
+        "--actor",
+        "bob",
+        "--wait",
+        "--wait-timeout",
+        "300",
+    ]);
+    assert_eq!(code, 75, "{err}");
+    let st = s.json(&["status", "k"]);
+    assert!(st["queue"].as_array().unwrap().is_empty(), "left the queue");
+}
+
+#[test]
+fn watch_streams_live_events() {
+    let s = Server::start();
+    let mut w = Command::new(DIBS)
+        .args(["--addr", &s.addr, "watch", "title/42"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(w.stdout.take().unwrap()).lines();
+    assert_eq!(lines.next().unwrap().unwrap(), "watching title/42");
+    let a = s.json(&["acquire", "title/42", "--actor", "alice"]);
+    let token = a["token"].as_u64().unwrap().to_string();
+    s.json(&["release", "title/42", &token, "--version", "v1"]);
+    let mut seen = Vec::new();
+    while seen.len() < 2 {
+        let l = lines.next().unwrap().unwrap();
+        seen.push(l);
+    }
+    let _ = w.kill();
+    let _ = w.wait();
+    assert!(
+        seen.iter().any(|l| l.contains("ended title/42")),
+        "{seen:?}"
+    );
+    assert!(
+        seen.iter().any(|l| l.contains("changed title/42")),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn watch_since_replays_missed_changes() {
+    let s = Server::start();
+    for v in ["v1", "v2", "v3"] {
+        let a = s.json(&["acquire", "k", "--actor", "alice"]);
+        let t = a["token"].as_u64().unwrap().to_string();
+        s.json(&["release", "k", &t, "--version", v]);
+    }
+    let mut w = Command::new(DIBS)
+        .args(["--addr", &s.addr, "--json", "watch", "k", "--since", "0"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(w.stdout.take().unwrap()).lines();
+    let mut versions = Vec::new();
+    while versions.len() < 3 {
+        let v: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+        if v["event"] == "changed" {
+            versions.push(v["change"]["version"].as_str().unwrap().to_owned());
+        }
+    }
+    let _ = w.kill();
+    let _ = w.wait();
+    assert_eq!(versions, ["v1", "v2", "v3"]);
+}
+
+#[test]
+fn observe_shows_presence_to_status() {
+    let s = Server::start();
+    let mut o = Command::new(DIBS)
+        .args([
+            "--addr", &s.addr, "observe", "k", "--actor", "carol", "--kind", "human",
+        ])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(o.stdout.take().unwrap()).lines();
+    assert!(lines.next().unwrap().unwrap().starts_with("viewer"));
+    let (_, out, _) = s.dibs(&["status", "k"]);
+    assert!(out.contains("viewing: carol (human)"), "{out}");
+    let _ = o.kill();
+    let _ = o.wait();
+}
+
+#[test]
+fn dev_starts_a_throwaway_server() {
+    let mut d = Command::new(DIBS)
+        .arg("dev")
+        .env("DIBSD_BIN", dibsd())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = BufReader::new(d.stdout.take().unwrap());
+    let mut line = String::new();
+    out.read_line(&mut line).unwrap();
+    let addr = line
+        .trim()
+        .strip_prefix("dibsd: listening on ")
+        .expect(&line)
+        .to_owned();
+    let o = Command::new(DIBS)
+        .args(["--addr", &addr, "ping"])
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(0));
+    // Killing `dibs` alone would orphan the `dibsd` it started: kill the tree.
+    let pid = d.id().to_string();
+    if cfg!(windows) {
+        let _ = Command::new("taskkill")
+            .args(["/F", "/T", "/PID", &pid])
+            .output();
+    } else {
+        let _ = Command::new("pkill").args(["-P", &pid]).output();
+        let _ = d.kill();
+    }
+    let _ = d.wait();
+}

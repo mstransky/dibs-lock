@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/dibs-core", "crates/dibsd", "crates/dibs-conformance"]
+members = ["crates/dibs-core", "crates/dibsd", "crates/dibs-conformance", "crates/dibs-cli"]
 
 [workspace.package]
 version = "0.1.0"

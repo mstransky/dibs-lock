@@ -1,0 +1,854 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How Dibs Works</title>
+<style>
+  :root {
+    --bg: #fbfaf7; --panel: #ffffff; --ink: #1d2433; --muted: #5d6677; --line: #d9d6cc;
+    --accent: #3b5bdb; --accent-soft: #e4e9fc;
+    --owner: #2f9e44; --owner-soft: #dff3e3;
+    --wait: #e8890c; --wait-soft: #fdeed6;
+    --view: #7048e8; --view-soft: #ebe5fc;
+    --bad: #d6336c; --bad-soft: #fbe3ec;
+    --code-bg: #f1efe8;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #14171f; --panel: #1c2030; --ink: #e6e8ee; --muted: #9aa3b5; --line: #343a50;
+      --accent: #8ea2ff; --accent-soft: #232a4d;
+      --owner: #69db7c; --owner-soft: #1d3a27;
+      --wait: #ffb347; --wait-soft: #43321a;
+      --view: #b197fc; --view-soft: #31285a;
+      --bad: #ff8fb3; --bad-soft: #4a2233;
+      --code-bg: #232839;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #14171f; --panel: #1c2030; --ink: #e6e8ee; --muted: #9aa3b5; --line: #343a50;
+    --accent: #8ea2ff; --accent-soft: #232a4d;
+    --owner: #69db7c; --owner-soft: #1d3a27;
+    --wait: #ffb347; --wait-soft: #43321a;
+    --view: #b197fc; --view-soft: #31285a;
+    --bad: #ff8fb3; --bad-soft: #4a2233;
+    --code-bg: #232839;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 0 16px 80px; }
+  header.hero { padding: 56px 0 24px; }
+  header.hero h1 { font-size: clamp(2rem, 5vw, 3rem); margin: 0 0 8px; letter-spacing: -0.02em; }
+  header.hero p.lead { font-size: 1.2rem; color: var(--muted); max-width: 720px; margin: 0; }
+  nav.toc {
+    display: flex; flex-wrap: wrap; gap: 8px; margin: 24px 0 8px; padding: 0; list-style: none;
+  }
+  nav.toc a {
+    display: inline-block; padding: 4px 12px; border: 1px solid var(--line); border-radius: 999px;
+    color: var(--ink); text-decoration: none; font-size: 0.9rem; background: var(--panel);
+  }
+  nav.toc a:hover { border-color: var(--accent); color: var(--accent); }
+  section { margin-top: 56px; }
+  h2 { font-size: 1.7rem; margin: 0 0 4px; letter-spacing: -0.01em; }
+  h2 .num { color: var(--accent); margin-right: 8px; }
+  h3 { margin: 28px 0 6px; font-size: 1.1rem; }
+  p { margin: 10px 0; }
+  .sub { color: var(--muted); margin-top: 0; }
+  .card {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+    padding: 20px; margin: 18px 0;
+  }
+  .card figure { margin: 0; }
+  figcaption { color: var(--muted); font-size: 0.9rem; margin-top: 10px; }
+  svg { width: 100%; height: auto; display: block; }
+  svg text { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; fill: var(--ink); }
+  svg .mono { font-family: ui-monospace, "Cascadia Code", Consolas, monospace; }
+  svg .muted { fill: var(--muted); }
+  .grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+  .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
+  .tile h4 { margin: 0 0 4px; font-size: 1rem; }
+  .tile p { margin: 0; color: var(--muted); font-size: 0.95rem; }
+  .pill {
+    display: inline-block; padding: 1px 10px; border-radius: 999px; font-size: 0.8rem;
+    font-weight: 600; border: 1px solid currentColor;
+  }
+  .pill.owner { color: var(--owner); background: var(--owner-soft); }
+  .pill.wait { color: var(--wait); background: var(--wait-soft); }
+  .pill.view { color: var(--view); background: var(--view-soft); }
+  .pill.bad { color: var(--bad); background: var(--bad-soft); }
+  code, pre { font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 0.88em; }
+  code { background: var(--code-bg); padding: 1px 6px; border-radius: 5px; }
+  pre { background: var(--code-bg); padding: 14px 16px; border-radius: 10px; overflow-x: auto; margin: 12px 0; line-height: 1.5; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.95rem; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.04em; }
+  .callout {
+    border-left: 4px solid var(--accent); background: var(--accent-soft);
+    padding: 12px 16px; border-radius: 0 10px 10px 0; margin: 16px 0;
+  }
+  .callout.warn { border-color: var(--wait); background: var(--wait-soft); }
+  .rules { counter-reset: r; list-style: none; padding: 0; margin: 0; }
+  .rules li { counter-increment: r; display: flex; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .rules li::before {
+    content: counter(r); flex: none; width: 28px; height: 28px; border-radius: 50%;
+    background: var(--accent); color: #fff; display: grid; place-items: center; font-weight: 700; font-size: 0.85rem;
+  }
+  .rules b { display: block; }
+  .rules span { color: var(--muted); font-size: 0.95rem; }
+  footer { margin-top: 64px; color: var(--muted); font-size: 0.9rem; border-top: 1px solid var(--line); padding-top: 16px; }
+  .themebtn {
+    position: fixed; top: 12px; right: 12px; border: 1px solid var(--line); background: var(--panel);
+    color: var(--ink); border-radius: 999px; padding: 6px 12px; cursor: pointer; font-size: 0.85rem;
+  }
+</style>
+</head>
+<body>
+<button class="themebtn" id="themebtn" type="button" aria-label="Toggle dark mode">Light / dark</button>
+<div class="wrap">
+
+<header class="hero">
+  <h1>How Dibs works</h1>
+  <p class="lead">Dibs is a small service that answers one question: <b>"who is working on this record right now, and who is next?"</b> It keeps people, AI agents and background jobs from trampling each other's edits, without ever blocking anyone who doesn't need to wait.</p>
+  <nav class="toc" aria-label="Contents">
+    <a href="#idea">1 The idea</a>
+    <a href="#architecture">2 Architecture</a>
+    <a href="#logical">3 Logical model</a>
+    <a href="#data">4 Data model</a>
+    <a href="#lifecycle">5 A claim's life</a>
+    <a href="#queue">6 Who goes next</a>
+    <a href="#write">7 A safe write</a>
+    <a href="#time">8 Time and leases</a>
+    <a href="#events">9 Events and presence</a>
+    <a href="#ha">10 High availability</a>
+    <a href="#cli">11 The dibs CLI</a>
+  </nav>
+</header>
+
+<!-- ============================================================ 1 -->
+<section id="idea">
+  <h2><span class="num">1</span>The idea in plain English</h2>
+  <p class="sub">Think of calling "dibs" on a seat, or taking a ticket at a deli counter.</p>
+
+  <div class="card">
+    <figure>
+      <svg viewBox="0 0 900 250" role="img" aria-label="A record being edited by one owner while two others wait in line and one watches">
+        <defs>
+          <marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0 0L10 5L0 10z" fill="var(--muted)"/>
+          </marker>
+        </defs>
+        <!-- record -->
+        <rect x="360" y="20" width="180" height="90" rx="14" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="2"/>
+        <text x="450" y="52" text-anchor="middle" font-size="15" font-weight="700">A record</text>
+        <text x="450" y="76" text-anchor="middle" class="mono" font-size="14">title/42</text>
+        <text x="450" y="96" text-anchor="middle" class="muted" font-size="12">the "key" Dibs tracks</text>
+        <!-- owner -->
+        <rect x="60" y="30" width="190" height="70" rx="12" fill="var(--owner-soft)" stroke="var(--owner)" stroke-width="2"/>
+        <text x="155" y="58" text-anchor="middle" font-weight="700" font-size="15">Alice</text>
+        <text x="155" y="80" text-anchor="middle" font-size="13" class="muted">OWNER: editing now</text>
+        <line x1="250" y1="65" x2="358" y2="65" stroke="var(--owner)" stroke-width="2.5" marker-end="url(#a1)"/>
+        <!-- viewer -->
+        <rect x="650" y="30" width="190" height="70" rx="12" fill="var(--view-soft)" stroke="var(--view)" stroke-width="2"/>
+        <text x="745" y="58" text-anchor="middle" font-weight="700" font-size="15">Dana</text>
+        <text x="745" y="80" text-anchor="middle" font-size="13" class="muted">VIEWER: just looking</text>
+        <line x1="650" y1="65" x2="542" y2="65" stroke="var(--view)" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#a1)"/>
+        <!-- queue -->
+        <text x="60" y="160" font-size="13" font-weight="700" class="muted">THE LINE (first come, first served)</text>
+        <rect x="60" y="172" width="190" height="56" rx="12" fill="var(--wait-soft)" stroke="var(--wait)" stroke-width="2"/>
+        <text x="155" y="196" text-anchor="middle" font-weight="700" font-size="14">1. Bob (an AI agent)</text>
+        <text x="155" y="215" text-anchor="middle" font-size="12" class="muted">waiting, next up</text>
+        <rect x="270" y="172" width="190" height="56" rx="12" fill="var(--wait-soft)" stroke="var(--wait)" stroke-width="2"/>
+        <text x="365" y="196" text-anchor="middle" font-weight="700" font-size="14">2. Nightly sync job</text>
+        <text x="365" y="215" text-anchor="middle" font-size="12" class="muted">waiting</text>
+        <text x="500" y="205" font-size="14" class="muted">When Alice finishes, Bob is called, then the job.</text>
+      </svg>
+      <figcaption>One owner at a time, an orderly line for everyone else, and anyone can look without waiting.</figcaption>
+    </figure>
+  </div>
+
+  <div class="grid">
+    <div class="tile"><h4>It orders, it doesn't judge</h4><p>Dibs says who is working and who is next. It never decides whether an edit is <em>correct</em>.</p></div>
+    <div class="tile"><h4>Nobody loses work</h4><p>If you walk away, your claim lapses and the line moves on. Your draft stays with you and you rejoin the line when you return.</p></div>
+    <div class="tile"><h4>It is only a guide</h4><p>A program that ignores Dibs can't corrupt data. The database's own version check still rejects stale writes.</p></div>
+  </div>
+
+  <h3>Two layers of safety</h3>
+  <div class="card">
+    <figure>
+      <svg viewBox="0 0 900 200" role="img" aria-label="Two tiers: Dibs for ordering and the version check for correctness">
+        <rect x="20" y="15" width="410" height="170" rx="14" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="2"/>
+        <text x="225" y="48" text-anchor="middle" font-weight="700" font-size="17">Layer 1: Dibs</text>
+        <text x="225" y="76" text-anchor="middle" font-size="14">Who goes next, and who is told.</text>
+        <text x="225" y="100" text-anchor="middle" font-size="14" class="muted">Smooth, fair, friendly.</text>
+        <text x="225" y="150" text-anchor="middle" font-size="13" class="muted">Skip it and you only risk your own retry.</text>
+        <rect x="470" y="15" width="410" height="170" rx="14" fill="var(--owner-soft)" stroke="var(--owner)" stroke-width="2"/>
+        <text x="675" y="48" text-anchor="middle" font-weight="700" font-size="17">Layer 2: the version check</text>
+        <text x="675" y="76" text-anchor="middle" font-size="14" class="mono">UPDATE ... WHERE id=? AND row_version=?</text>
+        <text x="675" y="100" text-anchor="middle" font-size="14" class="muted">Correctness lives here, in your database.</text>
+        <text x="675" y="150" text-anchor="middle" font-size="13" class="muted">A stale write fails. It never overwrites.</text>
+      </svg>
+      <figcaption>Dibs is about experience and order. Correctness always stays in the caller's own write path.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<!-- ============================================================ 2 -->
+<section id="architecture">
+  <h2><span class="num">2</span>Architecture</h2>
+  <p class="sub">Who talks to whom, and where the logic lives.</p>
+
+  <div class="card">
+    <figure>
+      <svg viewBox="0 0 900 520" role="img" aria-label="Architecture: clients, application backend with SDK, dibsd server, dibs-core state machine, and the database">
+        <defs>
+          <marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0 0L10 5L0 10z" fill="var(--muted)"/>
+          </marker>
+        </defs>
+        <!-- clients -->
+        <text x="20" y="22" font-size="12" font-weight="700" class="muted">WHO EDITS</text>
+        <rect x="20" y="34" width="150" height="56" rx="10" fill="var(--panel)" stroke="var(--line)" stroke-width="2"/>
+        <text x="95" y="58" text-anchor="middle" font-weight="700" font-size="14">People</text>
+        <text x="95" y="77" text-anchor="middle" font-size="12" class="muted">web / desktop UI</text>
+        <rect x="20" y="104" width="150" height="56" rx="10" fill="var(--panel)" stroke="var(--line)" stroke-width="2"/>
+        <text x="95" y="128" text-anchor="middle" font-weight="700" font-size="14">AI agents</text>
+        <text x="95" y="147" text-anchor="middle" font-size="12" class="muted">assisted / autonomous</text>
+        <rect x="20" y="174" width="150" height="56" rx="10" fill="var(--panel)" stroke="var(--line)" stroke-width="2"/>
+        <text x="95" y="198" text-anchor="middle" font-weight="700" font-size="14">Jobs and code</text>
+        <text x="95" y="217" text-anchor="middle" font-size="12" class="muted">sync, batch, imports</text>
+
+        <!-- app backend -->
+        <rect x="250" y="34" width="240" height="196" rx="14" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="2"/>
+        <text x="370" y="62" text-anchor="middle" font-weight="700" font-size="15">Your application backend</text>
+        <rect x="270" y="76" width="200" height="50" rx="8" fill="var(--panel)" stroke="var(--accent)"/>
+        <text x="370" y="98" text-anchor="middle" font-size="13" font-weight="700">Dibs SDK / middleware</text>
+        <text x="370" y="116" text-anchor="middle" font-size="12" class="muted">hold, renew, release, watch</text>
+        <rect x="270" y="140" width="200" height="50" rx="8" fill="var(--panel)" stroke="var(--accent)"/>
+        <text x="370" y="162" text-anchor="middle" font-size="13" font-weight="700">Business logic + writes</text>
+        <text x="370" y="180" text-anchor="middle" font-size="12" class="muted">with the version check</text>
+        <text x="370" y="218" text-anchor="middle" font-size="11" class="muted">browsers never talk to Dibs directly</text>
+        <line x1="170" y1="62" x2="248" y2="100" stroke="var(--muted)" stroke-width="1.8" marker-end="url(#a2)"/>
+        <line x1="170" y1="132" x2="248" y2="132" stroke="var(--muted)" stroke-width="1.8" marker-end="url(#a2)"/>
+        <line x1="170" y1="202" x2="248" y2="160" stroke="var(--muted)" stroke-width="1.8" marker-end="url(#a2)"/>
+
+        <!-- database -->
+        <rect x="650" y="150" width="220" height="80" rx="12" fill="var(--owner-soft)" stroke="var(--owner)" stroke-width="2"/>
+        <text x="760" y="184" text-anchor="middle" font-weight="700" font-size="15">Your database</text>
+        <text x="760" y="206" text-anchor="middle" font-size="12" class="muted">stores the records, checks versions</text>
+        <line x1="490" y1="165" x2="648" y2="190" stroke="var(--owner)" stroke-width="2" marker-end="url(#a2)"/>
+        <text x="570" y="162" font-size="11" class="muted" transform="rotate(7 570 162)">write + version check</text>
+
+        <!-- dibsd -->
+        <rect x="250" y="290" width="620" height="210" rx="16" fill="var(--panel)" stroke="var(--accent)" stroke-width="2.5"/>
+        <text x="270" y="318" font-weight="700" font-size="16">dibsd, the Dibs server</text>
+        <text x="860" y="318" text-anchor="end" font-size="12" class="muted">one process, in memory</text>
+
+        <rect x="270" y="334" width="150" height="70" rx="8" fill="var(--bg)" stroke="var(--line)"/>
+        <text x="345" y="358" text-anchor="middle" font-size="13" font-weight="700">TCP listener</text>
+        <text x="345" y="376" text-anchor="middle" font-size="11" class="muted">one JSON message</text>
+        <text x="345" y="391" text-anchor="middle" font-size="11" class="muted">per line (NDJSON)</text>
+
+        <rect x="440" y="334" width="150" height="70" rx="8" fill="var(--bg)" stroke="var(--line)"/>
+        <text x="515" y="358" text-anchor="middle" font-size="13" font-weight="700">Hub</text>
+        <text x="515" y="376" text-anchor="middle" font-size="11" class="muted">who is subscribed</text>
+        <text x="515" y="391" text-anchor="middle" font-size="11" class="muted">to which key</text>
+
+        <rect x="610" y="334" width="110" height="70" rx="8" fill="var(--bg)" stroke="var(--line)"/>
+        <text x="665" y="358" text-anchor="middle" font-size="13" font-weight="700">Ticker</text>
+        <text x="665" y="376" text-anchor="middle" font-size="11" class="muted">tells the clock</text>
+        <text x="665" y="391" text-anchor="middle" font-size="11" class="muted">every 50 ms</text>
+
+        <rect x="740" y="334" width="110" height="70" rx="8" fill="var(--bg)" stroke="var(--line)"/>
+        <text x="795" y="358" text-anchor="middle" font-size="13" font-weight="700">Snapshots</text>
+        <text x="795" y="376" text-anchor="middle" font-size="11" class="muted">saved to disk</text>
+        <text x="795" y="391" text-anchor="middle" font-size="11" class="muted">when changed</text>
+
+        <rect x="270" y="420" width="580" height="64" rx="10" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="2"/>
+        <text x="560" y="446" text-anchor="middle" font-weight="700" font-size="14">dibs-core: the state machine</text>
+        <text x="560" y="466" text-anchor="middle" font-size="12" class="muted">pure rules. No network, no clock, no disk: it is handed a command and the time.</text>
+
+        <line x1="420" y1="369" x2="438" y2="369" stroke="var(--muted)" stroke-width="1.8" marker-end="url(#a2)"/>
+        <line x1="515" y1="404" x2="515" y2="418" stroke="var(--muted)" stroke-width="1.8" marker-end="url(#a2)"/>
+        <line x1="665" y1="404" x2="620" y2="418" stroke="var(--muted)" stroke-width="1.8" marker-end="url(#a2)"/>
+        <line x1="795" y1="404" x2="795" y2="418" stroke="var(--muted)" stroke-width="1.8" marker-end="url(#a2)"/>
+
+        <!-- sdk to dibsd -->
+        <path d="M370 230 L370 288" stroke="var(--accent)" stroke-width="2.5" marker-end="url(#a2)" fill="none"/>
+        <text x="380" y="262" font-size="12" class="muted">acquire / renew / release / watch</text>
+
+        <!-- cli -->
+        <rect x="20" y="340" width="190" height="64" rx="10" fill="var(--wait-soft)" stroke="var(--wait)" stroke-width="2"/>
+        <text x="115" y="366" text-anchor="middle" font-weight="700" font-size="14">dibs CLI</text>
+        <text x="115" y="386" text-anchor="middle" font-size="12" class="muted">humans and agents debugging</text>
+        <line x1="210" y1="372" x2="268" y2="372" stroke="var(--wait)" stroke-width="2" marker-end="url(#a2)"/>
+      </svg>
+      <figcaption>Apps talk to <code>dibsd</code> through an SDK (or the CLI). <code>dibsd</code> is a thin wrapper around <code>dibs-core</code>, which holds every rule. The database is never touched by Dibs.</figcaption>
+    </figure>
+  </div>
+
+  <h3>Why the core is "pure"</h3>
+  <p>The core never reads the clock or the network. Each change arrives as a <b>command</b> plus a timestamp, and the same commands in the same order always give the same state. That matters for two reasons: tests are exact and repeatable, and when Dibs later runs on several machines, every machine can replay the same log and agree.</p>
+
+  <table>
+    <tr><th>Part</th><th>Job</th></tr>
+    <tr><td><code>crates/dibs-core</code></td><td>All the rules: claims, queue order, leases, events. Fully unit-tested.</td></tr>
+    <tr><td><code>crates/dibsd</code></td><td>Network server, ticker, snapshots. Translates lines of JSON to commands and back.</td></tr>
+    <tr><td><code>crates/dibs-cli</code></td><td>The <code>dibs</code> command-line client (version 0.2.1).</td></tr>
+    <tr><td><code>crates/dibs-conformance</code> + <code>conformance/</code></td><td>Scenario files that any client or server must pass.</td></tr>
+    <tr><td><code>sdk/</code></td><td>Client libraries (.NET started; TypeScript and Python to come).</td></tr>
+  </table>
+</section>
+
+<!-- ============================================================ 3 -->
+<section id="logical">
+  <h2><span class="num">3</span>Logical model</h2>
+  <p class="sub">The handful of ideas everything else is built from.</p>
+
+  <div class="card">
+    <figure>
+      <svg viewBox="0 0 900 360" role="img" aria-label="Logical model: key, claims (owner, waiter, viewer), actor, token">
+        <defs>
+          <marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0 0L10 5L0 10z" fill="var(--muted)"/>
+          </marker>
+        </defs>
+        <rect x="330" y="20" width="240" height="84" rx="14" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="2.5"/>
+        <text x="450" y="52" text-anchor="middle" font-weight="700" font-size="17">Key</text>
+        <text x="450" y="74" text-anchor="middle" font-size="13" class="muted">a name for the thing being protected,</text>
+        <text x="450" y="91" text-anchor="middle" font-size="13" class="muted">usually one business record</text>
+
+        <rect x="30" y="160" width="230" height="80" rx="12" fill="var(--owner-soft)" stroke="var(--owner)" stroke-width="2"/>
+        <text x="145" y="190" text-anchor="middle" font-weight="700" font-size="15">Owner (at most 1)</text>
+        <text x="145" y="212" text-anchor="middle" font-size="12" class="muted">has a lease it must keep renewing</text>
+        <rect x="335" y="160" width="230" height="80" rx="12" fill="var(--wait-soft)" stroke="var(--wait)" stroke-width="2"/>
+        <text x="450" y="190" text-anchor="middle" font-weight="700" font-size="15">Waiters (a line)</text>
+        <text x="450" y="212" text-anchor="middle" font-size="12" class="muted">queued, promoted when the owner leaves</text>
+        <rect x="640" y="160" width="230" height="80" rx="12" fill="var(--view-soft)" stroke="var(--view)" stroke-width="2"/>
+        <text x="755" y="190" text-anchor="middle" font-weight="700" font-size="15">Viewers (any number)</text>
+        <text x="755" y="212" text-anchor="middle" font-size="12" class="muted">presence only: never queue or block</text>
+        <line x1="400" y1="104" x2="170" y2="158" stroke="var(--muted)" stroke-width="1.8" marker-end="url(#a3)"/>
+        <line x1="450" y1="104" x2="450" y2="158" stroke="var(--muted)" stroke-width="1.8" marker-end="url(#a3)"/>
+        <line x1="500" y1="104" x2="730" y2="158" stroke="var(--muted)" stroke-width="1.8" marker-end="url(#a3)"/>
+        <text x="290" y="124" font-size="12" class="muted">holds</text>
+        <text x="458" y="134" font-size="12" class="muted">holds</text>
+        <text x="650" y="124" font-size="12" class="muted">holds</text>
+
+        <rect x="30" y="290" width="840" height="56" rx="12" fill="var(--panel)" stroke="var(--line)" stroke-width="2"/>
+        <text x="450" y="314" text-anchor="middle" font-size="14" font-weight="700">Each of them is a Claim made by an Actor</text>
+        <text x="450" y="334" text-anchor="middle" font-size="13" class="muted">Actor = id + kind (human / assisted / autonomous / code) + optional principal. Claim = token + window + class + urgency.</text>
+        <line x1="145" y1="240" x2="145" y2="288" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#a3)"/>
+        <line x1="450" y1="240" x2="450" y2="288" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#a3)"/>
+        <line x1="755" y1="240" x2="755" y2="288" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#a3)"/>
+      </svg>
+    </figure>
+  </div>
+
+  <div class="grid">
+    <div class="tile"><h4>Key</h4><p>An opaque string such as <code>title/42</code>. Dibs never looks inside. It exists only while someone holds, waits or watches it, so there is nothing to set up.</p></div>
+    <div class="tile"><h4>Actor</h4><p>Who is acting: a <code>human</code>, an <code>assisted</code> AI (a person confirms), an <code>autonomous</code> AI, or ordinary <code>code</code>. The kind is reported, never used to rank anyone. A <code>principal</code> names the person an agent acts for.</p></div>
+    <div class="tile"><h4>Token</h4><p>A receipt number handed out for every claim, always increasing. Doubles as a <em>fencing token</em>: a newer token always means a newer grant.</p></div>
+    <div class="tile"><h4>Window</h4><p>How long a claim can stay silent. For an owner it is the lease length. For a human it is "how long until we assume they walked away".</p></div>
+    <div class="tile"><h4>Work class</h4><p><code>short</code> or <code>long</code>, declared by the actor. A short job may nip ahead once (see section 6).</p></div>
+    <div class="tile"><h4>Urgency</h4><p><code>normal</code> or <code>high</code>. High goes first. A normal waiter that waits long enough <em>ages</em> into high.</p></div>
+  </div>
+</section>
+
+<!-- ============================================================ 4 -->
+<section id="data">
+  <h2><span class="num">4</span>Data model</h2>
+  <p class="sub">What the server actually stores, all in memory. Fields shown are the main ones.</p>
+
+  <div class="card">
+    <figure>
+      <svg viewBox="0 0 900 620" role="img" aria-label="Data model: Engine, Record, Claim, Actor, Viewer, Change, Outcome, Policy, Stream">
+        <defs>
+          <marker id="a4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0 0L10 5L0 10z" fill="var(--muted)"/>
+          </marker>
+        </defs>
+        <!-- Engine -->
+        <rect x="330" y="10" width="240" height="118" rx="10" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="2.5"/>
+        <text x="450" y="34" text-anchor="middle" font-weight="700" font-size="15">Engine</text>
+        <line x1="330" y1="42" x2="570" y2="42" stroke="var(--accent)"/>
+        <text x="344" y="62" class="mono" font-size="12">config</text>
+        <text x="344" y="80" class="mono" font-size="12">next_token</text>
+        <text x="344" y="98" class="mono" font-size="12">records   : key → Record</text>
+        <text x="344" y="116" class="mono" font-size="12">streams, outcomes, policies</text>
+
+        <!-- Record -->
+        <rect x="20" y="170" width="250" height="148" rx="10" fill="var(--panel)" stroke="var(--ink)" stroke-width="1.5"/>
+        <text x="145" y="194" text-anchor="middle" font-weight="700" font-size="14">Record (one per active key)</text>
+        <line x1="20" y1="202" x2="270" y2="202" stroke="var(--line)"/>
+        <text x="32" y="222" class="mono" font-size="12">owner      : Claim?</text>
+        <text x="32" y="240" class="mono" font-size="12">suspended  : Claim?</text>
+        <text x="32" y="258" class="mono" font-size="12">queue      : [Claim]</text>
+        <text x="32" y="276" class="mono" font-size="12">viewers    : [Viewer]</text>
+        <text x="32" y="294" class="mono" font-size="12">cutin_spent_ms, version</text>
+
+        <!-- Claim -->
+        <rect x="330" y="170" width="250" height="196" rx="10" fill="var(--panel)" stroke="var(--ink)" stroke-width="1.5"/>
+        <text x="455" y="194" text-anchor="middle" font-weight="700" font-size="14">Claim (owner or waiter)</text>
+        <line x1="330" y1="202" x2="580" y2="202" stroke="var(--line)"/>
+        <text x="342" y="222" class="mono" font-size="12">token       : number</text>
+        <text x="342" y="240" class="mono" font-size="12">actor       : Actor</text>
+        <text x="342" y="258" class="mono" font-size="12">class       : short | long</text>
+        <text x="342" y="276" class="mono" font-size="12">urgency     : normal | high</text>
+        <text x="342" y="294" class="mono" font-size="12">window_ms, since, expires_at</text>
+        <text x="342" y="312" class="mono" font-size="12">acked, cut_in, aged</text>
+        <text x="342" y="330" class="mono" font-size="12">intent      : [field]?</text>
+
+        <!-- Actor -->
+        <rect x="640" y="170" width="240" height="100" rx="10" fill="var(--panel)" stroke="var(--ink)" stroke-width="1.5"/>
+        <text x="760" y="194" text-anchor="middle" font-weight="700" font-size="14">Actor</text>
+        <line x1="640" y1="202" x2="880" y2="202" stroke="var(--line)"/>
+        <text x="652" y="222" class="mono" font-size="12">id        : string</text>
+        <text x="652" y="240" class="mono" font-size="12">kind      : human | assisted |</text>
+        <text x="652" y="256" class="mono" font-size="12">            autonomous | code</text>
+
+        <!-- Viewer -->
+        <rect x="20" y="360" width="250" height="130" rx="10" fill="var(--panel)" stroke="var(--ink)" stroke-width="1.5"/>
+        <text x="145" y="384" text-anchor="middle" font-weight="700" font-size="14">Viewer</text>
+        <line x1="20" y1="392" x2="270" y2="392" stroke="var(--line)"/>
+        <text x="32" y="412" class="mono" font-size="12">token, actor</text>
+        <text x="32" y="430" class="mono" font-size="12">window_ms, since, expires_at</text>
+        <text x="32" y="448" class="mono" font-size="12">fields : [string]</text>
+        <text x="32" y="470" class="muted" font-size="11">fields = which changes it cares about</text>
+
+        <!-- Stream -->
+        <rect x="330" y="410" width="250" height="110" rx="10" fill="var(--panel)" stroke="var(--ink)" stroke-width="1.5"/>
+        <text x="455" y="434" text-anchor="middle" font-weight="700" font-size="14">Stream (per key, outlives idle)</text>
+        <line x1="330" y1="442" x2="580" y2="442" stroke="var(--line)"/>
+        <text x="342" y="462" class="mono" font-size="12">seq     : last number used</text>
+        <text x="342" y="480" class="mono" font-size="12">log     : [recent Changed]</text>
+        <text x="342" y="502" class="muted" font-size="11">lets a reconnecting watcher catch up</text>
+
+        <!-- Change + Outcome -->
+        <rect x="640" y="320" width="240" height="90" rx="10" fill="var(--panel)" stroke="var(--ink)" stroke-width="1.5"/>
+        <text x="760" y="344" text-anchor="middle" font-weight="700" font-size="14">Change</text>
+        <line x1="640" y1="352" x2="880" y2="352" stroke="var(--line)"/>
+        <text x="652" y="372" class="mono" font-size="12">version : string (new ETag)</text>
+        <text x="652" y="390" class="mono" font-size="12">fields  : [string]</text>
+
+        <rect x="640" y="440" width="240" height="100" rx="10" fill="var(--panel)" stroke="var(--ink)" stroke-width="1.5"/>
+        <text x="760" y="464" text-anchor="middle" font-weight="700" font-size="14">Outcome (kept 24 h)</text>
+        <line x1="640" y1="472" x2="880" y2="472" stroke="var(--line)"/>
+        <text x="652" y="492" class="mono" font-size="12">idempotency_key (map key)</text>
+        <text x="652" y="510" class="mono" font-size="12">key, token, version, at</text>
+        <text x="652" y="528" class="muted" font-size="11">"did my write already win?"</text>
+
+        <!-- Policy -->
+        <rect x="20" y="530" width="560" height="74" rx="10" fill="var(--panel)" stroke="var(--ink)" stroke-width="1.5"/>
+        <text x="300" y="554" text-anchor="middle" font-weight="700" font-size="14">Policy (per key prefix) and Config (global)</text>
+        <text x="32" y="578" class="mono" font-size="12">cutin_cap_ms · age_to_high_ms · max_queue · change_log_len/ttl · outcome_ttl</text>
+        <text x="32" y="596" class="muted" font-size="11">longest matching prefix wins, so "title/" can differ from "draft/"</text>
+
+        <!-- arrows -->
+        <line x1="400" y1="128" x2="200" y2="168" stroke="var(--muted)" stroke-width="1.8" marker-end="url(#a4)"/>
+        <text x="270" y="142" font-size="11" class="muted">1 per key</text>
+        <line x1="270" y1="240" x2="328" y2="240" stroke="var(--muted)" stroke-width="1.8" marker-end="url(#a4)"/>
+        <text x="274" y="232" font-size="11" class="muted">0..n</text>
+        <line x1="580" y1="240" x2="638" y2="240" stroke="var(--muted)" stroke-width="1.8" marker-end="url(#a4)"/>
+        <line x1="145" y1="318" x2="145" y2="358" stroke="var(--muted)" stroke-width="1.8" marker-end="url(#a4)"/>
+        <line x1="500" y1="128" x2="455" y2="408" stroke="var(--muted)" stroke-width="1.2" stroke-dasharray="4 4" marker-end="url(#a4)"/>
+        <line x1="540" y1="128" x2="700" y2="438" stroke="var(--muted)" stroke-width="1.2" stroke-dasharray="4 4" marker-end="url(#a4)"/>
+        <line x1="580" y1="470" x2="638" y2="380" stroke="var(--muted)" stroke-width="1.2" stroke-dasharray="4 4" marker-end="url(#a4)"/>
+        <line x1="300" y1="528" x2="300" y2="470" stroke="var(--muted)" stroke-width="1.2" stroke-dasharray="4 4"/>
+      </svg>
+      <figcaption>Solid arrows: "contains". Dashed arrows: "looked up by key or id". A Record disappears when nothing holds, waits or watches its key. The whole Engine is saved as one snapshot file.</figcaption>
+    </figure>
+  </div>
+
+  <h3>What goes over the wire</h3>
+  <p>One JSON message per line over TCP. Every request carries an <code>id</code> that the reply echoes; events have no <code>id</code>.</p>
+  <pre>→ {"id":1,"op":"acquire","key":"title/42","actor":{"id":"alice","kind":"human"},"window_ms":30000}
+← {"id":1,"result":"owner","token":7,"expires_at":1763720400000}
+
+→ {"id":2,"op":"acquire","key":"title/42","actor":{"id":"bob","kind":"autonomous"},"window_ms":10000}
+← {"id":2,"result":"queued","token":8,"position":1}
+
+← {"event":"granted","seq":3,"key":"title/42","token":8,"expires_at":...}   ← pushed later</pre>
+</section>
+
+<!-- ============================================================ 5 -->
+<section id="lifecycle">
+  <h2><span class="num">5</span>A claim's life</h2>
+  <p class="sub">What can happen to anyone who calls dibs on a key.</p>
+
+  <div class="card">
+    <figure>
+      <svg viewBox="0 0 900 380" role="img" aria-label="State diagram of a claim: queued, granted awaiting ack, owner, ended">
+        <defs>
+          <marker id="a5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0 0L10 5L0 10z" fill="var(--muted)"/>
+          </marker>
+          <marker id="a5r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0 0L10 5L0 10z" fill="var(--bad)"/>
+          </marker>
+        </defs>
+        <circle cx="30" cy="120" r="8" fill="var(--ink)"/>
+        <line x1="40" y1="120" x2="86" y2="120" stroke="var(--muted)" stroke-width="2" marker-end="url(#a5)"/>
+        <text x="30" y="98" font-size="12" class="muted">acquire</text>
+
+        <rect x="90" y="85" width="150" height="70" rx="12" fill="var(--wait-soft)" stroke="var(--wait)" stroke-width="2"/>
+        <text x="165" y="115" text-anchor="middle" font-weight="700" font-size="15">Queued</text>
+        <text x="165" y="136" text-anchor="middle" font-size="12" class="muted">in line</text>
+
+        <rect x="340" y="85" width="170" height="70" rx="12" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="2"/>
+        <text x="425" y="113" text-anchor="middle" font-weight="700" font-size="15">Granted</text>
+        <text x="425" y="134" text-anchor="middle" font-size="12" class="muted">must acknowledge in time</text>
+
+        <rect x="620" y="85" width="170" height="70" rx="12" fill="var(--owner-soft)" stroke="var(--owner)" stroke-width="2"/>
+        <text x="705" y="113" text-anchor="middle" font-weight="700" font-size="15">Owner</text>
+        <text x="705" y="134" text-anchor="middle" font-size="12" class="muted">editing; keeps renewing</text>
+
+        <line x1="240" y1="120" x2="338" y2="120" stroke="var(--muted)" stroke-width="2" marker-end="url(#a5)"/>
+        <text x="289" y="110" text-anchor="middle" font-size="11" class="muted">turn comes</text>
+        <line x1="510" y1="120" x2="618" y2="120" stroke="var(--muted)" stroke-width="2" marker-end="url(#a5)"/>
+        <text x="564" y="110" text-anchor="middle" font-size="11" class="muted">renew = ack</text>
+        <path d="M705 85 C705 50 760 50 760 83" fill="none" stroke="var(--muted)" stroke-width="1.8" marker-end="url(#a5)"/>
+        <text x="745" y="40" text-anchor="middle" font-size="11" class="muted">renew again, again...</text>
+
+        <!-- ended -->
+        <rect x="340" y="270" width="320" height="76" rx="12" fill="var(--bad-soft)" stroke="var(--bad)" stroke-width="2"/>
+        <text x="500" y="298" text-anchor="middle" font-weight="700" font-size="15">Ended</text>
+        <text x="500" y="320" text-anchor="middle" font-size="12" class="muted">released · left · expired · not_acked</text>
+        <line x1="705" y1="155" x2="600" y2="268" stroke="var(--owner)" stroke-width="2" marker-end="url(#a5)"/>
+        <text x="690" y="215" font-size="11" class="muted">release (done)</text>
+        <text x="690" y="230" font-size="11" class="muted">or lease lapses</text>
+        <line x1="425" y1="155" x2="425" y2="268" stroke="var(--bad)" stroke-width="2" marker-end="url(#a5r)"/>
+        <text x="435" y="205" font-size="11" class="muted">no ack in time:</text>
+        <text x="435" y="220" font-size="11" class="muted">skipped (not_acked)</text>
+        <path d="M165 155 C165 250 250 300 338 305" fill="none" stroke="var(--bad)" stroke-width="2" marker-end="url(#a5r)"/>
+        <text x="110" y="250" font-size="11" class="muted">leave the line</text>
+      </svg>
+      <figcaption>The two timeouts are what make Dibs forgiving: a waiter who vanished is skipped, and an owner who stopped renewing is dropped. Both are recorded as events.</figcaption>
+    </figure>
+  </div>
+
+  <h3>The twelve rules, short version</h3>
+  <ol class="rules">
+    <li><div><b>Acquire</b><span>Key free: you own it. Otherwise you join the line. Asking twice as the same actor returns the same token, so retries are safe.</span></div></li>
+    <li><div><b>Renew</b><span>Extends your lease. It is also how you acknowledge a grant.</span></div></li>
+    <li><div><b>Release</b><span>Hands the key on. It can report the change you made (new version, fields touched) and an idempotency key. Recorded even if your lease had just lapsed, because the write really happened.</span></div></li>
+    <li><div><b>Promotion</b><span>On release, urgent waiters go first; otherwise one short job may cut in, capped so it can't hog the key; otherwise strict arrival order. Nobody is ever kicked off mid-session.</span></div></li>
+    <li><div><b>Grant needs an ack</b><span>A called waiter must answer within its window or it is skipped. Dead waiters don't stall the line.</span></div></li>
+    <li><div><b>Lapsed lease</b><span>No renew means expired, and the next waiter is called. An away human and a crashed program are treated alike.</span></div></li>
+    <li><div><b>Delegate</b><span>The owner can hand the key to a specific waiter and gets it back when that waiter finishes.</span></div></li>
+    <li><div><b>Subscriptions</b><span>Everyone involved with a key hears about grants, endings, queue changes and committed changes, each numbered per key.</span></div></li>
+    <li><div><b>Outcome lookup</b><span>"Did my write already win?" can be asked later using the idempotency key, so a lost reply never means a double write.</span></div></li>
+    <li><div><b>Fail closed</b><span>If Dibs can't be reached, clients refuse new governed writes and keep reads working.</span></div></li>
+    <li><div><b>Lazy state</b><span>A key exists only while someone holds, waits or watches. Nothing to pre-create.</span></div></li>
+    <li><div><b>Observers</b><span>Viewers show up in the status and in events, but never affect who may edit.</span></div></li>
+  </ol>
+</section>
+
+<!-- ============================================================ 6 -->
+<section id="queue">
+  <h2><span class="num">6</span>Who goes next</h2>
+  <p class="sub">Fair by default, with three honest ways to jump ahead.</p>
+
+  <div class="card">
+    <figure>
+      <svg viewBox="0 0 900 330" role="img" aria-label="Queue ordering: urgent first, then a short cut-in, then arrival order">
+        <defs>
+          <marker id="a6" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0 0L10 5L0 10z" fill="var(--muted)"/>
+          </marker>
+        </defs>
+        <text x="20" y="24" font-size="13" font-weight="700" class="muted">ARRIVAL ORDER (who got in line first)</text>
+        <rect x="20" y="36" width="150" height="54" rx="10" fill="var(--wait-soft)" stroke="var(--wait)" stroke-width="2"/>
+        <text x="95" y="60" text-anchor="middle" font-weight="700" font-size="14">1. Ann</text>
+        <text x="95" y="78" text-anchor="middle" font-size="11" class="muted">long, normal</text>
+        <rect x="190" y="36" width="150" height="54" rx="10" fill="var(--wait-soft)" stroke="var(--wait)" stroke-width="2"/>
+        <text x="265" y="60" text-anchor="middle" font-weight="700" font-size="14">2. Ben</text>
+        <text x="265" y="78" text-anchor="middle" font-size="11" class="muted">long, normal</text>
+        <rect x="360" y="36" width="150" height="54" rx="10" fill="var(--wait-soft)" stroke="var(--wait)" stroke-width="2"/>
+        <text x="435" y="60" text-anchor="middle" font-weight="700" font-size="14">3. Cy (quick fix)</text>
+        <text x="435" y="78" text-anchor="middle" font-size="11" class="muted">SHORT, normal</text>
+        <rect x="530" y="36" width="150" height="54" rx="10" fill="var(--wait-soft)" stroke="var(--wait)" stroke-width="2"/>
+        <text x="605" y="60" text-anchor="middle" font-weight="700" font-size="14">4. Di (urgent)</text>
+        <text x="605" y="78" text-anchor="middle" font-size="11" class="muted">long, HIGH</text>
+        <rect x="700" y="36" width="180" height="54" rx="10" fill="var(--wait-soft)" stroke="var(--wait)" stroke-width="2"/>
+        <text x="790" y="60" text-anchor="middle" font-weight="700" font-size="14">5. Eve (waited 6 min)</text>
+        <text x="790" y="78" text-anchor="middle" font-size="11" class="muted">long, normal → aged to HIGH</text>
+
+        <text x="20" y="140" font-size="13" font-weight="700" class="muted">ACTUAL ORDER WHEN THE OWNER RELEASES</text>
+        <rect x="20" y="152" width="150" height="62" rx="10" fill="var(--owner-soft)" stroke="var(--owner)" stroke-width="2.5"/>
+        <text x="95" y="178" text-anchor="middle" font-weight="700" font-size="14">1st: Di</text>
+        <text x="95" y="198" text-anchor="middle" font-size="11" class="muted">why = urgent</text>
+        <rect x="190" y="152" width="150" height="62" rx="10" fill="var(--owner-soft)" stroke="var(--owner)" stroke-width="2"/>
+        <text x="265" y="178" text-anchor="middle" font-weight="700" font-size="14">2nd: Eve</text>
+        <text x="265" y="198" text-anchor="middle" font-size="11" class="muted">why = aged</text>
+        <rect x="360" y="152" width="150" height="62" rx="10" fill="var(--owner-soft)" stroke="var(--owner)" stroke-width="2"/>
+        <text x="435" y="178" text-anchor="middle" font-weight="700" font-size="14">3rd: Cy</text>
+        <text x="435" y="198" text-anchor="middle" font-size="11" class="muted">why = cut_in</text>
+        <rect x="530" y="152" width="150" height="62" rx="10" fill="var(--owner-soft)" stroke="var(--owner)" stroke-width="2"/>
+        <text x="605" y="178" text-anchor="middle" font-weight="700" font-size="14">4th: Ann</text>
+        <text x="605" y="198" text-anchor="middle" font-size="11" class="muted">why = fifo</text>
+        <rect x="700" y="152" width="180" height="62" rx="10" fill="var(--owner-soft)" stroke="var(--owner)" stroke-width="2"/>
+        <text x="790" y="178" text-anchor="middle" font-weight="700" font-size="14">5th: Ben</text>
+        <text x="790" y="198" text-anchor="middle" font-size="11" class="muted">why = fifo</text>
+
+        <rect x="20" y="246" width="860" height="64" rx="10" fill="var(--accent-soft)" stroke="var(--accent)"/>
+        <text x="450" y="272" text-anchor="middle" font-size="13">Order of tests: <tspan font-weight="700">urgency (after aging)</tspan> → <tspan font-weight="700">short job cut-in (within a cap)</tspan> → <tspan font-weight="700">arrival order</tspan></text>
+        <text x="450" y="294" text-anchor="middle" font-size="12" class="muted">Jumps happen only when someone releases. The current owner is never interrupted.</text>
+      </svg>
+      <figcaption>Aging means a normal waiter can't be starved forever by a stream of urgent ones, and the cut-in cap means quick jobs can't monopolise the key. Every jump is explained in the status and events (<code>why</code>).</figcaption>
+    </figure>
+  </div>
+</section>
+
+<!-- ============================================================ 7 -->
+<section id="write">
+  <h2><span class="num">7</span>A safe write, step by step</h2>
+  <p class="sub">What an application does around any edit. The SDKs wrap this in one call (<code>hold</code>).</p>
+
+  <div class="card">
+    <figure>
+      <svg viewBox="0 0 900 470" role="img" aria-label="Sequence diagram of a write: acquire, wait for grant, write with version check, release with change">
+        <defs>
+          <marker id="a7" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0 0L10 5L0 10z" fill="var(--ink)"/>
+          </marker>
+        </defs>
+        <rect x="60" y="10" width="170" height="40" rx="8" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="2"/>
+        <text x="145" y="35" text-anchor="middle" font-weight="700" font-size="14">Application</text>
+        <rect x="365" y="10" width="170" height="40" rx="8" fill="var(--wait-soft)" stroke="var(--wait)" stroke-width="2"/>
+        <text x="450" y="35" text-anchor="middle" font-weight="700" font-size="14">Dibs</text>
+        <rect x="670" y="10" width="170" height="40" rx="8" fill="var(--owner-soft)" stroke="var(--owner)" stroke-width="2"/>
+        <text x="755" y="35" text-anchor="middle" font-weight="700" font-size="14">Database</text>
+        <line x1="145" y1="50" x2="145" y2="450" stroke="var(--line)" stroke-width="2" stroke-dasharray="5 5"/>
+        <line x1="450" y1="50" x2="450" y2="450" stroke="var(--line)" stroke-width="2" stroke-dasharray="5 5"/>
+        <line x1="755" y1="50" x2="755" y2="450" stroke="var(--line)" stroke-width="2" stroke-dasharray="5 5"/>
+
+        <line x1="145" y1="90" x2="448" y2="90" stroke="var(--ink)" stroke-width="2" marker-end="url(#a7)"/>
+        <text x="296" y="82" text-anchor="middle" font-size="12">1. acquire(key, actor, window)</text>
+        <line x1="448" y1="125" x2="147" y2="125" stroke="var(--ink)" stroke-width="2" marker-end="url(#a7)"/>
+        <text x="296" y="117" text-anchor="middle" font-size="12">2. "queued, position 2"</text>
+        <text x="296" y="145" text-anchor="middle" font-size="11" class="muted">... the app shows "2 people ahead" and waits ...</text>
+        <line x1="448" y1="175" x2="147" y2="175" stroke="var(--ink)" stroke-width="2" marker-end="url(#a7)"/>
+        <text x="296" y="167" text-anchor="middle" font-size="12">3. event: granted</text>
+        <line x1="145" y1="210" x2="448" y2="210" stroke="var(--ink)" stroke-width="2" marker-end="url(#a7)"/>
+        <text x="296" y="202" text-anchor="middle" font-size="12">4. renew (= ack)</text>
+
+        <rect x="60" y="240" width="780" height="90" rx="10" fill="var(--panel)" stroke="var(--owner)" stroke-width="1.5" stroke-dasharray="6 4"/>
+        <text x="72" y="258" font-size="11" class="muted">while owning (renew automatically every window ÷ 3)</text>
+        <line x1="145" y1="290" x2="753" y2="290" stroke="var(--ink)" stroke-width="2" marker-end="url(#a7)"/>
+        <text x="450" y="282" text-anchor="middle" font-size="12" class="mono">5. UPDATE ... WHERE id=? AND row_version=?</text>
+        <line x1="753" y1="318" x2="147" y2="318" stroke="var(--ink)" stroke-width="2" marker-end="url(#a7)"/>
+        <text x="450" y="312" text-anchor="middle" font-size="12">6. rows affected = 1 (or 0 = stale: retry)</text>
+
+        <line x1="145" y1="365" x2="448" y2="365" stroke="var(--ink)" stroke-width="2" marker-end="url(#a7)"/>
+        <text x="296" y="357" text-anchor="middle" font-size="12">7. release(change = {new version, fields}, idempotency key)</text>
+        <line x1="448" y1="400" x2="147" y2="400" stroke="var(--ink)" stroke-width="2" marker-end="url(#a7)"/>
+        <text x="296" y="392" text-anchor="middle" font-size="12">8. ok</text>
+        <text x="460" y="425" font-size="11" class="muted">→ the next waiter is granted; watchers get a "changed" event</text>
+        <text x="460" y="442" font-size="11" class="muted">→ the idempotency key now answers "did my write win?"</text>
+      </svg>
+      <figcaption>The database check in step 5 is what guarantees correctness. Dibs in steps 1 to 4 and 7 only makes the common case smooth.</figcaption>
+    </figure>
+  </div>
+
+  <div class="callout warn"><b>Lost the reply?</b> If the connection drops after step 5, ask <code>outcome(idempotency_key)</code>. It tells you whether the write already went through, so you never write twice.</div>
+</section>
+
+<!-- ============================================================ 8 -->
+<section id="time">
+  <h2><span class="num">8</span>Time and leases</h2>
+  <p class="sub">An owner is only "owner" while it keeps proving it is still there.</p>
+
+  <div class="card">
+    <figure>
+      <svg viewBox="0 0 900 270" role="img" aria-label="Timeline: owner renews, then stops, lease lapses, next waiter granted and acknowledges">
+        <defs>
+          <marker id="a8" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0 0L10 5L0 10z" fill="var(--muted)"/>
+          </marker>
+        </defs>
+        <text x="20" y="40" font-size="13" font-weight="700">Alice</text>
+        <rect x="80" y="26" width="380" height="22" rx="6" fill="var(--owner-soft)" stroke="var(--owner)" stroke-width="2"/>
+        <text x="270" y="42" text-anchor="middle" font-size="12">owner (renewing)</text>
+        <g fill="var(--owner)"><circle cx="150" cy="37" r="5"/><circle cx="230" cy="37" r="5"/><circle cx="310" cy="37" r="5"/><circle cx="390" cy="37" r="5"/></g>
+        <text x="150" y="68" text-anchor="middle" font-size="10" class="muted">renew</text>
+        <text x="390" y="68" text-anchor="middle" font-size="10" class="muted">last renew</text>
+        <rect x="460" y="26" width="110" height="22" rx="6" fill="var(--bad-soft)" stroke="var(--bad)" stroke-width="2" stroke-dasharray="4 3"/>
+        <text x="515" y="42" text-anchor="middle" font-size="11">silence</text>
+        <text x="20" y="130" font-size="13" font-weight="700">Bob</text>
+        <rect x="80" y="116" width="490" height="22" rx="6" fill="var(--wait-soft)" stroke="var(--wait)" stroke-width="2"/>
+        <text x="325" y="132" text-anchor="middle" font-size="12">waiting in line</text>
+        <rect x="570" y="116" width="110" height="22" rx="6" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="2"/>
+        <text x="625" y="132" text-anchor="middle" font-size="11">granted, ack?</text>
+        <rect x="680" y="116" width="190" height="22" rx="6" fill="var(--owner-soft)" stroke="var(--owner)" stroke-width="2"/>
+        <text x="775" y="132" text-anchor="middle" font-size="12">owner</text>
+        <line x1="570" y1="20" x2="570" y2="170" stroke="var(--bad)" stroke-width="2" stroke-dasharray="4 4"/>
+        <text x="576" y="165" font-size="11" class="muted">lease ends: Alice → "expired"</text>
+        <line x1="680" y1="108" x2="680" y2="170" stroke="var(--owner)" stroke-width="2" stroke-dasharray="4 4"/>
+        <text x="686" y="185" font-size="11" class="muted">Bob renews = ack</text>
+
+        <line x1="80" y1="225" x2="880" y2="225" stroke="var(--muted)" stroke-width="2" marker-end="url(#a8)"/>
+        <text x="880" y="245" text-anchor="end" font-size="11" class="muted">time (always moves forward, set by the leader)</text>
+        <text x="80" y="245" font-size="11" class="muted">renew interval is about window ÷ 3, so one missed beat is survivable</text>
+      </svg>
+      <figcaption>The window is configured per kind of work. A person gets a longer window than a batch job, because a person may simply be thinking.</figcaption>
+    </figure>
+  </div>
+
+  <div class="callout"><b>Time never goes backwards.</b> Dibs trusts one clock, the server's (the leader's once clustered), and never the callers' clocks. A test mode (<code>dibsd --dev --manual-clock</code>) lets scenarios advance time by hand, which is how the shared conformance tests stay exact.</div>
+</section>
+
+<!-- ============================================================ 9 -->
+<section id="events">
+  <h2><span class="num">9</span>Events and presence</h2>
+  <p class="sub">Dibs reports; each actor decides how to react.</p>
+
+  <div class="card">
+    <figure>
+      <svg viewBox="0 0 900 300" role="img" aria-label="Events flow from Dibs to subscribed screens and agents; viewers filter by fields">
+        <defs>
+          <marker id="a9" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0 0L10 5L0 10z" fill="var(--muted)"/>
+          </marker>
+        </defs>
+        <rect x="20" y="100" width="200" height="90" rx="12" fill="var(--wait-soft)" stroke="var(--wait)" stroke-width="2"/>
+        <text x="120" y="132" text-anchor="middle" font-weight="700" font-size="15">Dibs</text>
+        <text x="120" y="153" text-anchor="middle" font-size="12" class="muted">key title/42</text>
+        <text x="120" y="171" text-anchor="middle" font-size="12" class="muted">numbered events: seq 41, 42, 43...</text>
+
+        <rect x="400" y="20" width="230" height="60" rx="10" fill="var(--owner-soft)" stroke="var(--owner)" stroke-width="2"/>
+        <text x="515" y="46" text-anchor="middle" font-weight="700" font-size="13">Owner's screen</text>
+        <text x="515" y="64" text-anchor="middle" font-size="11" class="muted">hears everything (e.g. "Dana joined")</text>
+        <rect x="400" y="110" width="230" height="60" rx="10" fill="var(--wait-soft)" stroke="var(--wait)" stroke-width="2"/>
+        <text x="515" y="136" text-anchor="middle" font-weight="700" font-size="13">Waiting agent</text>
+        <text x="515" y="154" text-anchor="middle" font-size="11" class="muted">"you are now 1st in line"</text>
+        <rect x="400" y="200" width="230" height="70" rx="10" fill="var(--view-soft)" stroke="var(--view)" stroke-width="2"/>
+        <text x="515" y="226" text-anchor="middle" font-weight="700" font-size="13">Viewer watching "price"</text>
+        <text x="515" y="244" text-anchor="middle" font-size="11" class="muted">only told when "price" changes</text>
+
+        <line x1="220" y1="130" x2="398" y2="55" stroke="var(--muted)" stroke-width="2" marker-end="url(#a9)"/>
+        <line x1="220" y1="145" x2="398" y2="140" stroke="var(--muted)" stroke-width="2" marker-end="url(#a9)"/>
+        <line x1="220" y1="160" x2="398" y2="232" stroke="var(--muted)" stroke-width="2" marker-end="url(#a9)"/>
+
+        <rect x="680" y="60" width="200" height="190" rx="10" fill="var(--panel)" stroke="var(--line)" stroke-width="2"/>
+        <text x="780" y="84" text-anchor="middle" font-weight="700" font-size="13">Event kinds</text>
+        <text x="696" y="108" font-size="12" class="mono">granted · reverted</text>
+        <text x="696" y="128" font-size="12" class="mono">ended</text>
+        <text x="696" y="148" font-size="12" class="mono">changed</text>
+        <text x="696" y="168" font-size="12" class="mono">queue_changed</text>
+        <text x="696" y="188" font-size="12" class="mono">reprioritized</text>
+        <text x="696" y="208" font-size="12" class="mono">viewer_joined/left</text>
+        <text x="696" y="234" font-size="11" class="muted">each has a per-key seq</text>
+      </svg>
+      <figcaption>Using the CLI: <code>dibs watch title/42</code> prints exactly these events as they happen.</figcaption>
+    </figure>
+  </div>
+
+  <h3>Catching up after a dropped connection</h3>
+  <p>Every event carries a per-key sequence number. A watcher that reconnects says "I last saw 41" and Dibs replays the missed <code>changed</code> events in order. If the gap is too old for Dibs to remember, it answers <b>gap</b>, which means "re-read the record from your database, then continue from here". The <code>dibs watch</code> command does this automatically.</p>
+</section>
+
+<!-- ============================================================ 10 -->
+<section id="ha">
+  <h2><span class="num">10</span>High availability (planned)</h2>
+  <p class="sub">Today: one server that snapshots to disk. Next: three servers that agree.</p>
+
+  <div class="card">
+    <figure>
+      <svg viewBox="0 0 900 280" role="img" aria-label="Three Dibs nodes with a leader replicating a command log to two followers">
+        <defs>
+          <marker id="a10" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0 0L10 5L0 10z" fill="var(--muted)"/>
+          </marker>
+        </defs>
+        <rect x="20" y="100" width="150" height="70" rx="10" fill="var(--panel)" stroke="var(--line)" stroke-width="2"/>
+        <text x="95" y="130" text-anchor="middle" font-weight="700" font-size="14">Clients</text>
+        <text x="95" y="150" text-anchor="middle" font-size="11" class="muted">follow "not_leader"</text>
+        <rect x="290" y="95" width="200" height="80" rx="12" fill="var(--owner-soft)" stroke="var(--owner)" stroke-width="2.5"/>
+        <text x="390" y="125" text-anchor="middle" font-weight="700" font-size="15">Leader</text>
+        <text x="390" y="146" text-anchor="middle" font-size="11" class="muted">stamps the time, orders commands</text>
+        <text x="390" y="162" text-anchor="middle" font-size="11" class="muted">proposes the clock tick</text>
+        <rect x="650" y="20" width="200" height="80" rx="12" fill="var(--panel)" stroke="var(--accent)" stroke-width="2"/>
+        <text x="750" y="52" text-anchor="middle" font-weight="700" font-size="14">Follower A</text>
+        <text x="750" y="74" text-anchor="middle" font-size="11" class="muted">same log, same state</text>
+        <rect x="650" y="170" width="200" height="80" rx="12" fill="var(--panel)" stroke="var(--accent)" stroke-width="2"/>
+        <text x="750" y="202" text-anchor="middle" font-weight="700" font-size="14">Follower B</text>
+        <text x="750" y="224" text-anchor="middle" font-size="11" class="muted">same log, same state</text>
+        <line x1="170" y1="135" x2="288" y2="135" stroke="var(--muted)" stroke-width="2" marker-end="url(#a10)"/>
+        <line x1="490" y1="115" x2="648" y2="65" stroke="var(--accent)" stroke-width="2" marker-end="url(#a10)"/>
+        <line x1="490" y1="155" x2="648" y2="205" stroke="var(--accent)" stroke-width="2" marker-end="url(#a10)"/>
+        <text x="560" y="72" font-size="11" class="muted" transform="rotate(-20 560 72)">command log</text>
+        <text x="560" y="205" font-size="11" class="muted" transform="rotate(20 560 205)">command log</text>
+      </svg>
+      <figcaption>A command counts once a majority has it. Three nodes survive one failure; five survive two. The pure core is what makes this simple: each node just applies the same commands in the same order.</figcaption>
+    </figure>
+  </div>
+  <p>The target: kill the leader during heavy load and a new one is serving within 2 seconds, with no key ever owned by two actors and no committed grant lost.</p>
+</section>
+
+<!-- ============================================================ 11 -->
+<section id="cli">
+  <h2><span class="num">11</span>The dibs CLI</h2>
+  <p class="sub">A client of a running <code>dibsd</code>. It holds no state of its own.</p>
+
+  <div class="card">
+    <figure>
+      <svg viewBox="0 0 900 150" role="img" aria-label="dibs CLI connects to dibsd over TCP, or starts a throwaway one with dibs dev">
+        <defs>
+          <marker id="a11" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0 0L10 5L0 10z" fill="var(--muted)"/>
+          </marker>
+        </defs>
+        <rect x="20" y="40" width="190" height="70" rx="12" fill="var(--wait-soft)" stroke="var(--wait)" stroke-width="2"/>
+        <text x="115" y="70" text-anchor="middle" font-weight="700" font-size="15">dibs (CLI)</text>
+        <text x="115" y="92" text-anchor="middle" font-size="12" class="muted">status · watch · acquire ...</text>
+        <rect x="360" y="40" width="190" height="70" rx="12" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="2"/>
+        <text x="455" y="70" text-anchor="middle" font-weight="700" font-size="15">dibsd (running)</text>
+        <text x="455" y="92" text-anchor="middle" font-size="12" class="muted">--addr or DIBS_ADDR</text>
+        <line x1="210" y1="75" x2="358" y2="75" stroke="var(--muted)" stroke-width="2" marker-end="url(#a11)"/>
+        <text x="284" y="66" text-anchor="middle" font-size="11" class="muted">TCP + JSON lines</text>
+        <rect x="690" y="40" width="190" height="70" rx="12" fill="var(--panel)" stroke="var(--line)" stroke-width="2" stroke-dasharray="5 4"/>
+        <text x="785" y="70" text-anchor="middle" font-weight="700" font-size="14">throwaway dibsd</text>
+        <text x="785" y="92" text-anchor="middle" font-size="12" class="muted">started by `dibs dev`</text>
+        <line x1="210" y1="100" x2="690" y2="115" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 4"/>
+        <text x="450" y="135" text-anchor="middle" font-size="11" class="muted">or let dibs spawn its own for a quick experiment</text>
+      </svg>
+    </figure>
+  </div>
+
+  <table>
+    <tr><th>Try this</th><th>What it does</th></tr>
+    <tr><td><code>dibs dev</code></td><td>Starts a throwaway server and prints its address.</td></tr>
+    <tr><td><code>dibs status title/42</code></td><td>Who owns it, who is waiting (in promotion order, with the reason), who is viewing.</td></tr>
+    <tr><td><code>dibs watch title/42</code></td><td>Streams live events; reconnects and resumes from the last <code>seq</code> seen.</td></tr>
+    <tr><td><code>dibs acquire title/42 --actor alice</code></td><td>Claims the key and prints your token.</td></tr>
+    <tr><td><code>dibs acquire title/42 --hold -- make deploy</code></td><td>Waits for the key, runs the command while keeping the lease alive, then releases. The command gets <code>DIBS_KEY</code> and <code>DIBS_TOKEN</code>. Stops the command if the lease is lost.</td></tr>
+    <tr><td><code>dibs release title/42 7 --version v9 --fields name</code></td><td>Releases and reports the change that was written.</td></tr>
+    <tr><td><code>dibs observe title/42 --actor carol</code></td><td>Shows up as a viewer and stays until you stop it.</td></tr>
+    <tr><td><code>dibs --json ...</code></td><td>Machine-readable output for scripts and agents.</td></tr>
+  </table>
+  <p>Exit codes: <code>0</code> ok · <code>1</code> server error · <code>2</code> usage · <code>3</code> cannot reach Dibs (fails closed) · <code>70</code> lease lost during <code>--hold</code> · <code>75</code> gave up waiting.</p>
+</section>
+
+<footer>
+  Source of truth: <code>docs/design.md</code> (the rules), <code>docs/protocol.md</code> (the wire format) and <code>docs/decisions/</code> (why). This page is a friendly summary and the docs win if they disagree.
+</footer>
+</div>
+
+<script>
+  (function () {
+    var root = document.documentElement, btn = document.getElementById('themebtn');
+    try { var saved = localStorage.getItem('dibs-theme'); if (saved) root.setAttribute('data-theme', saved); } catch (e) {}
+    btn.addEventListener('click', function () {
+      var dark = root.getAttribute('data-theme') === 'dark' ||
+        (!root.getAttribute('data-theme') && window.matchMedia('(prefers-color-scheme: dark)').matches);
+      var next = dark ? 'light' : 'dark';
+      root.setAttribute('data-theme', next);
+      try { localStorage.setItem('dibs-theme', next); } catch (e) {}
+    });
+  })();
+</script>
+</body>
+</html>

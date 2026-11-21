@@ -1,0 +1,827 @@
+//! `dibs` — command-line client for a running `dibsd`.
+//!
+//! Speaks the NDJSON/TCP wire protocol (`docs/protocol.md`). It holds no state
+//! of its own: every command is one or more requests to the server named by
+//! `--addr` / `DIBS_ADDR` (default `127.0.0.1:7878`). `dibs dev` starts a
+//! throwaway `dibsd --dev` for trying things out.
+//!
+//! Std only, plus `serde_json`: one reader thread per connection feeds a
+//! channel, so every loop here can wait with a timeout.
+
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpStream;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
+
+const EXIT_ERROR: i32 = 1;
+const EXIT_USAGE: i32 = 2;
+/// `dibsd` unreachable: fail closed, like the SDKs.
+const EXIT_UNAVAILABLE: i32 = 3;
+/// `--hold`: the lease was lost while the command ran.
+const EXIT_LOST: i32 = 70;
+/// `--wait-timeout` elapsed before the key was granted.
+const EXIT_TIMEOUT: i32 = 75;
+
+const DEFAULT_ADDR: &str = "127.0.0.1:7878";
+const DEFAULT_WINDOW_MS: u64 = 30_000;
+const CALL_TIMEOUT: Duration = Duration::from_secs(10);
+const POLL: Duration = Duration::from_millis(50);
+
+const USAGE: &str = "\
+dibs [--addr HOST:PORT] [--json] <command> [args]
+
+  status <key>                       who owns it, who waits, who views
+  status-many <key>...               records for many keys (idle keys omitted)
+  watch <key> [--since SEQ]          stream events; reconnects and resumes
+  acquire <key> [--wait] [--hold -- CMD...]
+        --actor ID --kind human|assisted|autonomous|code --principal P
+        --window MS --class short|long --urgency normal|high --intent a,b
+        --wait-timeout MS            (with --wait or --hold)
+        --version V --fields a,b --idempotency-key K   (--hold: sent on release)
+  renew <key> <token>
+  release <key> <token> [--version V --fields a,b] [--idempotency-key K]
+  leave <key> <token>
+  delegate <key> <token> --to <token>
+  observe <key> [--actor ... --window MS --fields a,b]   stays and renews
+  reprioritize <key> <token> [--urgency high] [--actor ...]
+  set-policy <prefix> [--cutin-cap-ms N] [--age-to-high-ms N] | --remove
+  outcome <idempotency-key>
+  ping
+  dev [--manual-clock]               run a throwaway dibsd --dev
+
+Environment: DIBS_ADDR, DIBS_ACTOR, DIBS_ACTOR_KIND, DIBSD_BIN (for `dev`).
+--hold runs CMD while owning the key, renewing the lease, with DIBS_KEY,
+DIBS_TOKEN (a fencing token) and DIBS_ADDR set; messages go to stderr.
+Exit codes: 0 ok, 1 server error, 2 usage, 3 cannot reach dibsd,
+70 lease lost during --hold, 75 --wait-timeout.
+";
+
+fn fail(code: i32, msg: impl AsRef<str>) -> ! {
+    eprintln!("dibs: {}", msg.as_ref());
+    std::process::exit(code);
+}
+
+fn usage_err(msg: impl AsRef<str>) -> ! {
+    fail(EXIT_USAGE, format!("{} (try `dibs --help`)", msg.as_ref()))
+}
+
+// ---------------------------------------------------------------- arguments
+
+const BOOL_FLAGS: &[&str] = &["json", "wait", "hold", "remove", "manual-clock", "help"];
+
+#[derive(Default)]
+struct Args {
+    pos: Vec<String>,
+    flags: HashMap<String, String>,
+    bools: HashSet<String>,
+    /// Everything after a bare `--`.
+    rest: Vec<String>,
+}
+
+impl Args {
+    fn parse(argv: impl IntoIterator<Item = String>) -> Args {
+        let mut a = Args::default();
+        let mut it = argv.into_iter();
+        while let Some(arg) = it.next() {
+            if arg == "--" {
+                a.rest = it.by_ref().collect();
+                break;
+            }
+            if arg == "-h" {
+                a.bools.insert("help".into());
+            } else if let Some(name) = arg.strip_prefix("--") {
+                if let Some((n, v)) = name.split_once('=') {
+                    a.flags.insert(n.into(), v.into());
+                } else if BOOL_FLAGS.contains(&name) {
+                    a.bools.insert(name.into());
+                } else {
+                    let Some(v) = it.next() else {
+                        usage_err(format!("--{name} needs a value"));
+                    };
+                    a.flags.insert(name.into(), v);
+                }
+            } else {
+                a.pos.push(arg);
+            }
+        }
+        a
+    }
+
+    fn flag(&self, name: &str) -> Option<&str> {
+        self.flags.get(name).map(String::as_str)
+    }
+
+    fn has(&self, name: &str) -> bool {
+        self.bools.contains(name)
+    }
+
+    fn num(&self, name: &str) -> Option<u64> {
+        self.flag(name).map(|v| {
+            v.parse()
+                .unwrap_or_else(|_| usage_err(format!("--{name} needs a number, got {v:?}")))
+        })
+    }
+
+    fn list(&self, name: &str) -> Option<Vec<String>> {
+        self.flag(name).map(|v| {
+            v.split(',')
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+    }
+
+    /// Positional argument `i`, named for the error message.
+    fn arg(&self, i: usize, what: &str) -> &str {
+        self.pos
+            .get(i)
+            .map(String::as_str)
+            .unwrap_or_else(|| usage_err(format!("missing <{what}>")))
+    }
+
+    fn token(&self, i: usize) -> u64 {
+        let t = self.arg(i, "token");
+        t.parse()
+            .unwrap_or_else(|_| usage_err(format!("<token> must be a number, got {t:?}")))
+    }
+
+    fn window(&self) -> u64 {
+        self.num("window").unwrap_or(DEFAULT_WINDOW_MS)
+    }
+
+    fn actor(&self) -> Value {
+        let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+        let id = self
+            .flag("actor")
+            .map(str::to_owned)
+            .or_else(|| env("DIBS_ACTOR"))
+            .unwrap_or_else(|| {
+                let user = env("USER").or_else(|| env("USERNAME")).unwrap_or_default();
+                format!("cli:{user}")
+            });
+        let kind = self
+            .flag("kind")
+            .map(str::to_owned)
+            .or_else(|| env("DIBS_ACTOR_KIND"))
+            .unwrap_or_else(|| "code".into());
+        let mut actor = json!({"id": id, "kind": kind});
+        if let Some(p) = self.flag("principal") {
+            actor["principal"] = json!(p);
+        }
+        actor
+    }
+
+    /// `{version, fields}` when `--version` was given.
+    fn change(&self) -> Option<Value> {
+        self.flag("version")
+            .map(|v| json!({"version": v, "fields": self.list("fields").unwrap_or_default()}))
+    }
+}
+
+// --------------------------------------------------------------- connection
+
+enum Msg {
+    Line(Value),
+    Timeout,
+    Closed,
+}
+
+struct Conn {
+    wr: TcpStream,
+    rx: Receiver<Value>,
+    /// Events that arrived while waiting for a reply.
+    pending: VecDeque<Value>,
+    next_id: u64,
+}
+
+impl Conn {
+    fn connect(addr: &str) -> std::io::Result<Conn> {
+        let s = TcpStream::connect(addr)?;
+        s.set_nodelay(true)?;
+        let rd = s.try_clone()?;
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(rd).lines() {
+                let Ok(line) = line else { break };
+                if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                    if tx.send(v).is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        Ok(Conn {
+            wr: s,
+            rx,
+            pending: VecDeque::new(),
+            next_id: 0,
+        })
+    }
+
+    fn connect_or_die(addr: &str) -> Conn {
+        Conn::connect(addr).unwrap_or_else(|e| {
+            fail(
+                EXIT_UNAVAILABLE,
+                format!("cannot reach dibsd at {addr}: {e} (start one, or try `dibs dev`)"),
+            )
+        })
+    }
+
+    fn call(&mut self, mut req: Value) -> Result<Value, String> {
+        self.next_id += 1;
+        let id = self.next_id;
+        req["id"] = json!(id);
+        let mut line = req.to_string();
+        line.push('\n');
+        self.wr
+            .write_all(line.as_bytes())
+            .map_err(|e| format!("write failed: {e}"))?;
+        let deadline = Instant::now() + CALL_TIMEOUT;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.rx.recv_timeout(left) {
+                Ok(v) if v.get("id").and_then(Value::as_u64) == Some(id) => return Ok(v),
+                Ok(v) => self.pending.push_back(v),
+                Err(RecvTimeoutError::Timeout) => return Err("timed out waiting for dibsd".into()),
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err("connection closed by dibsd".into())
+                }
+            }
+        }
+    }
+
+    /// Like `call`, but a failure ends the program (fail closed).
+    fn call_or_die(&mut self, req: Value) -> Value {
+        self.call(req).unwrap_or_else(|e| fail(EXIT_UNAVAILABLE, e))
+    }
+
+    fn next(&mut self, wait: Duration) -> Msg {
+        if let Some(v) = self.pending.pop_front() {
+            return Msg::Line(v);
+        }
+        match self.rx.recv_timeout(wait) {
+            Ok(v) => Msg::Line(v),
+            Err(RecvTimeoutError::Timeout) => Msg::Timeout,
+            Err(RecvTimeoutError::Disconnected) => Msg::Closed,
+        }
+    }
+}
+
+// ------------------------------------------------------------------- output
+
+#[derive(Clone, Copy)]
+struct Out {
+    json: bool,
+    /// Chatter goes to stderr (`--hold`, so the command's stdout stays clean).
+    err: bool,
+}
+
+impl Out {
+    fn line(&self, s: &str) {
+        let r = if self.err {
+            writeln!(std::io::stderr(), "{s}")
+        } else {
+            writeln!(std::io::stdout().lock(), "{s}")
+        };
+        if r.is_err() {
+            // Reader went away (`dibs watch | head -1`).
+            std::process::exit(0);
+        }
+    }
+
+    fn reply(&self, key: &str, v: &Value, now: Option<u64>) {
+        if self.json {
+            self.line(&v.to_string());
+        } else {
+            self.line(&fmt_reply(key, v, now));
+        }
+    }
+
+    fn event(&self, v: &Value) {
+        if self.json {
+            self.line(&v.to_string());
+        } else {
+            self.line(&fmt_event(v));
+        }
+    }
+}
+
+fn compact(x: &Value) -> String {
+    match x {
+        Value::String(s) => s.clone(),
+        _ => x.to_string(),
+    }
+}
+
+fn fmt_fields(v: &Value, skip: &[&str]) -> String {
+    v.as_object()
+        .map(|m| {
+            m.iter()
+                .filter(|(k, _)| !skip.contains(&k.as_str()))
+                .map(|(k, x)| format!("{k}={}", compact(x)))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .unwrap_or_default()
+}
+
+fn fmt_event(e: &Value) -> String {
+    let name = e["event"].as_str().unwrap_or("?");
+    let seq = e["seq"].as_u64().unwrap_or(0);
+    let key = e["key"].as_str().unwrap_or("");
+    let rest = fmt_fields(e, &["event", "seq", "key"]);
+    format!("#{seq} {name} {key} {rest}").trim_end().to_owned()
+}
+
+fn fmt_reply(key: &str, v: &Value, now: Option<u64>) -> String {
+    match v["result"].as_str().unwrap_or("?") {
+        "status" => fmt_status(key, v, now),
+        "error" => {
+            let msg = v["message"].as_str().map(|m| format!(" ({m})"));
+            format!(
+                "error {}{}",
+                v["code"].as_str().unwrap_or("?"),
+                msg.unwrap_or_default()
+            )
+        }
+        r => format!("{r} {}", fmt_fields(v, &["id", "result"]))
+            .trim_end()
+            .to_owned(),
+    }
+}
+
+fn actor_str(claim: &Value) -> String {
+    let a = &claim["actor"];
+    match a {
+        Value::String(s) => s.clone(),
+        _ => format!(
+            "{} ({})",
+            a["id"].as_str().unwrap_or("?"),
+            a["kind"].as_str().unwrap_or("?")
+        ),
+    }
+}
+
+fn expiry(claim: &Value, now: Option<u64>) -> String {
+    match (claim["expires_at"].as_u64(), now) {
+        (Some(at), Some(now)) if at >= now => format!(", lease ends in {} ms", at - now),
+        (Some(at), Some(now)) => format!(", lease lapsed {} ms ago", now - at),
+        (Some(at), None) => format!(", expires_at={at}"),
+        _ => String::new(),
+    }
+}
+
+fn fmt_status(key: &str, v: &Value, now: Option<u64>) -> String {
+    let Some(rec) = v.get("record").filter(|r| !r.is_null()) else {
+        return format!("{key}: idle");
+    };
+    let mut s = match rec.get("owner").filter(|o| !o.is_null()) {
+        Some(o) => format!(
+            "{key}: held by {}, token {}{}{}",
+            actor_str(o),
+            o["token"],
+            if o["acked"] == json!(false) {
+                " (granted, awaiting ack)"
+            } else {
+                ""
+            },
+            expiry(o, now)
+        ),
+        None => format!("{key}: no owner"),
+    };
+    if let Some(d) = rec.get("suspended").filter(|d| !d.is_null()) {
+        s += &format!("\n  delegated away: {}, token {}", actor_str(d), d["token"]);
+    }
+    for (i, q) in v["queue"].as_array().into_iter().flatten().enumerate() {
+        s += &format!(
+            "\n  {}. {} token {} [{}, {}] why={}",
+            i + 1,
+            actor_str(q),
+            q["token"],
+            q["class"].as_str().unwrap_or("?"),
+            q["effective"].as_str().unwrap_or("?"),
+            q["why"].as_str().unwrap_or("?")
+        );
+    }
+    for w in rec["viewers"].as_array().into_iter().flatten() {
+        s += &format!("\n  viewing: {} token {}", actor_str(w), w["token"]);
+    }
+    if let Some(ver) = rec["version"].as_str() {
+        s += &format!("\n  last version: {ver}");
+    }
+    s
+}
+
+// ----------------------------------------------------------------- commands
+
+/// Send one request, print the reply, return the exit code.
+fn one_shot(addr: &str, out: Out, key: &str, req: Value) -> i32 {
+    let mut conn = Conn::connect_or_die(addr);
+    let reply = conn.call_or_die(req);
+    let now = if reply["result"] == "status" && !out.json {
+        conn.call(json!({"op": "ping"}))
+            .ok()
+            .and_then(|p| p["now"].as_u64())
+    } else {
+        None
+    };
+    out.reply(key, &reply, now);
+    exit_code(&reply)
+}
+
+fn exit_code(reply: &Value) -> i32 {
+    if reply["result"] == "error" {
+        EXIT_ERROR
+    } else {
+        0
+    }
+}
+
+fn acquire_request(key: &str, a: &Args) -> Value {
+    let mut req = json!({
+        "op": "acquire", "key": key, "actor": a.actor(), "window_ms": a.window(),
+    });
+    for f in ["class", "urgency"] {
+        if let Some(v) = a.flag(f) {
+            req[f] = json!(v);
+        }
+    }
+    if let Some(i) = a.list("intent") {
+        req["intent"] = json!(i);
+    }
+    req
+}
+
+fn is_event(v: &Value, name: &str, token: u64) -> bool {
+    v["event"] == name && v["token"].as_u64() == Some(token)
+}
+
+/// `acquire --wait` / `--hold`: queue if needed, wait for the grant, ack it.
+/// Returns the connection and our token with the key owned.
+fn acquire_and_wait(addr: &str, key: &str, a: &Args, out: Out) -> (Conn, u64) {
+    let mut conn = Conn::connect_or_die(addr);
+    let reply = conn.call_or_die(acquire_request(key, a));
+    out.reply(key, &reply, None);
+    if reply["result"] == "error" {
+        std::process::exit(EXIT_ERROR);
+    }
+    let token = reply["token"].as_u64().unwrap_or(0);
+    if reply["result"] == "queued" {
+        let deadline = a
+            .num("wait-timeout")
+            .map(|ms| Instant::now() + Duration::from_millis(ms));
+        loop {
+            if deadline.is_some_and(|d| Instant::now() >= d) {
+                let _ = conn.call(json!({"op": "leave", "key": key, "token": token}));
+                fail(
+                    EXIT_TIMEOUT,
+                    "timed out waiting for the key; left the queue",
+                );
+            }
+            match conn.next(Duration::from_millis(250)) {
+                Msg::Line(e) if e.get("event").is_some() => {
+                    out.event(&e);
+                    if is_event(&e, "granted", token) {
+                        break;
+                    }
+                    if is_event(&e, "ended", token) {
+                        fail(
+                            EXIT_ERROR,
+                            format!("claim ended while queued: {}", e["reason"]),
+                        );
+                    }
+                }
+                Msg::Line(_) | Msg::Timeout => {}
+                Msg::Closed => fail(EXIT_UNAVAILABLE, "connection closed by dibsd"),
+            }
+        }
+        // A grant must be acknowledged with a renew (rule 5).
+        let ack = conn.call_or_die(json!({"op": "renew", "key": key, "token": token}));
+        out.reply(key, &ack, None);
+        if ack["result"] == "error" {
+            std::process::exit(EXIT_ERROR);
+        }
+    }
+    (conn, token)
+}
+
+fn cmd_acquire(addr: &str, a: &Args, json_out: bool) -> i32 {
+    let key = a.arg(0, "key");
+    let hold = a.has("hold");
+    if !hold && !a.has("wait") {
+        let out = Out {
+            json: json_out,
+            err: false,
+        };
+        return one_shot(addr, out, key, acquire_request(key, a));
+    }
+    if hold && a.rest.is_empty() {
+        usage_err("--hold needs a command after `--`, e.g. dibs acquire k --hold -- make deploy");
+    }
+    let out = Out {
+        json: json_out,
+        err: hold,
+    };
+    let (mut conn, token) = acquire_and_wait(addr, key, a, out);
+    if !hold {
+        // Granted and acknowledged. The lease keeps running: renew or release
+        // it with other commands, or use --hold to have dibs do that.
+        return 0;
+    }
+
+    let mut child = Command::new(&a.rest[0])
+        .args(&a.rest[1..])
+        .env("DIBS_KEY", key)
+        .env("DIBS_TOKEN", token.to_string())
+        .env("DIBS_ADDR", addr)
+        .spawn()
+        .unwrap_or_else(|e| {
+            let _ = conn.call(json!({"op": "leave", "key": key, "token": token}));
+            fail(EXIT_ERROR, format!("cannot run {}: {e}", a.rest[0]))
+        });
+    let every = Duration::from_millis((a.window() / 3).max(10));
+    let mut next_renew = Instant::now() + every;
+    let lost = |child: &mut std::process::Child, why: String| -> ! {
+        let _ = child.kill();
+        let _ = child.wait();
+        fail(EXIT_LOST, format!("lease lost, command stopped: {why}"));
+    };
+    let status = loop {
+        if let Ok(Some(st)) = child.try_wait() {
+            break st;
+        }
+        if Instant::now() >= next_renew {
+            match conn.call(json!({"op": "renew", "key": key, "token": token})) {
+                Ok(r) if r["result"] == "error" => lost(&mut child, compact(&r["code"])),
+                Ok(_) => next_renew = Instant::now() + every,
+                Err(e) => lost(&mut child, e),
+            }
+        }
+        let until = next_renew.saturating_duration_since(Instant::now());
+        match conn.next(until.min(POLL)) {
+            Msg::Line(e) if e.get("event").is_some() => {
+                out.event(&e);
+                if is_event(&e, "ended", token) {
+                    lost(&mut child, format!("claim ended: {}", e["reason"]));
+                }
+            }
+            Msg::Closed => lost(&mut child, "connection closed by dibsd".into()),
+            _ => {}
+        }
+    };
+    let code = status.code().unwrap_or(EXIT_ERROR);
+    let mut rel = json!({"op": "release", "key": key, "token": token});
+    // Report the change only when the command succeeded.
+    if let Some(ch) = a.change().filter(|_| code == 0) {
+        rel["change"] = ch;
+    }
+    if let Some(ik) = a.flag("idempotency-key") {
+        rel["idempotency_key"] = json!(ik);
+    }
+    match conn.call(rel) {
+        Ok(r) => out.reply(key, &r, None),
+        Err(e) => eprintln!("dibs: release failed: {e} (the lease will lapse)"),
+    }
+    code
+}
+
+fn cmd_observe(addr: &str, a: &Args, json_out: bool) -> i32 {
+    let key = a.arg(0, "key");
+    let out = Out {
+        json: json_out,
+        err: false,
+    };
+    let mut conn = Conn::connect_or_die(addr);
+    let mut req = json!({"op": "observe", "key": key, "actor": a.actor(), "window_ms": a.window()});
+    if let Some(f) = a.list("fields") {
+        req["fields"] = json!(f);
+    }
+    let reply = conn.call_or_die(req);
+    out.reply(key, &reply, None);
+    if reply["result"] == "error" {
+        return EXIT_ERROR;
+    }
+    let token = reply["token"].as_u64().unwrap_or(0);
+    let every = Duration::from_millis((a.window() / 3).max(10));
+    let mut next_renew = Instant::now() + every;
+    // Runs until interrupted; an unrenewed viewer expires on the server.
+    loop {
+        if Instant::now() >= next_renew {
+            match conn.call(json!({"op": "renew", "key": key, "token": token})) {
+                Ok(r) if r["result"] == "error" => {
+                    out.reply(key, &r, None);
+                    return EXIT_ERROR;
+                }
+                Ok(_) => next_renew = Instant::now() + every,
+                Err(e) => fail(EXIT_UNAVAILABLE, e),
+            }
+        }
+        match conn.next(next_renew.saturating_duration_since(Instant::now())) {
+            Msg::Line(e) if e.get("event").is_some() => out.event(&e),
+            Msg::Closed => fail(EXIT_UNAVAILABLE, "connection closed by dibsd"),
+            _ => {}
+        }
+    }
+}
+
+/// Stream a key's events. Reconnects with `since` = last seen `seq`, so a
+/// dropped connection replays the missed `changed` events (rule 8).
+fn cmd_watch(addr: &str, a: &Args, json_out: bool) -> i32 {
+    let key = a.arg(0, "key");
+    let out = Out {
+        json: json_out,
+        err: false,
+    };
+    let mut last = a.num("since");
+    let mut first = true;
+    loop {
+        let mut conn = if first {
+            Conn::connect_or_die(addr)
+        } else {
+            match Conn::connect(addr) {
+                Ok(c) => c,
+                Err(_) => {
+                    std::thread::sleep(Duration::from_millis(500));
+                    continue;
+                }
+            }
+        };
+        first = false;
+        let mut req = json!({"op": "watch", "key": key});
+        if let Some(s) = last {
+            req["since"] = json!(s);
+        }
+        if let Ok(reply) = conn.call(req) {
+            match reply["result"].as_str() {
+                Some("error") => {
+                    out.reply(key, &reply, None);
+                    return EXIT_ERROR;
+                }
+                Some("gap") => {
+                    // The log no longer reaches back: the caller re-reads its data.
+                    out.reply(key, &reply, None);
+                    last = reply["seq"].as_u64().or(last);
+                }
+                _ if !out.json => out.line(&format!("watching {key}")),
+                _ => {}
+            }
+            loop {
+                match conn.next(Duration::from_secs(3600)) {
+                    Msg::Line(e) if e.get("event").is_some() => {
+                        out.event(&e);
+                        last = e["seq"].as_u64().max(last);
+                    }
+                    Msg::Closed => break,
+                    _ => {}
+                }
+            }
+        }
+        eprintln!("dibs: connection lost, reconnecting");
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+fn find_dibsd() -> PathBuf {
+    if let Some(p) = std::env::var_os("DIBSD_BIN") {
+        return p.into();
+    }
+    let name = format!("dibsd{}", std::env::consts::EXE_SUFFIX);
+    std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|d| d.join(&name)))
+        .filter(|p| p.exists())
+        .unwrap_or_else(|| name.into())
+}
+
+fn cmd_dev(a: &Args) -> i32 {
+    let bin = find_dibsd();
+    let mut cmd = Command::new(&bin);
+    cmd.arg("--dev").stdin(Stdio::null());
+    if a.has("manual-clock") {
+        cmd.arg("--manual-clock");
+    }
+    cmd.args(&a.rest);
+    match cmd.status() {
+        Ok(st) => st.code().unwrap_or(EXIT_ERROR),
+        Err(e) => fail(EXIT_ERROR, format!("cannot run {}: {e}", bin.display())),
+    }
+}
+
+fn main() {
+    let mut argv: Vec<String> = std::env::args().skip(1).collect();
+    if argv.is_empty() {
+        print!("{USAGE}");
+        std::process::exit(EXIT_USAGE);
+    }
+    let cmd = argv.remove(0);
+    if matches!(cmd.as_str(), "-h" | "--help" | "help") {
+        print!("{USAGE}");
+        return;
+    }
+    if matches!(cmd.as_str(), "-V" | "--version" | "version") {
+        println!("dibs {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+    // Global flags may come before or after the command: re-parse together.
+    argv.insert(0, cmd);
+    let a = Args::parse(argv);
+    if a.has("help") {
+        print!("{USAGE}");
+        return;
+    }
+    let addr = a
+        .flag("addr")
+        .map(str::to_owned)
+        .or_else(|| std::env::var("DIBS_ADDR").ok().filter(|v| !v.is_empty()))
+        .unwrap_or_else(|| DEFAULT_ADDR.into());
+    let json_out = a.has("json");
+    // The command is the first positional; the rest shift down by one.
+    let mut a = a;
+    if a.pos.is_empty() {
+        usage_err("missing command");
+    }
+    let cmd = a.pos.remove(0);
+    let out = Out {
+        json: json_out,
+        err: false,
+    };
+    let code = match cmd.as_str() {
+        "status" => {
+            let key = a.arg(0, "key");
+            one_shot(&addr, out, key, json!({"op": "status", "key": key}))
+        }
+        "status-many" => {
+            if a.pos.is_empty() {
+                usage_err("missing <key>...");
+            }
+            one_shot(&addr, out, "", json!({"op": "status_many", "keys": a.pos}))
+        }
+        "watch" => cmd_watch(&addr, &a, json_out),
+        "acquire" => cmd_acquire(&addr, &a, json_out),
+        "renew" | "leave" => {
+            let key = a.arg(0, "key");
+            let req = json!({"op": cmd, "key": key, "token": a.token(1)});
+            one_shot(&addr, out, key, req)
+        }
+        "release" => {
+            let key = a.arg(0, "key");
+            let mut req = json!({"op": "release", "key": key, "token": a.token(1)});
+            if let Some(ch) = a.change() {
+                req["change"] = ch;
+            }
+            if let Some(ik) = a.flag("idempotency-key") {
+                req["idempotency_key"] = json!(ik);
+            }
+            one_shot(&addr, out, key, req)
+        }
+        "delegate" => {
+            let key = a.arg(0, "key");
+            let to = a
+                .num("to")
+                .unwrap_or_else(|| usage_err("delegate needs --to <waiter token>"));
+            let req = json!({"op": "delegate", "key": key, "token": a.token(1), "to": to});
+            one_shot(&addr, out, key, req)
+        }
+        "observe" => cmd_observe(&addr, &a, json_out),
+        "reprioritize" => {
+            let key = a.arg(0, "key");
+            let req = json!({
+                "op": "reprioritize", "key": key, "token": a.token(1),
+                "urgency": a.flag("urgency").unwrap_or("high"), "actor": a.actor(),
+            });
+            one_shot(&addr, out, key, req)
+        }
+        "set-policy" => {
+            let prefix = a.arg(0, "prefix");
+            let mut req = json!({"op": "set_policy", "prefix": prefix});
+            if !a.has("remove") {
+                let mut p = json!({});
+                if let Some(n) = a.num("cutin-cap-ms") {
+                    p["cutin_cap_ms"] = json!(n);
+                }
+                if let Some(n) = a.num("age-to-high-ms") {
+                    p["age_to_high_ms"] = json!(n);
+                }
+                req["policy"] = p;
+            }
+            one_shot(&addr, out, prefix, req)
+        }
+        "outcome" => {
+            let ik = a.arg(0, "idempotency-key");
+            one_shot(
+                &addr,
+                out,
+                ik,
+                json!({"op": "outcome", "idempotency_key": ik}),
+            )
+        }
+        "ping" => one_shot(&addr, out, "", json!({"op": "ping"})),
+        "dev" => cmd_dev(&a),
+        other => usage_err(format!("unknown command {other:?}")),
+    };
+    std::process::exit(code);
+}

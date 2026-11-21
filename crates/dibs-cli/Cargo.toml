@@ -1,0 +1,13 @@
+[package]
+name = "dibs-cli"
+description = "dibs: command-line client for dibsd, for humans and agents debugging an integration."
+version = "0.2.1"
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "dibs"
+path = "src/main.rs"
+
+[dependencies]
+serde_json.workspace = true
