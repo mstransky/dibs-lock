@@ -50,7 +50,14 @@ scenario with `expect_none` to prove nothing else arrived. Token numbers are
 deterministic per fresh server (1, 2, ...) but fixtures bind them with
 `$name` anyway.
 
-Not covered by fixtures: `queue_full` (needs a smaller `--max-queue`).
+- `{"server":["--max-queue","2"]}` (anywhere in the file, usually the first
+  line) adds flags to the `dibsd` started for that file. Used by
+  `errors-queue-full.ndjson`.
+
+Not covered by fixtures: snapshot and restart durability (fixtures run
+`--dev`, which has no data dir). `crates/dibs-conformance/tests/restart.rs`
+covers it. Fail-closed (rule 10) is client behaviour and is checked by the SDK
+tests ([roadmap](roadmap.md) M4).
 
 **Runner contract:** about 150 lines in any language. Start
 `dibsd --dev --manual-clock` (a fresh one per file), read the port from the

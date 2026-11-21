@@ -1,0 +1,11 @@
+{"server":["--max-queue","2"]}
+{"note":"max_queue bounds the waiting line per key. The owner is not counted; a third waiter is refused with queue_full and gets no token."}
+{"conn":"alice","send":{"id":1,"op":"acquire","key":"k","actor":{"id":"alice","kind":"human"},"window_ms":1000}}
+{"conn":"alice","expect":{"id":1,"result":"owner","token":"$t1"}}
+{"conn":"bob","send":{"id":1,"op":"acquire","key":"k","actor":{"id":"bob","kind":"human"},"window_ms":1000}}
+{"conn":"bob","expect":{"id":1,"result":"queued","position":1}}
+{"conn":"carol","send":{"id":1,"op":"acquire","key":"k","actor":{"id":"carol","kind":"human"},"window_ms":1000}}
+{"conn":"carol","expect":{"id":1,"result":"queued","position":2}}
+{"conn":"dave","send":{"id":1,"op":"acquire","key":"k","actor":{"id":"dave","kind":"human"},"window_ms":1000}}
+{"conn":"dave","expect":{"id":1,"result":"error","code":"queue_full"}}
+{"conn":"dave","expect_none":true}

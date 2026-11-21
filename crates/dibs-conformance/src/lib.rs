@@ -51,9 +51,10 @@ pub struct Server {
 }
 
 impl Server {
-    pub fn start(dibsd: &Path) -> Result<Server, String> {
+    pub fn start(dibsd: &Path, extra: &[String]) -> Result<Server, String> {
         let mut child = Command::new(dibsd)
             .args(["--dev", "--manual-clock"])
+            .args(extra)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -242,7 +243,22 @@ pub fn run_file(dibsd: &Path, file: &Path) -> Result<(), Failure> {
         detail,
     };
     let text = std::fs::read_to_string(file).map_err(|e| fail(0, 0, format!("read: {e}")))?;
-    let server = Server::start(dibsd).map_err(|e| fail(0, 0, e))?;
+    // An optional `{"server":["--max-queue","2"]}` line sets extra dibsd flags.
+    let extra: Vec<String> = text
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find_map(|v| v.get("server").cloned())
+        .map(|a| {
+            a.as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+        .unwrap_or_default();
+    let server = Server::start(dibsd, &extra).map_err(|e| fail(0, 0, e))?;
     let mut conns: HashMap<String, Conn> = HashMap::new();
     let mut binds = Binds::new();
     let mut control: Option<Conn> = None;
@@ -254,7 +270,7 @@ pub fn run_file(dibsd: &Path, file: &Path) -> Result<(), Failure> {
         }
         let s: Value = serde_json::from_str(raw)
             .map_err(|e| fail(line, step + 1, format!("not valid JSON: {e}")))?;
-        if s.get("note").is_some() {
+        if s.get("note").is_some() || s.get("server").is_some() {
             continue;
         }
         step += 1;

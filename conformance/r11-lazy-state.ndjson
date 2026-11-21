@@ -1,0 +1,21 @@
+{"note":"Rule 11: a key exists only while someone holds, waits or watches it. After the last release status shows no record; the next acquire starts fresh."}
+{"conn":"alice","send":{"id":1,"op":"status","key":"k"}}
+{"conn":"alice","expect":{"id":1,"result":"status","record":null}}
+{"conn":"alice","send":{"id":2,"op":"acquire","key":"k","actor":{"id":"alice","kind":"human"},"window_ms":1000}}
+{"conn":"alice","expect":{"id":2,"result":"owner","token":"$t1"}}
+{"conn":"alice","send":{"id":3,"op":"status","key":"k"}}
+{"conn":"alice","expect":{"id":3,"result":"status","record":{"owner":{"token":"$t1"}}}}
+{"conn":"alice","send":{"id":4,"op":"release","key":"k","token":"$t1"}}
+{"conn":"alice","expect":{"id":4,"result":"ok"}}
+{"conn":"alice","expect":{"event":"ended","key":"k","token":"$t1","reason":"released"}}
+{"conn":"alice","send":{"id":5,"op":"status","key":"k"}}
+{"conn":"alice","expect":{"id":5,"result":"status","record":null}}
+{"conn":"alice","send":{"id":6,"op":"status_many","keys":["k"]}}
+{"conn":"alice","expect":{"id":6,"records":{}}}
+{"note":"expiry also frees the key"}
+{"conn":"bob","send":{"id":1,"op":"acquire","key":"k","actor":{"id":"bob","kind":"human"},"window_ms":100}}
+{"conn":"bob","expect":{"id":1,"result":"owner","token":"$t2"}}
+{"clock":100}
+{"conn":"bob","expect":{"event":"ended","key":"k","token":"$t2","reason":"expired"}}
+{"conn":"bob","send":{"id":2,"op":"status","key":"k"}}
+{"conn":"bob","expect":{"id":2,"result":"status","record":null}}
