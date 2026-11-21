@@ -892,6 +892,9 @@ async fn main() {
             std::process::exit(2);
         }
     };
+    if opts.node_id.is_none() && !opts.dev && opts.data.is_none() {
+        eprintln!("dibsd: no --data, state lives in memory only and is lost on restart");
+    }
     if opts.node_id.is_some() {
         let hub = Arc::new(Mutex::new(Hub {
             boot: now_ms(),

@@ -8,6 +8,17 @@ correct: your version check (`WHERE id=? AND row_version=?`, ETag/`If-Match`)
 stays mandatory ([ADR 0003](decisions/0003-report-not-gatekeep.md)). If a
 write path has no version check, add one first.
 
+## Start a server first
+
+```sh
+docker build -t dibs . && docker run -d --name dibs -p 7878:7878 -v dibs-data:/data dibs
+docker exec dibs dibs ping          # prints: ok now=...
+```
+
+That is a single node listening on port 7878 with state saved to a volume.
+No flags, no cluster, no config file. Point your app at `localhost:7878`.
+Without Docker: `cargo run --release -p dibsd` (in memory, `127.0.0.1:7878`).
+
 ## 0. What exists today
 
 | Piece | State |

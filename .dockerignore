@@ -1,0 +1,7 @@
+target
+.git
+sdk
+examples
+docs
+**/bin
+**/obj

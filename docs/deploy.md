@@ -13,8 +13,26 @@ container.
 | `x86_64-pc-windows-msvc` | Windows Server 2019+ |
 
 CI builds all three on every tag and runs the conformance suite on Linux and
-Windows runners. Container image: `FROM scratch`, the musl binary, listening
-on port 7878, with `/data` as a volume.
+Windows runners.
+
+## Container
+
+The repo's `Dockerfile` builds a static musl `dibsd` and the `dibs` CLI into a
+`FROM scratch` image, running as a non-root user, listening on 7878 with
+`/data` as a volume (snapshots) and the monitoring listener on 9090 (not
+published unless you ask):
+
+```sh
+docker build -t dibs .
+docker run -d --name dibs -p 7878:7878 -v dibs-data:/data dibs
+docker exec dibs dibs ping
+```
+
+Pass flags after the image name to change anything, e.g.
+`docker run ... dibs --listen 0.0.0.0:7878 --data /data --audit-log - --max-queue 50`
+(the arguments replace the defaults, so repeat `--listen` and `--data`).
+A cluster node needs `--node-id`, `--peers` and its own volume; see HA below.
+There is no auth yet: keep port 7878 on a private network.
 
 ## Linux: systemd
 

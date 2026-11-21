@@ -45,6 +45,15 @@ see [docs/roadmap.md](docs/roadmap.md).
 
 ## Try it
 
+One command, with a container (see [docs/deploy.md](docs/deploy.md)):
+
+```sh
+docker build -t dibs . && docker run -d --name dibs -p 7878:7878 -v dibs-data:/data dibs
+docker exec dibs dibs ping
+```
+
+Or from source:
+
 ```sh
 cargo run --release -p dibsd -- --listen 127.0.0.1:7878 --data ./data
 ```

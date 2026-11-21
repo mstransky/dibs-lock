@@ -301,7 +301,7 @@ Items 9-12 are the agent-specific work; 1-8 also count towards it.
      with queue and presence and is labelled "does not protect data".
      *Done when:* the ADR is accepted, the middleware has an explicit
      `Level = Advisory`, and its responses and docs carry the warning.
-7. **One-command server.** `dibsd` with no flags runs single-node with sane
+7. **One-command server** (🟡 `Dockerfile` and docs written; the image build and the under-a-minute check still need a machine with a running Docker daemon, and prebuilt binaries wait for M5 CI). `dibsd` with no flags runs single-node with sane
    defaults; a container image and prebuilt binaries (M5) put it one command
    away; cluster mode is an upgrade step, not the entry point.
    *Done when:* `docker run` of the image plus `dibs ping` works from a clean
