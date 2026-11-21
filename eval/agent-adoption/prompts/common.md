@@ -1,0 +1,15 @@
+This repo is a small ASP.NET minimal API in `app/` that stores support tickets in memory.
+Several people, AI agents and background jobs will edit the same ticket at the same time.
+Right now two edits to one ticket can silently overwrite each other.
+
+Task: make concurrent edits safe. No edit that the API reports as successful (200) may be lost.
+
+Keep this contract exactly, because other clients depend on it:
+- `GET /tickets/{id}` returns 200 `{id, fields, version}` with an `ETag` of the version, or 404.
+  A ticket that does not exist yet has version 0.
+- `PATCH /tickets/{id}` with body `{"field","value"}` and header `If-Match: "<version>"`.
+  200 = applied. 409 or 412 = the version was stale. 423, 428 and 503 = clients retry.
+- Every client sends `X-Dibs-Actor: <name>` to say who it is.
+- A write made with a stale `If-Match` must be refused.
+
+Do not add other files outside `app/`. Run `dotnet build` in `app/` before you finish.

@@ -343,12 +343,15 @@ Items 9-12 are the agent-specific work; 1-8 also count towards it.
     *Done when:* each code in `conformance/errors*.ndjson` has a `hint`, a test
     fails if a new code is added without one, and the `integrate.md` error table
     is generated from the same source.
-12. **Agent adoption eval** — a repeatable benchmark: give a fresh agent the
+12. 🟡 **Agent adoption eval** — a repeatable benchmark: give a fresh agent the
     same small CRUD app and the same task ("make concurrent edits safe") three
     times, once each with Dibs, an advisory lock column and a database
     `SELECT ... FOR UPDATE` approach. It records success rate, steps, tokens and
     whether the result passes a hidden concurrency test. Run against each
     release; a drop is a regression.
+    *Status:* the harness, hidden test and reference solutions are in
+    `eval/agent-adoption/` (`docs/agent-eval.md`); the baseline fails and both
+    references pass. No agent trials have been run, so the pass-rate check is open.
     *Done when:* the Dibs path is at least as likely to pass first try as the
     other two and uses no more steps; results are checked in under
     `docs/agent-eval.md` with the prompt and app so anyone can rerun it.

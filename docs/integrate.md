@@ -65,6 +65,9 @@ Check: start `dibsd --dev`, then `PUT` a note from two clients while one holds
 
 - **Who is calling.** The signed-in user, else the `X-Dibs-Actor` header (kind
   from `X-Dibs-Actor-Kind`). Override with `o.Actor = http => ...`.
+  Callers that send neither are all the actor `anonymous`, and Dibs never makes
+  one actor wait for itself, so anonymous writers are not serialised. Give every
+  client an identity.
 - **Wait instead of refusing.** `.WithDibs("note/{id}", o => o.Queue = true)`
   makes a request wait in line (up to `o.QueueTimeout`) instead of getting
   `423`. The `dibs` read block then also lists who is waiting.

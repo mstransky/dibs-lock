@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# usage: run.sh ARM [--reference] [--keep]
+#   ARM: baseline | dibs | lock-column | version-check
+#   --reference  overlay the checked-in reference solution instead of asking an agent
+# Needs: dotnet, python, and for ARM=dibs a built dibsd (cargo build -p dibsd).
+# Agent runs need the `claude` CLI and spend tokens. Prints one JSON line.
+set -euo pipefail
+ARM=${1:?arm}; shift || true
+REF=0; KEEP=0
+for a in "$@"; do case $a in --reference) REF=1;; --keep) KEEP=1;; esac; done
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(cd "$HERE/../.." && pwd)
+WORK=$(mktemp -d)
+APP_PORT=$((20000 + RANDOM % 10000)); DIBS_PORT=$((30000 + RANDOM % 10000))
+export DIBS_SDK="$ROOT/sdk/dotnet" DIBS_DOCS="$ROOT/docs"
+cp -r "$HERE/app" "$WORK/app"
+PIDS=()
+cleanup() { for p in "${PIDS[@]:-}"; do kill "$p" 2>/dev/null || true; done; [ "$KEEP" = 1 ] || rm -rf "$WORK"; }
+trap cleanup EXIT
+
+steps=0; started=$(date +%s)
+if [ "$ARM" != baseline ]; then
+  if [ "$REF" = 1 ]; then
+    [ -d "$HERE/reference/$ARM" ] || { echo "{\"arm\":\"$ARM\",\"error\":\"no reference solution\"}"; exit 2; }
+    cp "$HERE/reference/$ARM"/* "$WORK/app/"
+  else
+    prompt="$(cat "$HERE/prompts/common.md" "$HERE/prompts/$ARM.md" | sed "s#__DIBS_PORT__#$DIBS_PORT#g;s#__DIBS_SDK__#$DIBS_SDK#g;s#__DIBS_DOCS__#$DIBS_DOCS#g")"
+    [ "$ARM" = dibs ] && { "$ROOT/target/debug/dibsd" --dev --listen "127.0.0.1:$DIBS_PORT" >/dev/null 2>&1 & PIDS+=($!); sleep 1; }
+    (cd "$WORK" && claude -p "$prompt" --permission-mode acceptEdits --output-format json --max-turns 40 > "$WORK/agent.json" 2>"$WORK/agent.err") || true
+    steps=$(python -c "import json,sys;print(json.load(open('$WORK/agent.json')).get('num_turns',0))" 2>/dev/null || echo 0)
+  fi
+fi
+if [ "$ARM" = dibs ] && [ "$REF" = 1 ]; then
+  "$ROOT/target/debug/dibsd" --dev --listen "127.0.0.1:$DIBS_PORT" >/dev/null 2>&1 & PIDS+=($!); sleep 1
+fi
+
+build_ok=1
+(cd "$WORK/app" && dotnet build -nologo -v q >"$WORK/build.log" 2>&1) || build_ok=0
+result='{"pass":false,"failures":{"build":["dotnet build failed"]}}'
+if [ "$build_ok" = 1 ]; then
+  (cd "$WORK/app" && Dibs__Endpoint="127.0.0.1:$DIBS_PORT" dotnet run --no-build --no-launch-profile --urls "http://127.0.0.1:$APP_PORT" >"$WORK/app.log" 2>&1) &
+  PIDS+=($!)
+  for _ in $(seq 1 60); do curl -s -o /dev/null "http://127.0.0.1:$APP_PORT/tickets/x" && break; sleep 0.5; done
+  result=$(python "$HERE/hidden/test.py" "http://127.0.0.1:$APP_PORT" || true)
+fi
+secs=$(( $(date +%s) - started ))
+python -c "import json,sys;r=json.loads(sys.argv[1]);r.update(arm='$ARM',reference=bool($REF),steps=$steps,seconds=$secs,kept='$([ $KEEP = 1 ] && echo $WORK)');print(json.dumps(r))" "$result"
