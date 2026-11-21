@@ -252,6 +252,10 @@ impl Default for Config {
     }
 }
 
+fn yes() -> bool {
+    true
+}
+
 /// A state-changing operation. This is the replicated log entry.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -266,6 +270,11 @@ pub enum Command {
         window_ms: Millis,
         #[serde(default)]
         intent: Option<Vec<String>>,
+        /// `false` is "try": if the key is not free, reply `busy` and enqueue
+        /// nothing. A claim the actor already holds or waits with is still
+        /// returned (a retry).
+        #[serde(default = "yes")]
+        wait: bool,
     },
     /// Change the urgency of a queued claim. Anyone may ask; `actor` is who
     /// asked and is recorded in the event. Dibs executes, it does not judge.
@@ -318,11 +327,28 @@ pub enum Command {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum Reply {
-    Owner { token: Token, expires_at: Millis },
-    Queued { token: Token, position: usize },
-    Viewer { token: Token, expires_at: Millis },
+    Owner {
+        token: Token,
+        expires_at: Millis,
+    },
+    Queued {
+        token: Token,
+        position: usize,
+    },
+    /// `acquire` with `wait: false` on a key that is not free. No claim exists.
+    Busy {
+        owner: Actor,
+        expires_in_ms: Millis,
+        queue_depth: usize,
+    },
+    Viewer {
+        token: Token,
+        expires_at: Millis,
+    },
     Ok,
-    Error { code: ErrorCode },
+    Error {
+        code: ErrorCode,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -606,7 +632,10 @@ impl Engine {
                 urgency,
                 window_ms,
                 intent,
-            } => self.acquire(key, actor, class, urgency, window_ms, intent, now, &mut ev),
+                wait,
+            } => self.acquire(
+                key, actor, class, urgency, window_ms, intent, wait, now, &mut ev,
+            ),
             Command::Reprioritize {
                 key,
                 token,
@@ -706,6 +735,7 @@ impl Engine {
         urgency: Urgency,
         window_ms: Millis,
         intent: Option<Vec<String>>,
+        wait: bool,
         now: Millis,
         ev: &mut Vec<Event>,
     ) -> Reply {
@@ -756,6 +786,15 @@ impl Engine {
             return Reply::Owner {
                 token,
                 expires_at: now + window_ms,
+            };
+        }
+        if !wait {
+            // Try mode: say who is in the way and leave no trace.
+            let held = rec.owner.as_ref().or(rec.suspended.as_ref());
+            return Reply::Busy {
+                owner: held.map(|o| o.actor.clone()).unwrap_or(claim.actor),
+                expires_in_ms: held.map_or(0, |o| o.expires_at.saturating_sub(now)),
+                queue_depth: rec.queue.len(),
             };
         }
         if rec.queue.len() >= self.config.max_queue {

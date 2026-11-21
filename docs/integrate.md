@@ -108,7 +108,8 @@ Things to know about the CLI form:
   it with the SDK's `lease.Report` or the wire `release` instead.
 - The default class is `long`. Pass `--class short` for quick agent writes.
 - Exit codes: the command's own code passes through when it fails; `70` lease
-  lost, `75` `--wait-timeout` expired, `3` Dibs unreachable (map to HTTP 503),
+  lost, `75` `--wait-timeout` expired, `3` Dibs unreachable (map to HTTP 503), `4` busy (`acquire --no-wait` found
+  the key taken; map to HTTP 423),
   `2` usage, `1` server error. Branch on the code, not the message text, which
   is in the OS locale.
 - `--wait` isn't needed with `--hold`: it queues and waits anyway.

@@ -10,7 +10,7 @@ A reply is always written before the events it caused.
 
 | `op` | Fields | Reply `result` |
 |---|---|---|
-| `acquire` | `key`, `actor{id,kind,principal?}`, `window_ms`, `class?` (`short`/`long`, default `long`), `urgency?` (`normal`/`high`, default `normal`), `intent?` (string[]) | `owner{token,expires_at}` · `queued{token,position}` · `error` |
+| `acquire` | `key`, `actor{id,kind,principal?}`, `window_ms`, `class?` (`short`/`long`, default `long`), `urgency?` (`normal`/`high`, default `normal`), `intent?` (string[]), `wait?` (default `true`) | `owner{token,expires_at}` · `queued{token,position}` · `busy{owner,expires_in_ms,queue_depth}` (only with `wait:false`) · `error` |
 | `renew` | `key`, `token` | `owner{token,expires_at}` · `queued{token,position}` · `viewer{token,expires_at}` · `ok` (suspended delegator) · `error` |
 | `reprioritize` | `key`, `token` (a waiter), `urgency`, `actor{id,kind,principal?}` (who asks) | `ok` · `error` (`not_queued`) |
 | `set_policy` | `prefix`, `policy?` (`{cutin_cap_ms?, age_to_high_ms?}`; absent/`null` removes) | `ok` |
@@ -52,6 +52,20 @@ overlap the union of its observed `fields`; an empty list on either side means
 deliver. A connection that also holds or waits on the key, or used `watch`,
 receives everything. Only `changed` is filtered; replay via `watch since` is
 unfiltered.
+
+## Try mode (`wait:false`)
+
+`acquire` with `wait:false` never enqueues. If the key is free the actor
+becomes owner as usual. If it is not, the reply is `busy`: `owner` is the actor
+in the way (the delegate while a delegation is open), `expires_in_ms` is the
+rest of that lease, and `queue_depth` is how many already wait. A `busy` reply
+creates no claim and no token, emits no events, does not subscribe the
+connection to the key and does not change anyone's queue position. An actor
+that already owns the key or waits for it gets its existing `owner` / `queued`
+reply, as for any retry. A full queue is `busy`, not `queue_full`, since nothing
+was going to be queued. Meant for UI saves ("somebody else is editing") and for
+agents that would rather pick another job than wait. The CLI is
+`dibs acquire KEY --no-wait`, exit code `4` on `busy`.
 
 ## Urgency and aging
 

@@ -78,6 +78,7 @@ fn actor(id: &str) -> Actor {
 
 fn acquire(key: &str, who: &str) -> Command {
     Command::Acquire {
+        wait: true,
         key: key.into(),
         actor: actor(who),
         class: WorkClass::Long,

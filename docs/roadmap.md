@@ -260,7 +260,8 @@ Items 9-12 are the agent-specific work; 1-8 also count towards it.
    *Done when:* a sample API gains locking, `423` responses and `dibs` read
    blocks with at most one changed line per endpoint plus one startup line,
    and a reader can do it from `integrate.md` in under 15 minutes.
-2. **Non-queueing "try" mode** — `acquire {wait:false}` replies `owner` if the
+2. **Non-queueing "try" mode** ✅ (server, CLI, fixture `r13-try-mode-busy`;
+   the middleware default is item 1) — `acquire {wait:false}` replies `owner` if the
    key is free, otherwise `busy{owner, expires_in_ms, queue_depth}` and does
    *not* enqueue (no claim, no token). The middleware uses it by default for UI
    saves and returns it as the `423` body; queueing is opt-in

@@ -378,3 +378,26 @@ fn dev_starts_a_throwaway_server() {
     }
     let _ = d.wait();
 }
+
+#[test]
+fn no_wait_reports_busy_and_leaves_no_waiter() {
+    let s = Server::start();
+    let a = s.json(&["acquire", "k", "--actor", "alice", "--no-wait"]);
+    assert_eq!(a["result"], "owner");
+
+    let (code, out, _) = s.dibs(&["acquire", "k", "--actor", "bob", "--no-wait"]);
+    assert_eq!(code, 4, "busy exits 4: {out}");
+    assert!(out.starts_with("busy "), "{out}");
+    let (code, out, _) = s.dibs(&["--json", "acquire", "k", "--actor", "bob", "--no-wait"]);
+    assert_eq!(code, 4);
+    let b: Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(b["result"], "busy");
+    assert_eq!(b["owner"]["id"], "alice");
+    assert_eq!(b["queue_depth"], 0);
+
+    let st = s.json(&["status", "k"]);
+    assert_eq!(st["record"]["queue"].as_array().unwrap().len(), 0);
+
+    let (code, _, err) = s.dibs(&["acquire", "k", "--no-wait", "--wait"]);
+    assert_eq!(code, 2, "{err}");
+}

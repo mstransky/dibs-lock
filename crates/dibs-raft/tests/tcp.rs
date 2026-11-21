@@ -19,6 +19,7 @@ struct Node {
 
 fn acquire(key: &str, who: &str) -> Command {
     Command::Acquire {
+        wait: true,
         key: key.into(),
         actor: Actor {
             id: who.into(),

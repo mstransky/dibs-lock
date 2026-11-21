@@ -9,6 +9,7 @@ use dibs_raft::{LogStore, NetworkFactory, Node as Member, Raft, Request, Router,
 
 fn acquire(key: &str, who: &str) -> Command {
     Command::Acquire {
+        wait: true,
         key: key.into(),
         actor: Actor {
             id: who.into(),

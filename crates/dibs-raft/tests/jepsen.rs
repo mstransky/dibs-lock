@@ -217,6 +217,7 @@ async fn worker(w: Arc<World>, id: u64, seed: u64, stop: Arc<AtomicBool>) {
                 idempotency_key: None,
             },
             _ => Command::Acquire {
+                wait: true,
                 key: key.clone(),
                 actor: actor(&me),
                 class: WorkClass::Long,

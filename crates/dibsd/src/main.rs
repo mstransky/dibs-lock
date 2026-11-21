@@ -520,8 +520,10 @@ impl Hub {
                         let _ = c.propose.send(Proposal { req, reply });
                         return Value::Null;
                     }
-                    self.subscribe_for(&cmd, conn);
                     let (reply, events) = self.engine.apply(cmd.clone(), now);
+                    if !matches!(reply, Reply::Busy { .. }) {
+                        self.subscribe_for(&cmd, conn);
+                    }
                     self.audit(now, Some(&cmd), Some(&reply), &events);
                     self.dirty = true;
                     // Reply goes out before the events it caused.
@@ -722,7 +724,9 @@ async fn start_cluster(hub: &Arc<Mutex<Hub>>, opts: &Opts) {
                     h.publish(&resp.events);
                     return;
                 }
-                h.subscribe_for(&req.cmd, o.conn);
+                if !matches!(resp.reply, Reply::Busy { .. }) {
+                    h.subscribe_for(&req.cmd, o.conn);
+                }
                 if h.abandoned.remove(&(o.conn, o.id.to_string())) {
                     // The client was already told `unavailable`.
                 } else if let Some(tx) = h.conns.get(&o.conn) {

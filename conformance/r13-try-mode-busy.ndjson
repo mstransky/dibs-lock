@@ -1,0 +1,23 @@
+{"note":"acquire with wait:false on a held key replies busy: no claim, no token, no queue entry, no events, and the later FIFO order is unchanged."}
+{"conn":"alice","send":{"id":1,"op":"acquire","key":"k","actor":{"id":"alice","kind":"human"},"window_ms":1000,"wait":false}}
+{"conn":"alice","expect":{"expires_at":1000,"id":1,"result":"owner","token":"$t1"}}
+{"conn":"bob","send":{"id":1,"op":"acquire","key":"k","actor":{"id":"bob","kind":"human"},"window_ms":1000,"wait":false}}
+{"conn":"bob","expect":{"id":1,"result":"busy","owner":{"id":"alice","kind":"human"},"expires_in_ms":1000,"queue_depth":0}}
+{"conn":"alice","expect_none":true}
+{"clock":300}
+{"conn":"bob","send":{"id":2,"op":"status","key":"k"}}
+{"conn":"bob","expect":{"id":2,"result":"status","record":{"owner":{"token":"$t1","expires_at":1000},"queue":[],"viewers":[]},"queue":[]}}
+{"conn":"carol","send":{"id":1,"op":"acquire","key":"k","actor":{"id":"carol","kind":"human"},"window_ms":1000}}
+{"conn":"alice","expect":{"event":"queue_changed","key":"k","depth":1,"queue":[{"token":"$t2","why":"fifo"}]}}
+{"conn":"carol","expect":{"id":1,"position":1,"result":"queued","token":"$t2"}}
+{"conn":"carol","expect":{"event":"queue_changed","key":"k","depth":1,"queue":[{"token":"$t2","why":"fifo"}]}}
+{"conn":"bob","send":{"id":3,"op":"acquire","key":"k","actor":{"id":"bob","kind":"human"},"window_ms":1000,"wait":false}}
+{"conn":"bob","expect":{"id":3,"result":"busy","owner":{"id":"alice","kind":"human"},"expires_in_ms":700,"queue_depth":1}}
+{"conn":"alice","send":{"id":2,"op":"release","key":"k","token":"$t1"}}
+{"conn":"alice","expect":{"id":2,"result":"ok"}}
+{"conn":"alice","expect":{"event":"ended","key":"k","token":"$t1","reason":"released"}}
+{"conn":"alice","expect":{"event":"granted","key":"k","token":"$t2","expires_at":1300,"cut_in":false,"why":"fifo"}}
+{"conn":"alice","expect":{"event":"queue_changed","key":"k","depth":0,"queue":[]}}
+{"conn":"carol","expect":{"event":"ended","key":"k","token":"$t1","reason":"released"}}
+{"conn":"carol","expect":{"event":"granted","key":"k","token":"$t2","expires_at":1300,"cut_in":false,"why":"fifo"}}
+{"conn":"carol","expect":{"event":"queue_changed","key":"k","depth":0,"queue":[]}}

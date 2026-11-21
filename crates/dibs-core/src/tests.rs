@@ -20,6 +20,7 @@ fn acquire(
 ) -> Reply {
     e.apply(
         Command::Acquire {
+            wait: true,
             key: K.into(),
             actor: actor(id, kind),
             class,
@@ -591,6 +592,7 @@ fn replaying_the_same_log_gives_the_same_state() {
     let log = [
         (
             Command::Acquire {
+                wait: true,
                 key: K.into(),
                 actor: actor("a", ActorKind::Human),
                 class: WorkClass::Long,
@@ -602,6 +604,7 @@ fn replaying_the_same_log_gives_the_same_state() {
         ),
         (
             Command::Acquire {
+                wait: true,
                 key: K.into(),
                 actor: actor("b", ActorKind::Code),
                 class: WorkClass::Short,
@@ -989,6 +992,7 @@ fn status_many_omits_idle_keys() {
         for who in ["o", "w"] {
             e.apply(
                 Command::Acquire {
+                    wait: true,
                     key: k.into(),
                     actor: actor(who, ActorKind::Human),
                     class: WorkClass::Long,
@@ -1030,6 +1034,7 @@ fn acquire_u(
 ) -> Reply {
     e.apply(
         Command::Acquire {
+            wait: true,
             key: key.into(),
             actor: actor(id, ActorKind::Human),
             class,
@@ -1116,6 +1121,7 @@ fn arrival_event_names_who_was_overtaken_and_why() {
     let bob = normal(&mut e, "bob", WorkClass::Long, 1);
     let (r, ev) = e.apply(
         Command::Acquire {
+            wait: true,
             key: K.into(),
             actor: actor("carol", ActorKind::Human),
             class: WorkClass::Long,
@@ -1376,4 +1382,65 @@ fn records_lists_active_keys_only() {
         1,
     );
     assert_eq!(e.records().count(), 0);
+}
+
+fn try_acquire(e: &mut Engine, id: &str, now: Millis) -> (Reply, Vec<Event>) {
+    e.apply(
+        Command::Acquire {
+            wait: false,
+            key: K.into(),
+            actor: actor(id, ActorKind::Human),
+            class: WorkClass::Long,
+            urgency: Urgency::Normal,
+            window_ms: 1_000,
+            intent: None,
+        },
+        now,
+    )
+}
+
+#[test]
+fn try_mode_takes_a_free_key_and_reports_a_busy_one_without_queueing() {
+    let mut e = Engine::new(Config::default());
+    let (r, _) = try_acquire(&mut e, "alice", 0);
+    let t1 = token(&r);
+    assert!(matches!(r, Reply::Owner { .. }), "free key: {r:?}");
+
+    let (r, ev) = try_acquire(&mut e, "bob", 400);
+    assert_eq!(
+        r,
+        Reply::Busy {
+            owner: actor("alice", ActorKind::Human),
+            expires_in_ms: 600,
+            queue_depth: 0,
+        }
+    );
+    assert!(ev.is_empty(), "busy emits nothing: {ev:?}");
+    assert!(e.status(K).unwrap().queue.is_empty(), "no waiter was added");
+
+    // Bob's later queued claim is first in line and takes the next token: the
+    // busy reply used none and moved nobody.
+    let r = acquire(&mut e, "bob", ActorKind::Human, WorkClass::Long, 1_000, 500);
+    assert_eq!(token(&r), t1 + 1);
+    assert!(matches!(r, Reply::Queued { position: 1, .. }));
+    let (r, _) = try_acquire(&mut e, "carol", 600);
+    assert!(matches!(r, Reply::Busy { queue_depth: 1, .. }), "{r:?}");
+}
+
+#[test]
+fn try_mode_still_answers_a_retry_from_a_holder_or_waiter() {
+    let mut e = Engine::new(Config::default());
+    let t1 = token(&try_acquire(&mut e, "alice", 0).0);
+    let t2 = token(&acquire(
+        &mut e,
+        "bob",
+        ActorKind::Human,
+        WorkClass::Long,
+        1_000,
+        10,
+    ));
+    let (r, _) = try_acquire(&mut e, "alice", 100);
+    assert_eq!(token(&r), t1);
+    let (r, _) = try_acquire(&mut e, "bob", 100);
+    assert!(matches!(r, Reply::Queued { token, position: 1 } if token == t2));
 }

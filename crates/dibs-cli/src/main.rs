@@ -23,6 +23,8 @@ const EXIT_USAGE: i32 = 2;
 const EXIT_UNAVAILABLE: i32 = 3;
 /// `--hold`: the lease was lost while the command ran.
 const EXIT_LOST: i32 = 70;
+/// `acquire --no-wait` and the key is taken: nothing was queued.
+const EXIT_BUSY: i32 = 4;
 /// `--wait-timeout` elapsed before the key was granted.
 const EXIT_TIMEOUT: i32 = 75;
 
@@ -37,7 +39,8 @@ dibs [--addr HOST:PORT[,HOST:PORT...]] [--json] <command> [args]
   status <key>                       who owns it, who waits, who views
   status-many <key>...               records for many keys (idle keys omitted)
   watch <key> [--since SEQ]          stream events; reconnects and resumes
-  acquire <key> [--wait] [--hold -- CMD...]
+  acquire <key> [--wait | --no-wait] [--hold -- CMD...]
+        --no-wait                    busy (exit 4) instead of queueing if taken
         --actor ID --kind human|assisted|autonomous|code --principal P
         --window MS --class short|long --urgency normal|high --intent a,b
         --wait-timeout MS            (with --wait or --hold)
@@ -56,7 +59,7 @@ dibs [--addr HOST:PORT[,HOST:PORT...]] [--json] <command> [args]
 Environment: DIBS_ADDR, DIBS_ACTOR, DIBS_ACTOR_KIND, DIBSD_BIN (for `dev`).
 --hold runs CMD while owning the key, renewing the lease, with DIBS_KEY,
 DIBS_TOKEN (a fencing token) and DIBS_ADDR set; messages go to stderr.
-Exit codes: 0 ok, 1 server error, 2 usage, 3 cannot reach dibsd,
+Exit codes: 0 ok, 1 server error, 2 usage, 3 cannot reach dibsd, 4 busy,
 70 lease lost during --hold, 75 --wait-timeout.
 ";
 
@@ -71,7 +74,15 @@ fn usage_err(msg: impl AsRef<str>) -> ! {
 
 // ---------------------------------------------------------------- arguments
 
-const BOOL_FLAGS: &[&str] = &["json", "wait", "hold", "remove", "manual-clock", "help"];
+const BOOL_FLAGS: &[&str] = &[
+    "json",
+    "wait",
+    "no-wait",
+    "hold",
+    "remove",
+    "manual-clock",
+    "help",
+];
 
 #[derive(Default)]
 struct Args {
@@ -540,10 +551,10 @@ fn one_shot(addr: &str, out: Out, key: &str, req: Value) -> i32 {
 }
 
 fn exit_code(reply: &Value) -> i32 {
-    if reply["result"] == "error" {
-        EXIT_ERROR
-    } else {
-        0
+    match reply["result"].as_str() {
+        Some("error") => EXIT_ERROR,
+        Some("busy") => EXIT_BUSY,
+        _ => 0,
     }
 }
 
@@ -559,6 +570,9 @@ fn acquire_request(key: &str, a: &Args) -> Value {
     if let Some(i) = a.list("intent") {
         req["intent"] = json!(i);
     }
+    if a.has("no-wait") {
+        req["wait"] = json!(false);
+    }
     req
 }
 
@@ -572,8 +586,8 @@ fn acquire_and_wait(addr: &str, key: &str, a: &Args, out: Out) -> (Conn, u64) {
     let mut conn = Conn::connect_or_die(addr);
     let reply = conn.call_or_die(acquire_request(key, a));
     out.reply(key, &reply, None);
-    if reply["result"] == "error" {
-        std::process::exit(EXIT_ERROR);
+    if exit_code(&reply) != 0 {
+        std::process::exit(exit_code(&reply));
     }
     let token = reply["token"].as_u64().unwrap_or(0);
     if reply["result"] == "queued" {
@@ -618,6 +632,9 @@ fn acquire_and_wait(addr: &str, key: &str, a: &Args, out: Out) -> (Conn, u64) {
 fn cmd_acquire(addr: &str, a: &Args, json_out: bool) -> i32 {
     let key = a.arg(0, "key");
     let hold = a.has("hold");
+    if a.has("no-wait") && (hold || a.has("wait")) {
+        usage_err("--no-wait cannot be combined with --wait or --hold");
+    }
     if !hold && !a.has("wait") {
         let out = Out {
             json: json_out,
