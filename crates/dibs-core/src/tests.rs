@@ -1348,3 +1348,32 @@ fn delegation_ignores_urgency_and_reverts() {
     assert_eq!(owner(&e), Some(a));
     assert!(e.status(K).unwrap().queue.iter().any(|c| c.token == carol));
 }
+
+#[test]
+fn records_lists_active_keys_only() {
+    let mut e = Engine::new(Config::default());
+    acquire(
+        &mut e,
+        "alice",
+        ActorKind::Human,
+        WorkClass::Long,
+        60_000,
+        0,
+    );
+    let keys: Vec<_> = e.records().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(keys, [K]);
+    let t = match e.status(K).and_then(|r| r.owner.as_ref()) {
+        Some(c) => c.token,
+        None => panic!("alice should own"),
+    };
+    e.apply(
+        Command::Release {
+            key: K.into(),
+            token: t,
+            change: None,
+            idempotency_key: None,
+        },
+        1,
+    );
+    assert_eq!(e.records().count(), 0);
+}

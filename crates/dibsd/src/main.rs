@@ -24,10 +24,14 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
+mod admin;
+
 type ConnId = u64;
 
 struct Opts {
     listen: String,
+    /// Plain-HTTP monitoring listener; off unless given.
+    admin_listen: Option<String>,
     data: Option<PathBuf>,
     tick_ms: u64,
     snapshot_ms: u64,
@@ -63,6 +67,7 @@ fn parse_peers(spec: &str) -> Result<BTreeMap<NodeId, Node>, String> {
 fn parse_opts() -> Result<Opts, String> {
     let mut o = Opts {
         listen: "127.0.0.1:7878".into(),
+        admin_listen: None,
         data: None,
         tick_ms: 50,
         snapshot_ms: 1_000,
@@ -91,6 +96,7 @@ fn parse_opts() -> Result<Opts, String> {
             "--node-id" => o.node_id = Some(num(val()?)?),
             "--peers" => o.peers = parse_peers(&val()?)?,
             "--no-flush" => o.no_flush = true,
+            "--admin-listen" => o.admin_listen = Some(val()?),
             "--snapshot-every" => o.snapshot_every = num(val()?)?,
             "--tick-ms" => o.tick_ms = num(val()?)?,
             "--snapshot-ms" => o.snapshot_ms = num(val()?)?,
@@ -106,7 +112,7 @@ fn parse_opts() -> Result<Opts, String> {
                     "dibsd [--dev [--manual-clock]] [--listen ADDR] [--data DIR] [--tick-ms N] [--snapshot-ms N]\n      \
                      [--cutin-cap-ms N] [--outcome-ttl-ms N] [--max-queue N]\n      \
                      [--change-log-len N] [--change-log-ttl-ms N]\n      \
-                     [--age-to-high-ms N] [--policy FILE]\n      \
+                     [--age-to-high-ms N] [--policy FILE] [--admin-listen ADDR]\n      \
                      [--node-id N --peers ID=PEER@CLIENT,... --data DIR [--no-flush]]"
                 );
                 std::process::exit(0);
@@ -279,6 +285,7 @@ struct Hub {
     /// Cluster: writes answered `unavailable` after their deadline, as
     /// `(conn, request id)`. If one commits later its reply is not sent.
     abandoned: HashSet<(ConnId, String)>,
+    metrics: admin::Metrics,
 }
 
 impl Hub {
@@ -297,6 +304,7 @@ impl Hub {
 
     fn publish(&self, events: &[Event]) {
         for e in events {
+            self.metrics.observe(e);
             let Some(ids) = self.subs.get(e.key()) else {
                 continue;
             };
@@ -375,6 +383,7 @@ impl Hub {
 
     /// Handle one request line; returns the reply line.
     fn handle(&mut self, conn: ConnId, line: &str) -> Value {
+        self.metrics.request();
         let req: Value = match serde_json::from_str(line) {
             Ok(v) => v,
             Err(e) => {
@@ -853,7 +862,7 @@ async fn main() {
             ..Default::default()
         }));
         start_cluster(&hub, &opts).await;
-        return serve(hub, &opts.listen).await;
+        return serve(hub, &opts.listen, opts.admin_listen.clone()).await;
     }
     let engine = match &opts.data {
         Some(dir) => {
@@ -920,14 +929,17 @@ async fn main() {
         });
     }
 
-    serve(hub, &opts.listen).await
+    serve(hub, &opts.listen, opts.admin_listen.clone()).await
 }
 
-async fn serve(hub: Arc<Mutex<Hub>>, listen: &str) {
+async fn serve(hub: Arc<Mutex<Hub>>, listen: &str, admin: Option<String>) {
     let listener = TcpListener::bind(listen).await.expect("bind");
     let bound = listener.local_addr().expect("local addr");
     println!("dibsd: listening on {bound}");
     let _ = std::io::Write::flush(&mut std::io::stdout());
+    if let Some(addr) = admin {
+        tokio::spawn(admin::serve(hub.clone(), addr));
+    }
     loop {
         match listener.accept().await {
             Ok((stream, _)) => {

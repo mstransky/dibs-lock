@@ -240,7 +240,14 @@ from `docs/design.md` rules 1–9) against a live `dibsd`.
 
 ## M5 — operate
 
-- **Monitoring interface.** An HTTP listener (`--admin-listen`, off by default,
+- **Monitoring interface.** *Started ✅:* `--admin-listen` with `/healthz`,
+  `/readyz`, `/metrics` (queue depth, grants, ends by reason, connections,
+  Raft role/term/lag) and `/debug/keys`, see protocol.md "Admin listener";
+  tests in `crates/dibsd/tests/admin.rs` (queue depth rises and falls;
+  `/readyz` is 503 on a node with no leader). *Still open:* cut-in time per
+  key, fail-closed time, tick lag, snapshot age/duration, version-conflict
+  rate from SDKs, JSON audit logs, Grafana dashboard and alert rules. Original
+  scope: an HTTP listener (`--admin-listen`, off by default,
   separate from the client port) with:
   - `/metrics` (Prometheus): cut-in time per key, queue depth, grants,
     expiries, not-acked skips, fail-closed time, version-conflict rate (reported

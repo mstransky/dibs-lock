@@ -581,6 +581,12 @@ impl Engine {
             .collect())
     }
 
+    /// Every key that is not idle, with its record, in key order (read-only,
+    /// for monitoring).
+    pub fn records(&self) -> impl Iterator<Item = (&String, &Record)> {
+        self.records.iter()
+    }
+
     pub fn len(&self) -> usize {
         self.records.len()
     }

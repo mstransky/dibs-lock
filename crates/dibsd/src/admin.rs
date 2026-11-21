@@ -1,0 +1,307 @@
+//! The admin listener: plain HTTP on its own port (`--admin-listen`, off by
+//! default). `/metrics` (Prometheus text), `/healthz`, `/readyz` and
+//! `/debug/keys`. Read-only: nothing here can change a claim, and record data
+//! (versions, intents) is never exposed.
+
+use std::fmt::Write as _;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
+
+use dibs_core::{EndReason, Event};
+use dibs_raft::openraft::async_runtime::watch::WatchReceiver;
+use serde_json::json;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+use crate::{leader_has_quorum, now_ms, Hub};
+
+/// Counters of what the server has published since it started.
+#[derive(Default)]
+pub struct Metrics {
+    granted: AtomicU64,
+    granted_cut_in: AtomicU64,
+    reverted: AtomicU64,
+    ended_released: AtomicU64,
+    ended_left: AtomicU64,
+    ended_expired: AtomicU64,
+    ended_not_acked: AtomicU64,
+    changed: AtomicU64,
+    queue_changed: AtomicU64,
+    reprioritized: AtomicU64,
+    viewers_joined: AtomicU64,
+    requests: AtomicU64,
+}
+
+impl Metrics {
+    pub fn observe(&self, e: &Event) {
+        let c = match e {
+            Event::Granted { cut_in, .. } => {
+                if *cut_in {
+                    self.granted_cut_in.fetch_add(1, Relaxed);
+                }
+                &self.granted
+            }
+            Event::Reverted { .. } => &self.reverted,
+            Event::Ended { reason, .. } => match reason {
+                EndReason::Released => &self.ended_released,
+                EndReason::Left => &self.ended_left,
+                EndReason::Expired => &self.ended_expired,
+                EndReason::NotAcked => &self.ended_not_acked,
+            },
+            Event::Changed { .. } => &self.changed,
+            Event::QueueChanged { .. } => &self.queue_changed,
+            Event::Reprioritized { .. } => &self.reprioritized,
+            Event::ViewerJoined { .. } => &self.viewers_joined,
+            Event::ViewerLeft { .. } => return,
+        };
+        c.fetch_add(1, Relaxed);
+    }
+
+    pub fn request(&self) {
+        self.requests.fetch_add(1, Relaxed);
+    }
+}
+
+fn metric(out: &mut String, name: &str, kind: &str, help: &str, samples: &[(&str, u64)]) {
+    let _ = writeln!(out, "# HELP dibs_{name} {help}");
+    let _ = writeln!(out, "# TYPE dibs_{name} {kind}");
+    for (labels, v) in samples {
+        if labels.is_empty() {
+            let _ = writeln!(out, "dibs_{name} {v}");
+        } else {
+            let _ = writeln!(out, "dibs_{name}{{{labels}}} {v}");
+        }
+    }
+}
+
+fn render_metrics(hub: &Hub) -> String {
+    let m = &hub.metrics;
+    let (mut keys, mut owned, mut waiting, mut deepest, mut viewers, mut unacked) =
+        (0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+    hub.read(|e| {
+        for (_, r) in e.records() {
+            keys += 1;
+            owned += r.owner.is_some() as u64;
+            unacked += r.owner.as_ref().is_some_and(|o| !o.acked) as u64;
+            waiting += r.queue.len() as u64;
+            deepest = deepest.max(r.queue.len() as u64);
+            viewers += r.viewers.len() as u64;
+        }
+    });
+    let g = |a: &AtomicU64| a.load(Relaxed);
+    let mut o = String::new();
+    let gauge = |o: &mut String, n: &str, h: &str, v: u64| metric(o, n, "gauge", h, &[("", v)]);
+    let counter = |o: &mut String, n: &str, h: &str, v: u64| metric(o, n, "counter", h, &[("", v)]);
+    gauge(
+        &mut o,
+        "active_keys",
+        "Keys with an owner, a waiter or a viewer.",
+        keys,
+    );
+    gauge(&mut o, "owned_keys", "Keys that have an owner.", owned);
+    gauge(
+        &mut o,
+        "unacknowledged_owners",
+        "Owners granted but not yet renewed.",
+        unacked,
+    );
+    gauge(&mut o, "queue_depth", "Waiters over all keys.", waiting);
+    gauge(
+        &mut o,
+        "queue_depth_max",
+        "Longest queue of any key.",
+        deepest,
+    );
+    gauge(&mut o, "viewers", "Read-presence claims.", viewers);
+    gauge(
+        &mut o,
+        "connections",
+        "Open client connections.",
+        hub.conns.len() as u64,
+    );
+    gauge(
+        &mut o,
+        "uptime_seconds",
+        "Seconds since the process started.",
+        now_ms().saturating_sub(hub.boot) / 1000,
+    );
+    counter(
+        &mut o,
+        "requests_total",
+        "Client requests handled.",
+        g(&m.requests),
+    );
+    counter(&mut o, "grants_total", "Ownership grants.", g(&m.granted));
+    counter(
+        &mut o,
+        "cut_in_grants_total",
+        "Grants ahead of the FIFO head.",
+        g(&m.granted_cut_in),
+    );
+    counter(
+        &mut o,
+        "reverts_total",
+        "Delegations returned to the delegator.",
+        g(&m.reverted),
+    );
+    metric(
+        &mut o,
+        "claims_ended_total",
+        "counter",
+        "Claims that ended, by reason (expired and not_acked mean the actor went away).",
+        &[
+            ("reason=\"released\"", g(&m.ended_released)),
+            ("reason=\"left\"", g(&m.ended_left)),
+            ("reason=\"expired\"", g(&m.ended_expired)),
+            ("reason=\"not_acked\"", g(&m.ended_not_acked)),
+        ],
+    );
+    counter(
+        &mut o,
+        "changes_total",
+        "Versions committed through release.",
+        g(&m.changed),
+    );
+    counter(
+        &mut o,
+        "queue_changes_total",
+        "Queue change events.",
+        g(&m.queue_changed),
+    );
+    counter(
+        &mut o,
+        "reprioritizations_total",
+        "Waiter urgency changes.",
+        g(&m.reprioritized),
+    );
+    counter(
+        &mut o,
+        "viewers_joined_total",
+        "Viewers that started observing.",
+        g(&m.viewers_joined),
+    );
+    if let Some(c) = &hub.cluster {
+        let rm = c.raft.metrics().borrow_watched().clone();
+        let single = c.peers.len() == 1;
+        let serving =
+            rm.current_leader == Some(c.me) && leader_has_quorum(&rm, single) == Some(true);
+        let last = rm.last_log_index.unwrap_or(0);
+        let applied = rm.last_applied.map_or(0, |l| l.index);
+        gauge(
+            &mut o,
+            "raft_is_leader",
+            "1 if this node leads with a recent quorum.",
+            serving as u64,
+        );
+        gauge(
+            &mut o,
+            "raft_has_leader",
+            "1 if this node knows a leader.",
+            rm.current_leader.is_some() as u64,
+        );
+        gauge(&mut o, "raft_term", "Current Raft term.", rm.current_term);
+        gauge(
+            &mut o,
+            "raft_last_log_index",
+            "Last log index on this node.",
+            last,
+        );
+        gauge(
+            &mut o,
+            "raft_last_applied_index",
+            "Last applied log index.",
+            applied,
+        );
+        gauge(
+            &mut o,
+            "raft_apply_lag",
+            "Log entries not yet applied.",
+            last.saturating_sub(applied),
+        );
+    }
+    o
+}
+
+fn debug_keys(hub: &Hub) -> String {
+    let now = hub.now();
+    let rows: Vec<_> = hub.read(|e| {
+        e.records()
+            .map(|(k, r)| {
+                json!({
+                    "key": k,
+                    "owner": r.owner.as_ref().map(|o| json!({
+                        "actor": o.actor.id, "token": o.token, "acked": o.acked,
+                        "expires_in_ms": o.expires_at as i64 - now as i64,
+                    })),
+                    "waiting": r.queue.iter().map(|w| json!({
+                        "actor": w.actor.id, "token": w.token,
+                        "waited_ms": now.saturating_sub(w.since),
+                    })).collect::<Vec<_>>(),
+                    "viewers": r.viewers.len(),
+                })
+            })
+            .collect()
+    });
+    serde_json::to_string(&json!({"keys": rows})).expect("serializes")
+}
+
+/// `(status, content type, body)`.
+fn route(hub: &Hub, path: &str) -> (u16, &'static str, String) {
+    const TEXT: &str = "text/plain; version=0.0.4";
+    match path {
+        "/healthz" => (200, TEXT, "ok\n".into()),
+        "/readyz" => match &hub.cluster {
+            Some(c) if c.raft.metrics().borrow_watched().current_leader.is_none() => {
+                (503, TEXT, "no leader\n".into())
+            }
+            _ => (200, TEXT, "ready\n".into()),
+        },
+        "/metrics" => (200, TEXT, render_metrics(hub)),
+        "/debug/keys" => (200, "application/json", debug_keys(hub)),
+        _ => (404, TEXT, "not found\n".into()),
+    }
+}
+
+async fn handle(hub: Arc<Mutex<Hub>>, mut s: TcpStream) {
+    let mut buf = [0u8; 2048];
+    let n = s.read(&mut buf).await.unwrap_or(0);
+    let head = String::from_utf8_lossy(&buf[..n]);
+    let mut parts = head.split_whitespace();
+    let (method, path) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    let path = path.split('?').next().unwrap_or("");
+    let (status, ctype, body) = if method == "GET" || method == "HEAD" {
+        route(&hub.lock().unwrap(), path)
+    } else {
+        (405, "text/plain", "read-only\n".into())
+    };
+    let reason = match status {
+        200 => "OK",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        _ => "Service Unavailable",
+    };
+    let body = if method == "HEAD" {
+        String::new()
+    } else {
+        body
+    };
+    let out = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len(),
+    );
+    let _ = s.write_all(out.as_bytes()).await;
+}
+
+pub async fn serve(hub: Arc<Mutex<Hub>>, listen: String) {
+    let listener = TcpListener::bind(&listen).await.expect("bind admin");
+    println!(
+        "dibsd: admin listening on {}",
+        listener.local_addr().expect("addr")
+    );
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    loop {
+        if let Ok((s, _)) = listener.accept().await {
+            tokio::spawn(handle(hub.clone(), s));
+        }
+    }
+}

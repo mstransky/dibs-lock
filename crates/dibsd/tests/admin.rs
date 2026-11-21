@@ -1,0 +1,192 @@
+//! The admin listener: `/metrics` follows the queue, `/healthz` and
+//! `/readyz` answer, `/debug/keys` lists owners and waiters, and nothing can
+//! be written through it.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::process::{Child, Command, Stdio};
+
+struct Server {
+    child: Child,
+    client: String,
+    admin: String,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn start() -> Server {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dibsd"))
+        .args(["--dev", "--admin-listen", "127.0.0.1:0"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("start dibsd");
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut addr = |prefix: &str| {
+        let mut line = String::new();
+        out.read_line(&mut line).unwrap();
+        line.trim()
+            .strip_prefix(prefix)
+            .unwrap_or_else(|| panic!("unexpected line {line:?}"))
+            .to_string()
+    };
+    let client = addr("dibsd: listening on ");
+    let admin = addr("dibsd: admin listening on ");
+    // Keep the pipe open so the server never gets a broken stdout.
+    std::mem::forget(out);
+    Server {
+        child,
+        client,
+        admin,
+    }
+}
+
+fn http(addr: &str, method: &str, path: &str) -> (u16, String) {
+    let mut s = TcpStream::connect(addr).unwrap();
+    write!(s, "{method} {path} HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+    let mut text = String::new();
+    s.read_to_string(&mut text).unwrap();
+    let status = text.split_whitespace().nth(1).unwrap().parse().unwrap();
+    let body = text.split_once("\r\n\r\n").map_or("", |x| x.1).to_string();
+    (status, body)
+}
+
+fn sample(metrics: &str, name: &str) -> u64 {
+    metrics
+        .lines()
+        .find_map(|l| l.strip_prefix(name)?.strip_prefix(' '))
+        .unwrap_or_else(|| panic!("no {name} in\n{metrics}"))
+        .parse()
+        .unwrap()
+}
+
+struct Client {
+    r: BufReader<TcpStream>,
+    w: TcpStream,
+}
+
+impl Client {
+    fn new(addr: &str) -> Client {
+        let w = TcpStream::connect(addr).unwrap();
+        Client {
+            r: BufReader::new(w.try_clone().unwrap()),
+            w,
+        }
+    }
+
+    fn call(&mut self, req: &str) -> serde_json::Value {
+        writeln!(self.w, "{req}").unwrap();
+        loop {
+            let mut line = String::new();
+            self.r.read_line(&mut line).unwrap();
+            let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+            if v.get("event").is_none() {
+                return v;
+            }
+        }
+    }
+}
+
+fn acquire(id: u32, who: &str) -> String {
+    format!(
+        r#"{{"id":{id},"op":"acquire","key":"k","actor":{{"id":"{who}","kind":"human"}},"window_ms":600000}}"#
+    )
+}
+
+#[test]
+fn metrics_follow_the_queue() {
+    let s = start();
+    assert_eq!(http(&s.admin, "GET", "/healthz"), (200, "ok\n".into()));
+    assert_eq!(http(&s.admin, "GET", "/readyz").0, 200);
+    assert_eq!(http(&s.admin, "GET", "/nope").0, 404);
+    assert_eq!(http(&s.admin, "POST", "/metrics").0, 405);
+
+    let (_, m) = http(&s.admin, "GET", "/metrics");
+    assert_eq!(sample(&m, "dibs_queue_depth"), 0);
+    assert_eq!(sample(&m, "dibs_active_keys"), 0);
+
+    let mut a = Client::new(&s.client);
+    let mut b = Client::new(&s.client);
+    let mut c = Client::new(&s.client);
+    let ra = a.call(&acquire(1, "alice"));
+    assert_eq!(ra["result"], "owner");
+    assert_eq!(b.call(&acquire(1, "bob"))["result"], "queued");
+    assert_eq!(c.call(&acquire(1, "carol"))["result"], "queued");
+
+    let (_, m) = http(&s.admin, "GET", "/metrics");
+    assert_eq!(sample(&m, "dibs_queue_depth"), 2);
+    assert_eq!(sample(&m, "dibs_queue_depth_max"), 2);
+    assert_eq!(sample(&m, "dibs_owned_keys"), 1);
+    assert_eq!(sample(&m, "dibs_connections"), 3);
+
+    let (code, keys) = http(&s.admin, "GET", "/debug/keys");
+    assert_eq!(code, 200);
+    let keys: serde_json::Value = serde_json::from_str(&keys).unwrap();
+    assert_eq!(keys["keys"][0]["key"], "k");
+    assert_eq!(keys["keys"][0]["owner"]["actor"], "alice");
+    assert_eq!(keys["keys"][0]["waiting"].as_array().unwrap().len(), 2);
+
+    // Releasing promotes the waiters one by one: the depth falls.
+    let t = ra["token"].as_u64().unwrap();
+    let r = a.call(&format!(
+        r#"{{"id":2,"op":"release","key":"k","token":{t}}}"#
+    ));
+    assert_eq!(r["result"], "ok");
+    let (_, m) = http(&s.admin, "GET", "/metrics");
+    assert_eq!(sample(&m, "dibs_queue_depth"), 1);
+    assert_eq!(sample(&m, "dibs_grants_total"), 1);
+    assert!(
+        m.contains("dibs_claims_ended_total{reason=\"released\"} 1"),
+        "{m}"
+    );
+}
+
+fn free_addr() -> String {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    l.local_addr().unwrap().to_string()
+}
+
+/// One node of a three-node cluster, alone: it can never elect a leader, so
+/// `/readyz` says 503 and the Raft gauges say so too, while `/healthz` stays up.
+#[test]
+fn readyz_fails_without_a_leader() {
+    let dir = std::env::temp_dir().join(format!("dibs-admin-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let peers = (1..=3)
+        .map(|i| format!("{i}={}@{}", free_addr(), free_addr()))
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dibsd"))
+        .args(["--node-id", "1", "--peers", &peers, "--data"])
+        .arg(&dir)
+        .args(["--admin-listen", "127.0.0.1:0"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("start dibsd");
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    out.read_line(&mut line).unwrap();
+    line.clear();
+    out.read_line(&mut line).unwrap();
+    let admin = line
+        .trim()
+        .strip_prefix("dibsd: admin listening on ")
+        .unwrap()
+        .to_string();
+    let s = Server {
+        child,
+        client: String::new(),
+        admin,
+    };
+    assert_eq!(http(&s.admin, "GET", "/healthz").0, 200);
+    assert_eq!(http(&s.admin, "GET", "/readyz").0, 503);
+    let (_, m) = http(&s.admin, "GET", "/metrics");
+    assert_eq!(sample(&m, "dibs_raft_has_leader"), 0);
+    assert_eq!(sample(&m, "dibs_raft_is_leader"), 0);
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}

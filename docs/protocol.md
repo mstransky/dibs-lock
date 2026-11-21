@@ -126,6 +126,33 @@ protocol to every node; the differences:
   node the same file and the same config flags (`--age-to-high-ms` and the like);
   they are per node, not replicated, and a snapshot never overrides them.
 
+## Admin listener
+
+`dibsd --admin-listen ADDR` (off by default) opens a second, plain-HTTP port
+for monitoring. It is read-only (anything but `GET`/`HEAD` is `405`), never
+shows record data (versions, intents), and should be bound to a private
+interface. Prometheus and Kubernetes probes need HTTP, which is why it is HTTP.
+With `--dev --admin-listen 127.0.0.1:0` the second stdout line is
+`dibsd: admin listening on 127.0.0.1:PORT`.
+
+| Path | Answers |
+|---|---|
+| `/healthz` | `200 ok` while the process runs |
+| `/readyz` | `200`; on a cluster node `503 no leader` while it knows no leader |
+| `/metrics` | Prometheus text (below) |
+| `/debug/keys` | `{"keys":[{key, owner{actor,token,acked,expires_in_ms}, waiting[{actor,token,waited_ms}], viewers}]}` |
+
+Metrics, all prefixed `dibs_`: gauges `active_keys`, `owned_keys`,
+`unacknowledged_owners`, `queue_depth`, `queue_depth_max`, `viewers`,
+`connections`, `uptime_seconds`; counters `requests_total`, `grants_total`,
+`cut_in_grants_total`, `reverts_total`, `claims_ended_total{reason}`
+(`released`/`left`/`expired`/`not_acked`), `changes_total`,
+`queue_changes_total`, `reprioritizations_total`, `viewers_joined_total`.
+On a cluster node also `raft_is_leader` (leads with a recent quorum),
+`raft_has_leader`, `raft_term`, `raft_last_log_index`,
+`raft_last_applied_index`, `raft_apply_lag`. Counters count events published on
+this node since it started (a follower counts what it applies, too).
+
 ## Dev and test mode
 
 `dibsd --dev` is for app test suites: it listens on `127.0.0.1:0` (an
