@@ -66,7 +66,7 @@ Goal: an agent can wire Dibs into an unfamiliar codebase from the docs alone.
    edit screens, test with `--dev`. Shipped also as an agent skill
    (`skills/dibs-integrate/SKILL.md`) and `llms.txt`.
    *Done when:* a fresh agent session integrates Dibs into a sample CRUD app
-   using only these files. *(Files written; the fresh-agent check is still to run.)*
+   using only these files. *(Fresh-agent check run: a new agent built a CRUD app with `If-Match` and fail-closed 503 from these files alone, tests 1–4 passed; the gaps it found are fixed in `integrate.md`.)*
 5. **UTCP manual** ✅ — [ADR 0007](decisions/0007-utcp-manual-over-cli.md).
    `utcp/dibs-manual.json`: eight tools (`dibs_acquire`, `dibs_renew`,
    `dibs_release`, `dibs_release_with_change`, `dibs_leave`, `dibs_status`,

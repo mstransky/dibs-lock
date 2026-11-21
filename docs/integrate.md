@@ -96,8 +96,22 @@ dibs acquire order/42 --actor nightly-job --kind code --window 30000 \
 ```
 
 The command runs while the key is held (lease renewed for you). It gets
-`DIBS_KEY` and `DIBS_TOKEN`. Exit code 70 means the lease was lost. See
-`dibs --help`.
+`DIBS_KEY` and `DIBS_TOKEN`. See `dibs --help`.
+
+Things to know about the CLI form:
+
+- The command is a separate process, so the governed write must run inside it
+  (a small helper script, or a call to your own endpoint). It can't be your
+  whole request handler.
+- `--version` is sent on release, so it must be known before the command runs
+  (for example `expected + 1`). If your database assigns the version, report
+  it with the SDK's `lease.Report` or the wire `release` instead.
+- The default class is `long`. Pass `--class short` for quick agent writes.
+- Exit codes: the command's own code passes through when it fails; `70` lease
+  lost, `75` `--wait-timeout` expired, `3` Dibs unreachable (map to HTTP 503),
+  `2` usage, `1` server error. Branch on the code, not the message text, which
+  is in the OS locale.
+- `--wait` isn't needed with `--hold`: it queues and waits anyway.
 
 Check: two copies of the write run at once against `--dev`; the second one
 waits and runs after the first, and neither write is lost.
@@ -141,6 +155,11 @@ Write at least these against `dibsd --dev`:
 3. A write that bypasses Dibs entirely still can't overwrite (409/412).
 4. Dibs stopped: governed writes return 503, reads still work.
 5. A viewer sees `changed` after the other side saves.
+
+To simulate a stalled holder (test 2) use plain `acquire` without `--hold`
+and don't renew: `--hold` renews for you, so it never expires. To assert test
+5 from a script, run `dibs --json watch KEY` (or `observe KEY --fields ...`)
+and read the `changed` line.
 
 Use `--manual-clock` and `advance` to make expiry tests instant. Shared
 wire-level scenarios live in `conformance/`; see [testing.md](testing.md).
