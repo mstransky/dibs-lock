@@ -351,7 +351,7 @@ Items 9-12 are the agent-specific work; 1-8 also count towards it.
     release; a drop is a regression.
     *Status:* the harness, hidden test and reference solutions are in
     `eval/agent-adoption/` (`docs/agent-eval.md`); the baseline fails and both
-    references pass. The app runs as two instances on one SQLite file. One trial per arm has run (all pass; Dibs took 20 turns and $0.31 against 9 and $0.12 for a version check), so the pass-rate check is open.
+    references pass. The app runs as two instances on one SQLite file. A third check covers appends that must wait (no client retry) and reports how well arrival order is kept. One trial per arm has run (all pass; Dibs took 15 turns and $0.31 against 8 and $0.16 for a version check), so the pass-rate check is open.
     *Done when:* the Dibs path is at least as likely to pass first try as the
     other two and uses no more steps; results are checked in under
     `docs/agent-eval.md` with the prompt and app so anyone can rerun it.

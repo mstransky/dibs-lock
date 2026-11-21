@@ -27,6 +27,15 @@ result:
   This keeps "just take the lock" from passing without a version check
   ([ADR 0003](decisions/0003-report-not-gatekeep.md)).
 
+- `appends_wait_their_turn`: 12 callers each `POST /tickets/{id}/append` once,
+  3 ms apart, with no retry. All 12 must get 200 (a caller may wait up to 30 s)
+  and no appended text may be lost. A plain lock that answers 423 or 409 fails
+  here, so the endpoint has to wait or be atomic. Besides pass or fail the test
+  reports `append_order_inversions`: how many pairs ended up in the log in a
+  different order from how they arrived (0 is perfect first-come-first-served; 33
+  is what a random order gives). It is a metric, not a rule, and it is noisy
+  because requests that start 3 ms apart do not arrive in a fixed order.
+
 Each run records pass or fail, the failure messages, the agent's turn count and
 the wall-clock seconds. Tokens are in the agent's own JSON output (`--keep`
 leaves it in the work directory).
@@ -68,6 +77,13 @@ eval/agent-adoption/run.sh dibs --reference            # must pass
   says every client names itself, and `integrate.md` says so too. An agent that
   copies a client without an identity would hit the same thing, and the analyzer
   (DIBS001-003) cannot see it.
+- The append check runs without a client-side retry, so it asks the arm to wait
+  in line or be atomic. With the reference solutions, the Dibs queue ended up
+  with 0 to 15 inversions in four runs and a SQLite write lock with 17 to 31, so
+  the queue keeps the arrival order better, but the numbers overlap and need many
+  more runs. A coding agent does not have to use the queue: the Dibs agent below
+  governed only the PATCH route and made the append atomic in SQL, which also
+  passes. So a pass here does not show that Dibs was used for waiting.
 - Every arm passed its one run on the two-instance app, and Dibs cost about twice
   the turns and money of the others (20 turns and $0.31 against 9 and $0.12 to
   $0.17). One run each is an anecdote: there is no pass rate to report yet. The
@@ -78,6 +94,9 @@ eval/agent-adoption/run.sh dibs --reference            # must pass
 
 | Date | Release | Arm | Runs | Passed first try | Median turns | Notes |
 |---|---|---|---|---|---|---|
+| 2026-11-21 | ccc54e1 | `dibs` | 1 | 1 of 1 | 15 | $0.31, with the append check; 16 inversions; only PATCH was governed |
+| 2026-11-21 | ccc54e1 | `lock-column` | 1 | 1 of 1 | 7 | $0.15, with the append check; 19 inversions |
+| 2026-11-21 | ccc54e1 | `version-check` | 1 | 1 of 1 | 8 | $0.16, with the append check; 17 inversions |
 | 2026-11-21 | ae969c3 | `dibs` | 1 | 1 of 1 | 20 | $0.31, two instances, SQLite |
 | 2026-11-21 | ae969c3 | `lock-column` | 1 | 1 of 1 | 9 | $0.17, two instances; the agent also kept a version check |
 | 2026-11-21 | ae969c3 | `version-check` | 1 | 1 of 1 | 9 | $0.12, two instances |

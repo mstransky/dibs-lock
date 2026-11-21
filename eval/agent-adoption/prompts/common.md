@@ -10,6 +10,9 @@ Keep this contract exactly, because other clients depend on it:
   A ticket that does not exist yet has version 0.
 - `PATCH /tickets/{id}` with body `{"field","value"}` and header `If-Match: "<version>"`.
   200 = applied. 409 or 412 = the version was stale. 423, 428 and 503 = clients retry.
+- `POST /tickets/{id}/append` with body `{"text"}` adds `"<text>;"` to the end of the ticket's
+  `log` field. It carries no `If-Match`, and callers do not retry: it must return 200 to every
+  caller (a caller may wait up to 30 seconds) and no appended text may be lost.
 - Every client sends `X-Dibs-Actor: <name>` to say who it is.
 - A write made with a stale `If-Match` must be refused.
 

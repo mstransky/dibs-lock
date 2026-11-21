@@ -8,6 +8,9 @@ Contract the app must keep (so the test is the same for every approach):
   PATCH /tickets/{id}  body {"field","value"}, header If-Match: "<version>"
         200 = applied; 409 or 412 = stale version; 423, 428 and 503 = try again.
 A ticket that does not exist yet has version 0.
+  POST  /tickets/{id}/append  body {"text"}, no If-Match, and callers do NOT retry:
+        it must return 200 for every caller (a caller may wait up to 30 s) and the
+        text must end up in the ticket's "log" field as "<text>;".
 Every client names itself with an `X-Dibs-Actor: <id>` header (a real deployment
 would use the signed-in user or service name).
 """
@@ -74,10 +77,40 @@ def stale_write_is_refused():
     return [] if st in (409, 412) else [f"a write with a stale If-Match got {st}, want 409 or 412"]
 
 
+def appends_wait_their_turn(metrics):
+    tid = f"a-{random.randrange(10**9)}"
+    n = 12
+    out = {}
+
+    def worker(i):
+        st, _ = call("POST", f"/tickets/{tid}/append", {"text": f"w{i}"}, actor=f"worker-{i}")
+        out[i] = st
+
+    ts = []
+    for i in range(n):  # arrive 3 ms apart, so the arrival order is known (roughly)
+        t = threading.Thread(target=worker, args=(i,))
+        t.start()
+        ts.append(t)
+        time.sleep(0.003)
+    [t.join() for t in ts]
+    errors = [f"append {i} got {st}, want 200 with no retry" for i, st in sorted(out.items()) if st != 200]
+    st, final = call("GET", f"/tickets/{tid}")
+    log = [x for x in (final["fields"].get("log", "").split(";") if st == 200 else []) if x]
+    missing = [i for i in range(n) if f"w{i}" not in log]
+    if missing:
+        errors.append(f"appends lost: {missing}")
+    seen = [int(x[1:]) for x in log if x[1:].isdigit()]
+    # Not a pass/fail rule: how far the final order is from the arrival order.
+    metrics["append_order_inversions"] = sum(1 for a in range(len(seen)) for b in range(a + 1, len(seen)) if seen[a] > seen[b])
+    return errors
+
+
+metrics = {}
 results = {
     "concurrent_edits_are_not_lost": concurrent_edits_are_not_lost(),
     "stale_write_is_refused": stale_write_is_refused(),
+    "appends_wait_their_turn": appends_wait_their_turn(metrics),
 }
 ok = not any(results.values())
-print(json.dumps({"pass": ok, "failures": {k: v for k, v in results.items() if v}}))
+print(json.dumps({"pass": ok, "failures": {k: v for k, v in results.items() if v}, "metrics": metrics}))
 sys.exit(0 if ok else 1)
