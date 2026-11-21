@@ -117,7 +117,7 @@ impl World {
         // even cut inside a multibyte character; the node must come back.
         if id % 2 == 1 {
             use std::io::Write;
-            let tail: &[u8] = if self.started.elapsed().as_millis() % 2 == 0 {
+            let tail: &[u8] = if self.started.elapsed().as_millis().is_multiple_of(2) {
                 b"{\"Entry\":{\"log_id\":{\"le"
             } else {
                 b"{\"Vote\":{\"x\":\"\xc5"
