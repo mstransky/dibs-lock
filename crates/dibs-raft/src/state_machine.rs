@@ -1,7 +1,8 @@
 //! The replicated state machine: a `dibs_core::Engine` plus the leader's last
 //! time, so replicas apply the same commands at the same times.
 
-use std::io::{self, Cursor};
+use std::io::{self, Cursor, Write};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use dibs_core::{Config, Engine, Millis};
@@ -25,6 +26,41 @@ struct Stored {
     data: Vec<u8>,
 }
 
+const SNAPSHOT_FILE: &str = "snapshot.json";
+
+/// Write the snapshot beside the journal: the meta as one JSON line, then the
+/// data. Written to a temporary file, fsynced and renamed, so a crash leaves
+/// either the old snapshot or the new one. The log is purged only after this
+/// returns, so the journal never loses entries the snapshot does not hold.
+fn save_snapshot(dir: &Path, s: &Stored) -> io::Result<()> {
+    let tmp = dir.join("snapshot.json.tmp");
+    let mut f = std::fs::File::create(&tmp)?;
+    serde_json::to_writer(&mut f, &s.meta).map_err(io::Error::other)?;
+    f.write_all(b"\n")?;
+    f.write_all(&s.data)?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(&tmp, dir.join(SNAPSHOT_FILE))
+}
+
+fn load_snapshot(dir: &Path) -> io::Result<Option<Stored>> {
+    let bytes = match std::fs::read(dir.join(SNAPSHOT_FILE)) {
+        Ok(b) => b,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let bad = |m: &str| io::Error::new(io::ErrorKind::InvalidData, m.to_string());
+    let nl = bytes
+        .iter()
+        .position(|b| *b == b'\n')
+        .ok_or_else(|| bad("snapshot has no header"))?;
+    let meta = serde_json::from_slice(&bytes[..nl]).map_err(io::Error::other)?;
+    Ok(Some(Stored {
+        meta,
+        data: bytes[nl + 1..].to_vec(),
+    }))
+}
+
 struct Inner {
     engine: Engine,
     /// Highest time applied. A replica never applies an earlier one (ADR 0002).
@@ -42,6 +78,8 @@ pub type Hook = Arc<dyn Fn(&Request, &Response) + Send + Sync>;
 pub struct StateMachine {
     inner: Arc<Mutex<Inner>>,
     hook: Option<Hook>,
+    /// Where snapshots are kept; `None` keeps them in memory only.
+    dir: Option<PathBuf>,
 }
 
 impl StateMachine {
@@ -55,7 +93,27 @@ impl StateMachine {
                 snapshot: None,
             })),
             hook: None,
+            dir: None,
         }
+    }
+
+    /// Like `new`, but keeps snapshots in `dir` and starts from the last one
+    /// there. Raft then replays only the log entries after it.
+    pub fn open(config: Config, dir: &Path) -> io::Result<Self> {
+        std::fs::create_dir_all(dir)?;
+        let mut sm = Self::new(config);
+        sm.dir = Some(dir.to_owned());
+        if let Some(stored) = load_snapshot(dir)? {
+            let snap: Snap = serde_json::from_slice(&stored.data)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            let mut inner = sm.inner.lock().unwrap();
+            inner.engine = snap.engine;
+            inner.last_now = snap.last_now;
+            inner.last_applied = stored.meta.last_log_id;
+            inner.last_membership = stored.meta.last_membership.clone();
+            inner.snapshot = Some(stored);
+        }
+        Ok(sm)
     }
 
     pub fn with_hook(mut self, hook: Hook) -> Self {
@@ -94,10 +152,14 @@ impl RaftSnapshotBuilder<TypeConfig> for StateMachine {
             last_log_id: inner.last_applied,
             last_membership: inner.last_membership.clone(),
         };
-        inner.snapshot = Some(Stored {
+        let stored = Stored {
             meta: meta.clone(),
             data: data.clone(),
-        });
+        };
+        if let Some(dir) = &self.dir {
+            save_snapshot(dir, &stored)?;
+        }
+        inner.snapshot = Some(stored);
         Ok(SnapshotOf::<TypeConfig, Cursor<Vec<u8>>> {
             meta,
             snapshot: Cursor::new(data),
@@ -168,10 +230,14 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
         inner.last_now = snap.last_now;
         inner.last_applied = meta.last_log_id;
         inner.last_membership = meta.last_membership.clone();
-        inner.snapshot = Some(Stored {
+        let stored = Stored {
             meta: meta.clone(),
             data,
-        });
+        };
+        if let Some(dir) = &self.dir {
+            save_snapshot(dir, &stored)?;
+        }
+        inner.snapshot = Some(stored);
         Ok(())
     }
 

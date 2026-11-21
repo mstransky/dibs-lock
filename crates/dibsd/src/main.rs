@@ -41,6 +41,8 @@ struct Opts {
     node_id: Option<NodeId>,
     peers: BTreeMap<NodeId, Node>,
     no_flush: bool,
+    /// Cluster: take a snapshot and purge the log every this many entries.
+    snapshot_every: u64,
     config: Config,
 }
 
@@ -69,6 +71,7 @@ fn parse_opts() -> Result<Opts, String> {
         node_id: None,
         peers: BTreeMap::new(),
         no_flush: false,
+        snapshot_every: 5_000,
         config: Config::default(),
     };
     let mut listen_given = false;
@@ -87,6 +90,7 @@ fn parse_opts() -> Result<Opts, String> {
             "--node-id" => o.node_id = Some(num(val()?)?),
             "--peers" => o.peers = parse_peers(&val()?)?,
             "--no-flush" => o.no_flush = true,
+            "--snapshot-every" => o.snapshot_every = num(val()?)?,
             "--tick-ms" => o.tick_ms = num(val()?)?,
             "--snapshot-ms" => o.snapshot_ms = num(val()?)?,
             "--cutin-cap-ms" => o.config.cutin_cap_ms = num(val()?)?,
@@ -623,12 +627,16 @@ async fn start_cluster(hub: &Arc<Mutex<Hub>>, opts: &Opts) {
             h.publish(&resp.events);
         })
     };
-    let sm = StateMachine::new(opts.config.clone()).with_hook(hook);
+    let sm = StateMachine::open(opts.config.clone(), &dir)
+        .expect("open snapshot")
+        .with_hook(hook);
     let log = LogStore::open(&dir, !opts.no_flush).expect("open raft log");
     let cfg = dibs_raft::openraft::Config {
         heartbeat_interval: 100,
         election_timeout_min: 400,
         election_timeout_max: 800,
+        snapshot_policy: dibs_raft::openraft::SnapshotPolicy::LogsSinceLast(opts.snapshot_every),
+        max_in_snapshot_log_to_keep: opts.snapshot_every.min(1_000),
         ..Default::default()
     };
     let raft = Raft::new(

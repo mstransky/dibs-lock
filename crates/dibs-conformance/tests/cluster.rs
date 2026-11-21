@@ -57,10 +57,16 @@ struct Cluster {
     peers: String,
     dir: PathBuf,
     no_flush: bool,
+    /// Extra `dibsd` arguments for every node.
+    extra: Vec<String>,
 }
 
 impl Cluster {
     fn start(dir: &Path, no_flush: bool) -> Cluster {
+        Cluster::start_with(dir, no_flush, &[])
+    }
+
+    fn start_with(dir: &Path, no_flush: bool, extra: &[&str]) -> Cluster {
         let addrs: Vec<(String, String)> = (0..3).map(|_| (free_addr(), free_addr())).collect();
         let peers = addrs
             .iter()
@@ -74,6 +80,7 @@ impl Cluster {
             peers,
             dir: dir.to_owned(),
             no_flush,
+            extra: extra.iter().map(|a| a.to_string()).collect(),
         };
         for i in 0..3 {
             c.spawn(i);
@@ -92,6 +99,7 @@ impl Cluster {
             "--data",
         ])
         .arg(self.dir.join(format!("n{}", i + 1)))
+        .args(&self.extra)
         .stdout(Stdio::null())
         .stderr(Stdio::null());
         if self.no_flush {
@@ -399,5 +407,48 @@ fn no_quorum_refuses_writes_keeps_reads_then_resumes() {
     assert_eq!(r["token"], a["token"]);
     let (_, b) = c.write(acquire(6, "bob"), Duration::from_secs(5));
     assert_eq!(b["result"], "queued", "{b}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// With a snapshot every 20 entries the journals stay small, and restarting
+/// the whole cluster brings every claim back from snapshot plus journal.
+#[test]
+fn compacted_cluster_restarts_with_its_claims() {
+    let dir = std::env::temp_dir().join(format!("dibs-compact-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut c = Cluster::start_with(&dir, false, &["--snapshot-every", "20"]);
+    let mut tokens = Vec::new();
+    for i in 0..120 {
+        let req = json!({"id": i, "op":"acquire", "key": format!("k{i}"),
+            "actor": {"id":"alice","kind":"human"}, "window_ms": 600000});
+        let (_, r) = c.write(req, Duration::from_secs(20));
+        assert_eq!(r["result"], "owner", "{r}");
+        tokens.push(r["token"].clone());
+    }
+    // Let the followers apply and snapshot too.
+    std::thread::sleep(Duration::from_millis(1500));
+    for i in 0..3 {
+        let log = dir.join(format!("n{}", i + 1)).join("raft.log");
+        let lines = std::fs::read_to_string(&log).unwrap().lines().count();
+        assert!(lines < 100, "node {} journal has {lines} lines", i + 1);
+        assert!(dir
+            .join(format!("n{}", i + 1))
+            .join("snapshot.json")
+            .exists());
+    }
+
+    for i in 0..3 {
+        c.members[i] = None;
+    }
+    for i in 0..3 {
+        c.spawn(i);
+    }
+    for i in [0usize, 60, 119] {
+        let (_, r) = c.write(
+            json!({"id": 900, "op":"renew", "key": format!("k{i}"), "token": tokens[i]}),
+            Duration::from_secs(20),
+        );
+        assert_eq!(r["result"], "owner", "k{i}: {r}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

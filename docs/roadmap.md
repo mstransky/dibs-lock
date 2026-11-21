@@ -100,8 +100,15 @@ Goal: an agent can wire Dibs into an unfamiliar codebase from the docs alone.
    Also a 20-way load test: 20 workers acquire/release four hot keys while the
    leader is killed; no (key, token) is granted twice and every acknowledged
    grant is still releasable on the new leader.
-   *Still open:* the raft journal is never compacted and the state machine
-   snapshot is not persisted, so a restart replays the whole journal.
+   *Compaction* ✅: every `--snapshot-every N` log entries (default 5000) the
+   node writes `snapshot.json` (temp file, fsync, rename) and Raft purges the
+   log behind it; a purge rewrites `raft.log` with only the live entries. A
+   restart loads the snapshot and replays what follows. Tests:
+   `snapshot_and_purge_bound_the_journal` (`dibs-raft`) and
+   `compacted_cluster_restarts_with_its_claims` (three `dibsd` processes).
+   Before this, a node that had purged its log lost state on restart.
+   *Still open:* a follower that is far behind gets the snapshot over the peer
+   link as one message, with no streaming or size limit tested.
    *Done when:* 3-node cluster on one machine; kill leader during 20-way
    acquire/release load → new leader within 2 s, no token granted to two
    owners, no grant lost after commit (checked by a test harness).

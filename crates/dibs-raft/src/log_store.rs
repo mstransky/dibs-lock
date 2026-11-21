@@ -5,14 +5,16 @@
 //! Raft; with `--no-flush` it is only written to the OS and Raft acknowledges
 //! once a majority holds the entry in memory. Votes are always fsynced: they are
 //! rare and a lost vote can elect two leaders in one term.
-//! The journal is not compacted yet.
+//! A purge (Raft does it after a snapshot) rewrites the journal with only the
+//! live entries, so the file stays bounded; a restart then replays the
+//! snapshot plus the entries after it.
 
 use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
 use std::ops::RangeBounds;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use openraft::alias::{LogIdOf, VoteOf};
@@ -44,6 +46,7 @@ enum Rec {
 struct Journal {
     file: File,
     flush: bool,
+    path: PathBuf,
 }
 
 impl Journal {
@@ -78,7 +81,7 @@ impl LogStore {
             }
         }
         let file = OpenOptions::new().create(true).append(true).open(&path)?;
-        inner.journal = Some(Journal { file, flush });
+        inner.journal = Some(Journal { file, flush, path });
         Ok(Self {
             inner: Arc::new(Mutex::new(inner)),
         })
@@ -115,6 +118,39 @@ impl Inner {
     fn purge(&mut self, id: LogIdOf<TypeConfig>) {
         self.log = self.log.split_off(&(id.index() + 1));
         self.last_purged = Some(id);
+    }
+
+    /// Replace the journal by its live content: vote, commit point, purge
+    /// point and the remaining entries. Written aside, fsynced, renamed.
+    fn rewrite(&mut self) -> io::Result<()> {
+        let mut recs = Vec::new();
+        if let Some(v) = self.vote {
+            recs.push(Rec::Vote(v));
+        }
+        if let Some(id) = self.last_purged {
+            recs.push(Rec::Purge(id));
+        }
+        recs.push(Rec::Committed(self.committed));
+        recs.extend(self.log.values().cloned().map(Rec::Entry));
+        let Some(j) = &mut self.journal else {
+            return Ok(());
+        };
+        let tmp = j.path.with_extension("log.tmp");
+        let mut f = File::create(&tmp)?;
+        let mut buf = Vec::new();
+        for r in &recs {
+            serde_json::to_writer(&mut buf, r).map_err(io::Error::other)?;
+            buf.push(b'\n');
+        }
+        f.write_all(&buf)?;
+        f.sync_all()?;
+        drop(f);
+        // Windows cannot replace a file that is open: close ours first.
+        let placeholder = File::open(&tmp)?;
+        drop(std::mem::replace(&mut j.file, placeholder));
+        std::fs::rename(&tmp, &j.path)?;
+        j.file = OpenOptions::new().append(true).open(&j.path)?;
+        Ok(())
     }
 
     fn persist(&mut self, recs: &[Rec], sync: bool) -> io::Result<()> {
@@ -217,6 +253,6 @@ impl RaftLogStorage<TypeConfig> for LogStore {
     async fn purge(&mut self, log_id: LogIdOf<TypeConfig>) -> Result<(), io::Error> {
         let mut inner = self.inner.lock().await;
         inner.purge(log_id);
-        inner.persist(&[Rec::Purge(log_id)], false)
+        inner.rewrite()
     }
 }

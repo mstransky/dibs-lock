@@ -112,3 +112,97 @@ async fn restart_with_flush() {
 async fn restart_without_flush() {
     restart_keeps_claims(false).await;
 }
+
+/// With snapshots every 20 entries, the journal stays small and a restart
+/// still finds every claim, because the state comes from the snapshot file.
+#[tokio::test]
+async fn snapshot_and_purge_bound_the_journal() {
+    let dir = std::env::temp_dir().join(format!("dibs-raft-snap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let boot = |init: bool| {
+        let dir = dir.clone();
+        async move {
+            let sm = StateMachine::open(Config::default(), &dir).unwrap();
+            let cfg = openraft::Config {
+                heartbeat_interval: 50,
+                election_timeout_min: 150,
+                election_timeout_max: 300,
+                snapshot_policy: openraft::SnapshotPolicy::LogsSinceLast(20),
+                max_in_snapshot_log_to_keep: 5,
+                ..Default::default()
+            };
+            let raft = Raft::new(
+                1,
+                Arc::new(cfg.validate().unwrap()),
+                NetworkFactory::new(1, Router::default()),
+                LogStore::open(&dir, true).unwrap(),
+                sm.clone(),
+            )
+            .await
+            .unwrap();
+            if init {
+                raft.initialize(
+                    [(1, Member::new("n1", ""))]
+                        .into_iter()
+                        .collect::<std::collections::BTreeMap<_, _>>(),
+                )
+                .await
+                .unwrap();
+            }
+            for _ in 0..100 {
+                if raft.current_leader().await == Some(1) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            (raft, sm)
+        }
+    };
+
+    let (raft, _sm) = boot(true).await;
+    let mut last = 0;
+    for i in 0..300u64 {
+        let r = raft
+            .client_write(Request::new(acquire(&format!("k{i}"), "alice"), 100 + i))
+            .await
+            .unwrap();
+        if let Reply::Owner { token, .. } = r.data.reply {
+            last = token;
+        }
+    }
+    // Give the snapshot and purge a moment to land.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    raft.shutdown().await.unwrap();
+    assert!(dir.join("snapshot.json").exists());
+    let lines = std::fs::read_to_string(dir.join("raft.log"))
+        .unwrap()
+        .lines()
+        .count();
+    assert!(
+        lines < 120,
+        "journal not compacted: {lines} lines for 300 writes"
+    );
+
+    let (raft, sm) = boot(false).await;
+    for i in [0u64, 150, 299] {
+        let owner = sm
+            .read(|e| {
+                e.status(&format!("k{i}"))
+                    .and_then(|r| r.owner.as_ref().map(|c| c.actor.id.clone()))
+            })
+            .await;
+        assert_eq!(owner.as_deref(), Some("alice"), "k{i} lost");
+    }
+    let Reply::Owner { token, .. } = raft
+        .client_write(Request::new(acquire("fresh", "bob"), 1_000))
+        .await
+        .unwrap()
+        .data
+        .reply
+    else {
+        panic!("bob should own fresh");
+    };
+    assert!(token > last, "tokens must keep increasing");
+    raft.shutdown().await.unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
