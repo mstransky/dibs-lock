@@ -1,0 +1,27 @@
+{"cluster":true}
+{"note":"HA: an owner and a waiter are server state. After the leader dies, the same actors re-acquire on the new leader and get the same tokens and queue position; FIFO still decides who is granted."}
+{"conn":"alice","send":{"id":1,"op":"acquire","key":"k","actor":{"id":"alice","kind":"human"},"window_ms":600000}}
+{"conn":"alice","expect":{"id":1,"result":"owner","token":"$t1"}}
+{"conn":"bob","send":{"id":1,"op":"acquire","key":"k","actor":{"id":"bob","kind":"human"},"window_ms":600000}}
+{"conn":"alice","expect":{"event":"queue_changed","key":"k","depth":1,"queue":[{"token":"$t2","why":"fifo"}]}}
+{"conn":"bob","expect":{"id":1,"result":"queued","token":"$t2","position":1}}
+{"conn":"bob","expect":{"event":"queue_changed","key":"k","depth":1,"queue":[{"token":"$t2","why":"fifo"}]}}
+{"note":"the leader dies; connections to it are gone"}
+{"kill":"leader"}
+{"conn":"alice","connect":"leader"}
+{"conn":"alice","send":{"id":2,"op":"acquire","key":"k","actor":{"id":"alice","kind":"human"},"window_ms":600000}}
+{"conn":"alice","expect":{"id":2,"result":"owner","token":"$t1"}}
+{"conn":"bob","connect":"leader"}
+{"conn":"bob","send":{"id":2,"op":"acquire","key":"k","actor":{"id":"bob","kind":"human"},"window_ms":600000}}
+{"conn":"bob","expect":{"id":2,"result":"queued","token":"$t2","position":1}}
+{"conn":"alice","expect_none":true}
+{"conn":"bob","expect_none":true}
+{"note":"alice releases on the new leader; bob is granted with the token he was given before the failover"}
+{"conn":"alice","send":{"id":3,"op":"release","key":"k","token":"$t1"}}
+{"conn":"alice","expect":{"id":3,"result":"ok"}}
+{"conn":"alice","expect":{"event":"ended","key":"k","token":"$t1","reason":"released"}}
+{"conn":"alice","expect":{"event":"granted","key":"k","token":"$t2","cut_in":false,"why":"fifo"}}
+{"conn":"alice","expect":{"event":"queue_changed","key":"k","depth":0}}
+{"conn":"bob","expect":{"event":"ended","key":"k","token":"$t1","reason":"released"}}
+{"conn":"bob","expect":{"event":"granted","key":"k","token":"$t2","cut_in":false,"why":"fifo"}}
+{"conn":"bob","expect":{"event":"queue_changed","key":"k","depth":0}}

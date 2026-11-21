@@ -1,0 +1,15 @@
+{"cluster":true}
+{"note":"HA, rule 9: a release that won before the leader died is still answered by outcome(idempotency_key) on the new leader."}
+{"conn":"alice","send":{"id":1,"op":"acquire","key":"k","actor":{"id":"alice","kind":"human"},"window_ms":600000}}
+{"conn":"alice","expect":{"id":1,"result":"owner","token":"$t1"}}
+{"conn":"alice","send":{"id":2,"op":"release","key":"k","token":"$t1","change":{"version":"v7","fields":["x"]},"idempotency_key":"ik-1"}}
+{"conn":"alice","expect":{"id":2,"result":"ok"}}
+{"conn":"alice","expect":{"event":"changed","key":"k","token":"$t1","change":{"version":"v7","fields":["x"]}}}
+{"conn":"alice","expect":{"event":"ended","key":"k","token":"$t1","reason":"released"}}
+{"kill":"leader"}
+{"conn":"bob","connect":"leader"}
+{"conn":"bob","send":{"id":1,"op":"outcome","idempotency_key":"ik-1"}}
+{"conn":"bob","expect":{"id":1,"result":"outcome","outcome":{"key":"k","token":"$t1","version":"v7"}}}
+{"note":"and the key is free again: a new acquire is granted a fresh token"}
+{"conn":"bob","send":{"id":2,"op":"acquire","key":"k","actor":{"id":"bob","kind":"human"},"window_ms":600000}}
+{"conn":"bob","expect":{"id":2,"result":"owner","token":"$t2"}}

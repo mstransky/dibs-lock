@@ -7,6 +7,7 @@
 //! (ADR 0008); the engine is the same, driven by the replicated log.
 
 use dibs_core::{wants, Command, Config, Engine, Event, Millis, Policy};
+use dibs_raft::openraft::async_runtime::watch::WatchReceiver;
 use dibs_raft::openraft::errors::ClientWriteError;
 use dibs_raft::openraft::impls::ProgressResponder;
 use dibs_raft::{
@@ -153,6 +154,8 @@ struct Proposal {
 
 struct Cluster {
     me: NodeId,
+    raft: Raft,
+    peers: BTreeMap<NodeId, Node>,
     sm: StateMachine,
     propose: UnboundedSender<Proposal>,
 }
@@ -319,7 +322,19 @@ impl Hub {
         let op = req.get("op").and_then(Value::as_str).unwrap_or("");
         let key = req.get("key").and_then(Value::as_str).map(str::to_owned);
         let mut reply = match (op, key) {
-            ("ping", _) => json!({"result": "ok", "now": self.now()}),
+            ("ping", _) => {
+                let mut r = json!({"result": "ok", "now": self.now()});
+                if let Some(c) = &self.cluster {
+                    // Who leads, as this node sees it (clients and probes use it).
+                    let m = c.raft.metrics().borrow_watched().clone();
+                    let leader = m.current_leader;
+                    // "leader" only once the node is serving as one.
+                    let serving = leader == Some(c.me) && m.state.is_leader();
+                    r["role"] = json!(if serving { "leader" } else { "follower" });
+                    r["leader"] = json!(leader.and_then(|l| c.peers.get(&l)).map(|n| &n.client));
+                }
+                r
+            }
             ("advance", _) => {
                 let Some(to) = req.get("to").and_then(Value::as_u64) else {
                     return json!({"id": id, "result": "error", "code": "bad_request",
@@ -591,6 +606,8 @@ async fn start_cluster(hub: &Arc<Mutex<Hub>>, opts: &Opts) {
     let (propose, rx) = unbounded_channel();
     hub.lock().unwrap().cluster = Some(Cluster {
         me,
+        raft: raft.clone(),
+        peers: opts.peers.clone(),
         sm,
         propose: propose.clone(),
     });

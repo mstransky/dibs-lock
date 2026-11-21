@@ -40,6 +40,28 @@ fn all_fixtures_pass() {
     }
 }
 
+/// `conformance/ha/`: files marked `{"cluster":true}` run against three nodes.
+#[test]
+fn all_ha_fixtures_pass() {
+    let dir = fixture_dir().join("ha");
+    let failures = run_dir(&dibsd(), &dir, |p, ok| {
+        eprintln!("{} {}", if ok { "PASS" } else { "FAIL" }, p.display());
+    });
+    if !failures.is_empty() {
+        let msg: Vec<String> = failures.iter().map(ToString::to_string).collect();
+        panic!(
+            "{} HA fixture(s) failed:
+{}",
+            failures.len(),
+            msg.join(
+                "
+
+"
+            )
+        );
+    }
+}
+
 #[test]
 fn mismatch_is_reported_readably() {
     let dir = std::env::temp_dir().join(format!("dibs-conf-{}", std::process::id()));

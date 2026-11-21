@@ -1,5 +1,7 @@
 //! Conformance runner: plays `conformance/*.ndjson` against a fresh
-//! `dibsd --dev --manual-clock` per file. Format: `docs/testing.md`.
+//! `dibsd --dev --manual-clock` per file. A file containing `{"cluster":true}`
+//! is played against a fresh three-node cluster instead (real clock; extra
+//! steps `kill`, `connect`). Format: `docs/testing.md`.
 //!
 //! Std only: one reader thread per connection feeds a channel, so `expect`
 //! can wait with a timeout.
@@ -8,11 +10,11 @@ use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::io::{BufRead, BufReader, Write};
-use std::net::TcpStream;
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long `expect` waits for the next message.
 pub const EXPECT_WAIT: Duration = Duration::from_millis(2000);
@@ -94,6 +96,117 @@ impl Drop for Server {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// Three `dibsd` cluster nodes on localhost; killed when dropped.
+pub struct ClusterProc {
+    nodes: Vec<Option<Child>>,
+    clients: Vec<String>,
+    dir: PathBuf,
+}
+
+fn free_addr() -> String {
+    let l = TcpListener::bind("127.0.0.1:0").expect("free port");
+    l.local_addr().expect("local addr").to_string()
+}
+
+/// One request on a fresh connection; `None` if the node does not answer.
+fn call_once(addr: &str, req: &Value) -> Option<Value> {
+    let mut s = TcpStream::connect(addr).ok()?;
+    s.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+    writeln!(s, "{req}").ok()?;
+    let mut line = String::new();
+    BufReader::new(&s).read_line(&mut line).ok()?;
+    serde_json::from_str(&line).ok()
+}
+
+impl ClusterProc {
+    pub fn start(dibsd: &Path, tag: &str) -> ClusterProc {
+        let dir = std::env::temp_dir().join(format!("dibs-ha-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let addrs: Vec<(String, String)> = (0..3).map(|_| (free_addr(), free_addr())).collect();
+        let peers = addrs
+            .iter()
+            .enumerate()
+            .map(|(i, (p, c))| format!("{}={p}@{c}", i + 1))
+            .collect::<Vec<_>>()
+            .join(",");
+        let nodes = (0..3)
+            .map(|i| {
+                Some(
+                    Command::new(dibsd)
+                        .args(["--node-id", &(i + 1).to_string(), "--peers", &peers])
+                        .arg("--data")
+                        .arg(dir.join(format!("n{}", i + 1)))
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn()
+                        .expect("start dibsd"),
+                )
+            })
+            .collect();
+        ClusterProc {
+            nodes,
+            clients: addrs.into_iter().map(|(_, c)| c).collect(),
+            dir,
+        }
+    }
+
+    fn ping(&self, i: usize) -> Option<Value> {
+        self.nodes[i].as_ref()?;
+        call_once(&self.clients[i], &serde_json::json!({"id":0,"op":"ping"}))
+    }
+
+    /// Index of the node that says it leads, waiting for an election.
+    fn leader(&self) -> Result<usize, String> {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(20) {
+            for i in 0..3 {
+                if self.ping(i).is_some_and(|p| p["role"] == "leader") {
+                    return Ok(i);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Err("no leader within 20 s".into())
+    }
+
+    /// A live node that follows a known leader.
+    fn follower(&self) -> Result<usize, String> {
+        let lead = self.leader()?;
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(10) {
+            for i in (0..3).filter(|i| *i != lead) {
+                if self.ping(i).is_some_and(|p| p["leader"].is_string()) {
+                    return Ok(i);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Err("no follower that knows the leader".into())
+    }
+
+    fn kill(&mut self, i: usize) {
+        if let Some(mut c) = self.nodes[i].take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+impl Drop for ClusterProc {
+    fn drop(&mut self) {
+        for i in 0..3 {
+            self.kill(i);
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+enum Backend {
+    Single(Server),
+    Cluster(ClusterProc),
 }
 
 struct Conn {
@@ -258,8 +371,17 @@ pub fn run_file(dibsd: &Path, file: &Path) -> Result<(), Failure> {
                 .unwrap_or_default()
         })
         .unwrap_or_default();
-    let server = Server::start(dibsd, &extra).map_err(|e| fail(0, 0, e))?;
+    let is_cluster = text
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .any(|v| v.get("cluster").is_some());
+    let mut backend = if is_cluster {
+        Backend::Cluster(ClusterProc::start(dibsd, &name))
+    } else {
+        Backend::Single(Server::start(dibsd, &extra).map_err(|e| fail(0, 0, e))?)
+    };
     let mut conns: HashMap<String, Conn> = HashMap::new();
+    let mut to_follower: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut binds = Binds::new();
     let mut control: Option<Conn> = None;
     let mut step = 0;
@@ -270,13 +392,28 @@ pub fn run_file(dibsd: &Path, file: &Path) -> Result<(), Failure> {
         }
         let s: Value = serde_json::from_str(raw)
             .map_err(|e| fail(line, step + 1, format!("not valid JSON: {e}")))?;
-        if s.get("note").is_some() || s.get("server").is_some() {
+        if s.get("note").is_some() || s.get("server").is_some() || s.get("cluster").is_some() {
             continue;
         }
         step += 1;
         let err = |d: String| fail(line, step, d);
 
+        if let Some(who) = s.get("kill") {
+            let Backend::Cluster(c) = &mut backend else {
+                return Err(err("`kill` needs a cluster file".into()));
+            };
+            if who != "leader" {
+                return Err(err(format!("can only kill the `leader`, got {who}")));
+            }
+            let l = c.leader().map_err(&err)?;
+            c.kill(l);
+            continue;
+        }
+
         if let Some(to) = s.get("clock") {
+            let Backend::Single(server) = &backend else {
+                return Err(err("`clock` is not available in a cluster file".into()));
+            };
             let Some(to) = to.as_u64() else {
                 return Err(err(format!("`clock` must be an integer, got {to}")));
             };
@@ -304,18 +441,73 @@ pub fn run_file(dibsd: &Path, file: &Path) -> Result<(), Failure> {
             conns.remove(cname);
             continue;
         }
-        if !conns.contains_key(cname) {
-            conns.insert(cname.to_owned(), Conn::open(&server.addr).map_err(&err)?);
+        // Where a new connection goes: the single server, or in a cluster the
+        // leader (`$leader` is bound to its client address) unless the step
+        // says `connect: follower`.
+        let want = s.get("connect").and_then(Value::as_str);
+        if want.is_some() {
+            if want == Some("follower") {
+                to_follower.insert(cname.to_owned());
+            } else {
+                to_follower.remove(cname);
+            }
+        }
+        if want.is_some() || !conns.contains_key(cname) {
+            let addr = match &backend {
+                Backend::Single(server) => server.addr.clone(),
+                Backend::Cluster(c) => {
+                    let l = c.leader().map_err(&err)?;
+                    binds.insert("$leader".into(), c.clients[l].clone().into());
+                    match want {
+                        Some("follower") => c.clients[c.follower().map_err(&err)?].clone(),
+                        Some("leader") | None => c.clients[l].clone(),
+                        Some(other) => {
+                            return Err(err(format!("connect: leader or follower, got {other}")))
+                        }
+                    }
+                }
+            };
+            conns.insert(cname.to_owned(), Conn::open(&addr).map_err(&err)?);
+            if want.is_some() {
+                continue;
+            }
         }
         let c = conns.get_mut(cname).expect("just opened");
 
         if let Some(req) = s.get("send") {
             let req = substitute(req, &binds).map_err(&err)?;
-            c.send(&req).map_err(&err)?;
-            // Every request gets a reply, written under the server's lock.
-            // Waiting for it to arrive (without consuming it) keeps steps on
-            // different connections in file order.
-            c.peek(EXPECT_WAIT);
+            let give_up = Instant::now() + Duration::from_secs(15);
+            loop {
+                let c = conns.get_mut(cname).expect("opened above");
+                let sent = c.send(&req);
+                // Every request gets a reply, written under the server's lock.
+                // Waiting for it to arrive (without consuming it) keeps steps
+                // on different connections in file order.
+                if sent.is_ok() {
+                    c.peek(EXPECT_WAIT);
+                }
+                let Backend::Cluster(cl) = &backend else {
+                    sent.map_err(&err)?;
+                    break;
+                };
+                // A connection meant for the leader follows it, as a client
+                // would, when the leader changed under it.
+                let refused = c.buf.front().is_some_and(|m| {
+                    m["result"] == "error"
+                        && matches!(m["code"].as_str(), Some("not_leader" | "unavailable"))
+                });
+                if (sent.is_ok() && !refused) || to_follower.contains(cname) {
+                    sent.map_err(&err)?;
+                    break;
+                }
+                if Instant::now() > give_up {
+                    return Err(err(format!("conn `{cname}`: no leader took the request")));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+                let l = cl.leader().map_err(&err)?;
+                binds.insert("$leader".into(), cl.clients[l].clone().into());
+                conns.insert(cname.to_owned(), Conn::open(&cl.clients[l]).map_err(&err)?);
+            }
         } else if let Some(exp) = s.get("expect") {
             match c.next(EXPECT_WAIT) {
                 None => {

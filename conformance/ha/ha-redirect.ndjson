@@ -1,0 +1,10 @@
+{"cluster":true}
+{"note":"HA: a follower refuses writes with not_leader{leader}, naming the leader's client address, and does not subscribe the connection. The same request on the leader works."}
+{"conn":"carol","connect":"follower"}
+{"conn":"carol","send":{"id":1,"op":"acquire","key":"k","actor":{"id":"carol","kind":"human"},"window_ms":600000}}
+{"conn":"carol","expect":{"id":1,"result":"error","code":"not_leader","leader":"$leader"}}
+{"conn":"carol","expect_none":true}
+{"conn":"carol","connect":"leader"}
+{"conn":"carol","send":{"id":2,"op":"acquire","key":"k","actor":{"id":"carol","kind":"human"},"window_ms":600000}}
+{"conn":"carol","expect":{"id":2,"result":"owner","token":"$t1"}}
+{"conn":"carol","expect_none":true}

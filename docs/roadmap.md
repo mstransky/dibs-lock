@@ -108,10 +108,13 @@ Goal: an agent can wire Dibs into an unfamiliar codebase from the docs alone.
 2. **Client leader routing** — followers reply `not_leader{leader}` ✅ (server);
    the `dibs` CLI and SDKs following it is open (M4).
 3. **Linearizable vs stale reads** for `status`.
-4. **HA conformance fixtures** — the shared fixture runner gains a cluster
-   mode: `not_leader{leader}` redirects, a client following the hint, and
-   single owner per key across a leader change (a granted token is never
-   granted again, and no committed grant is lost).
+4. **HA conformance fixtures** ✅ — `conformance/ha/`, runner cluster mode
+   (see testing.md): `not_leader{leader}` redirect (and no subscription on the
+   refusing follower), owner and queue and tokens kept across a leader kill
+   with FIFO grant on the new leader, and `outcome` answered after a kill.
+   Clients following the hint is open (CLI and SDKs, M4); "a granted token is
+   never granted again" is checked by the 20-way load test in
+   `crates/dibs-conformance/tests/cluster.rs`, not by a fixture.
 5. **Fail closed during failover** — with no leader, governed writes are
    refused with `DibsUnavailable` and reads keep working (rule 10), then
    resume on the new leader without re-acquiring (claims are server state).

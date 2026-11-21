@@ -54,6 +54,24 @@ deterministic per fresh server (1, 2, ...) but fixtures bind them with
   line) adds flags to the `dibsd` started for that file. Used by
   `errors-queue-full.ndjson`.
 
+**HA fixtures** live in `conformance/ha/` (a subdirectory, so runners of the
+single-node set skip them). A file containing `{"cluster":true}` is played
+against a fresh three-node cluster on localhost, with the real clock: use long
+windows and no `clock` steps. Extra steps:
+
+- `{"conn":"x","connect":"leader"}` or `"follower"` (re)opens `x` on that node
+  and waits for a leader if there is none. A connection first used without
+  `connect` goes to the leader.
+- A `send` on a connection meant for the leader that is answered `not_leader`
+  or `unavailable` is re-sent to the current leader (up to 15 s), as a client
+  would after an election; a `connect: follower` connection never retries.
+- `{"kill":"leader"}` kills the leader process; connections to it end.
+- `"$leader"` is pre-bound to the leader's client address at each `connect`,
+  so `expect {"code":"not_leader","leader":"$leader"}` works.
+
+`dibs-conformance` runs them with `cargo run -p dibs-conformance -- target/debug/dibsd conformance/ha`
+and `cargo test -p dibs-conformance` includes them.
+
 Not covered by fixtures: snapshot and restart durability (fixtures run
 `--dev`, which has no data dir). `crates/dibs-conformance/tests/restart.rs`
 covers it. Fail-closed (rule 10) is client behaviour and is checked by the SDK

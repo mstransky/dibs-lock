@@ -23,7 +23,7 @@ A reply is always written before the events it caused.
 | `outcome` | `idempotency_key` | `outcome{outcome}` (`null` if unknown/expired) |
 | `watch` | `key`, `since?` (last event `seq` seen) | `ok` · `gap{seq}` |
 | `unwatch` | `key` | `ok` |
-| `ping` | – | `ok{now}` |
+| `ping` | – | `ok{now}`; on a cluster node also `role` (`leader` once serving, else `follower`) and `leader` (client address or `null`) |
 | `advance` | `to` (ms) | `ok{now}` · `error` (`bad_request`); test-only, see below |
 
 `watch` subscribes the connection. With `since`, the server then writes every
