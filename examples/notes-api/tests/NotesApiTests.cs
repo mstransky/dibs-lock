@@ -45,6 +45,19 @@ public class NotesApiTests(DibsdFixture dibsd) : IClassFixture<DibsdFixture>
     }
 
     [Fact]
+    public async Task An_unknown_actor_kind_answers_400_naming_the_valid_kinds()
+    {
+        await using var app = App();
+        var req = Put("kind", "x", 0, "alice");
+        req.Headers.TryAddWithoutValidation("X-Dibs-Actor-Kind", "agent");
+        var res = await app.CreateClient().SendAsync(req);
+        Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
+        var body = await res.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("bad_actor_kind", body.GetProperty("code").GetString());
+        Assert.Contains("autonomous", body.GetProperty("hint").GetString());
+    }
+
+    [Fact]
     public async Task A_taken_note_answers_423_with_the_owner()
     {
         await using var app = App();

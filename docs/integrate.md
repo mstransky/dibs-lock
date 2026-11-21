@@ -362,8 +362,9 @@ of the port: there is no auth yet ([protocol.md](protocol.md), "Planned").
 
 Every `error` reply from the server carries `code`, `hint` and `doc`; the
 CLI prints them and the .NET `DibsProtocolException` exposes `Code` and `Hint`.
-The middleware's 423 (`code: "locked"`) and 503 (`code: "dibs_unavailable"`)
-bodies carry `hint` too. The protocol codes (same source as
+The middleware's 400 (`code: "bad_actor_kind"`: `X-Dibs-Actor-Kind` is not one of
+`human`, `assisted`, `autonomous`, `code`), 423 (`code: "locked"`) and 503
+(`code: "dibs_unavailable"`) bodies carry `hint` too. The protocol codes (same source as
 [protocol.md](protocol.md#errors)):
 
 <!-- errors:begin -->

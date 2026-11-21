@@ -59,6 +59,15 @@ public static partial class DibsExtensions
         var shadow = gw.Options.Mode == DibsMode.Shadow;
         var key = ResolveKey(template, http);
         var actor = gw.Options.Actor(http);
+        if (!ActorKinds.Contains(actor.Kind))
+            return Results.Json(new
+            {
+                error = "bad_actor_kind",
+                code = "bad_actor_kind",
+                hint = $"'{actor.Kind}' is not an actor kind; send X-Dibs-Actor-Kind as one of: human, assisted (an AI drafting for a present person), autonomous (an AI on its own), code (a job or integration).",
+                doc = ErrorsDoc,
+                actor = actor.Id,
+            }, statusCode: StatusCodes.Status400BadRequest);
 
         Lease? lease = null;
         try
@@ -150,6 +159,8 @@ public static partial class DibsExtensions
             retry_after_ms = retryMs,
         }, statusCode: StatusCodes.Status423Locked);
     }
+
+    private static readonly string[] ActorKinds = ["human", "assisted", "autonomous", "code"];
 
     private const string ErrorsDoc = "docs/integrate.md#errors-an-agent-can-act-on";
 
