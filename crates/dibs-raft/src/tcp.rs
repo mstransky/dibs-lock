@@ -1,0 +1,221 @@
+//! Node-to-node transport: one JSON line per request and per response over a
+//! persistent TCP connection. Peers are addressed by `BasicNode::addr`.
+
+use std::future::Future;
+use std::io::Cursor;
+use std::time::Duration;
+
+use openraft::alias::{LogIdOf, SnapshotMetaOf, SnapshotOf, VoteOf};
+use openraft::errors::{RPCError, ReplicationClosed, StreamingError, Unreachable};
+use openraft::network::v2::RaftNetworkV2;
+use openraft::network::{RPCOption, RaftNetworkFactory};
+use openraft::raft::{
+    AppendEntriesRequest, AppendError, AppendResult, SnapshotResponse, StreamAppendError,
+    VoteRequest, VoteResponse,
+};
+use openraft::{BasicNode, OptionalSend};
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
+
+use crate::{Raft, TypeConfig};
+
+const RPC_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Serialize, Deserialize)]
+enum Rpc {
+    Append(AppendEntriesRequest<TypeConfig>),
+    Vote(VoteRequest<TypeConfig>),
+    PreVote(VoteRequest<TypeConfig>),
+    Snapshot {
+        vote: VoteOf<TypeConfig>,
+        meta: SnapshotMetaOf<TypeConfig>,
+        data: Vec<u8>,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+enum Resp {
+    Append(Result<Option<LogIdOf<TypeConfig>>, StreamAppendError<TypeConfig>>),
+    Vote(VoteResponse<TypeConfig>),
+    Snapshot(SnapshotResponse<TypeConfig>),
+    Err(String),
+}
+
+fn down(why: impl ToString) -> Unreachable<TypeConfig> {
+    Unreachable::new(&std::io::Error::other(why.to_string()))
+}
+
+/// Answer peers' RPCs against `raft` until the listener fails.
+pub async fn serve_peers(raft: Raft, listener: TcpListener) {
+    loop {
+        let Ok((stream, _)) = listener.accept().await else {
+            return;
+        };
+        let _ = stream.set_nodelay(true);
+        let raft = raft.clone();
+        tokio::spawn(async move {
+            let (r, mut w) = stream.into_split();
+            let mut lines = BufReader::new(r).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let resp = match serde_json::from_str::<Rpc>(&line) {
+                    Ok(rpc) => handle(&raft, rpc).await,
+                    Err(e) => Resp::Err(e.to_string()),
+                };
+                let Ok(mut out) = serde_json::to_vec(&resp) else {
+                    return;
+                };
+                out.push(b'\n');
+                if w.write_all(&out).await.is_err() {
+                    return;
+                }
+            }
+        });
+    }
+}
+
+async fn handle(raft: &Raft, rpc: Rpc) -> Resp {
+    match rpc {
+        Rpc::Append(r) => match raft.append_entries(r).await {
+            Ok(x) => Resp::Append(x.map_err(|e| match e {
+                AppendError::Conflict { log_id, .. } => StreamAppendError::Conflict(log_id),
+                AppendError::HigherVote(v) => StreamAppendError::HigherVote(v),
+            })),
+            Err(e) => Resp::Err(e.to_string()),
+        },
+        Rpc::Vote(r) => match raft.vote(r).await {
+            Ok(x) => Resp::Vote(x),
+            Err(e) => Resp::Err(e.to_string()),
+        },
+        Rpc::PreVote(r) => match raft.pre_vote(r).await {
+            Ok(x) => Resp::Vote(x),
+            Err(e) => Resp::Err(e.to_string()),
+        },
+        Rpc::Snapshot { vote, meta, data } => {
+            let snapshot = SnapshotOf::<TypeConfig, Cursor<Vec<u8>>> {
+                meta,
+                snapshot: Cursor::new(data),
+            };
+            match raft.install_full_snapshot(vote, snapshot).await {
+                Ok(x) => Resp::Snapshot(x),
+                Err(e) => Resp::Err(e.to_string()),
+            }
+        }
+    }
+}
+
+pub struct TcpNetwork;
+
+impl RaftNetworkFactory<TypeConfig> for TcpNetwork {
+    type Network = TcpLink;
+
+    async fn new_client(&mut self, _target: u64, node: &BasicNode) -> TcpLink {
+        TcpLink {
+            addr: node.addr.clone(),
+            conn: None,
+        }
+    }
+}
+
+pub struct TcpLink {
+    addr: String,
+    conn: Option<BufReader<TcpStream>>,
+}
+
+impl TcpLink {
+    /// One request, one response. Any failure drops the connection so the next
+    /// call reconnects.
+    async fn call(&mut self, rpc: &Rpc) -> Result<Resp, Unreachable<TypeConfig>> {
+        let r = tokio::time::timeout(RPC_TIMEOUT, self.call_inner(rpc)).await;
+        match r {
+            Ok(Ok(resp)) => Ok(resp),
+            Ok(Err(e)) => {
+                self.conn = None;
+                Err(down(e))
+            }
+            Err(_) => {
+                self.conn = None;
+                Err(down("timed out"))
+            }
+        }
+    }
+
+    async fn call_inner(&mut self, rpc: &Rpc) -> std::io::Result<Resp> {
+        if self.conn.is_none() {
+            let s = TcpStream::connect(&self.addr).await?;
+            s.set_nodelay(true)?;
+            self.conn = Some(BufReader::new(s));
+        }
+        let conn = self.conn.as_mut().unwrap();
+        let mut out = serde_json::to_vec(rpc).map_err(std::io::Error::other)?;
+        out.push(b'\n');
+        conn.get_mut().write_all(&out).await?;
+        let mut line = String::new();
+        if conn.read_line(&mut line).await? == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        serde_json::from_str(&line).map_err(std::io::Error::other)
+    }
+}
+
+impl RaftNetworkV2<TypeConfig> for TcpLink {
+    type SnapshotData = Cursor<Vec<u8>>;
+
+    async fn append_entries(
+        &mut self,
+        rpc: AppendEntriesRequest<TypeConfig>,
+        _option: RPCOption,
+    ) -> Result<AppendResult<TypeConfig>, RPCError<TypeConfig>> {
+        match self.call(&Rpc::Append(rpc)).await? {
+            Resp::Append(x) => Ok(x.map_err(|e| match e {
+                StreamAppendError::Conflict(log_id) => AppendError::Conflict { log_id, hint: None },
+                StreamAppendError::HigherVote(v) => AppendError::HigherVote(v),
+            })),
+            Resp::Err(e) => Err(down(e).into()),
+            _ => Err(down("unexpected response").into()),
+        }
+    }
+
+    async fn vote(
+        &mut self,
+        rpc: VoteRequest<TypeConfig>,
+        _option: RPCOption,
+    ) -> Result<VoteResponse<TypeConfig>, RPCError<TypeConfig>> {
+        match self.call(&Rpc::Vote(rpc)).await? {
+            Resp::Vote(x) => Ok(x),
+            Resp::Err(e) => Err(down(e).into()),
+            _ => Err(down("unexpected response").into()),
+        }
+    }
+
+    async fn pre_vote(
+        &mut self,
+        rpc: VoteRequest<TypeConfig>,
+        _option: RPCOption,
+    ) -> Result<VoteResponse<TypeConfig>, RPCError<TypeConfig>> {
+        match self.call(&Rpc::PreVote(rpc)).await? {
+            Resp::Vote(x) => Ok(x),
+            Resp::Err(e) => Err(down(e).into()),
+            _ => Err(down("unexpected response").into()),
+        }
+    }
+
+    async fn full_snapshot(
+        &mut self,
+        vote: VoteOf<TypeConfig>,
+        snapshot: SnapshotOf<TypeConfig, Self::SnapshotData>,
+        _cancel: impl Future<Output = ReplicationClosed> + OptionalSend + 'static,
+        _option: RPCOption,
+    ) -> Result<SnapshotResponse<TypeConfig>, StreamingError<TypeConfig>> {
+        let rpc = Rpc::Snapshot {
+            vote,
+            meta: snapshot.meta,
+            data: snapshot.snapshot.into_inner(),
+        };
+        match self.call(&rpc).await? {
+            Resp::Snapshot(x) => Ok(x),
+            Resp::Err(e) => Err(StreamingError::Unreachable(down(e))),
+            _ => Err(StreamingError::Unreachable(down("unexpected response"))),
+        }
+    }
+}

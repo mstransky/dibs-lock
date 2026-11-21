@@ -7,6 +7,7 @@
 mod log_store;
 mod network;
 mod state_machine;
+mod tcp;
 
 use std::fmt;
 
@@ -16,6 +17,7 @@ use serde::{Deserialize, Serialize};
 pub use log_store::LogStore;
 pub use network::{NetworkFactory, Router};
 pub use state_machine::StateMachine;
+pub use tcp::{serve_peers, TcpLink, TcpNetwork};
 
 /// One replicated log entry: the command and the leader's clock reading.
 #[derive(Clone, Debug, Serialize, Deserialize)]
