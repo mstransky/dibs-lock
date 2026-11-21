@@ -268,6 +268,8 @@ struct Hub {
     dirty: bool,
     next_conn: ConnId,
     conns: HashMap<ConnId, UnboundedSender<String>>,
+    /// Wakes a connection's reader so the server can close it.
+    kick: HashMap<ConnId, Arc<tokio::sync::Notify>>,
     subs: HashMap<String, HashSet<ConnId>>,
     /// `(key, conn)` pairs whose only subscription is as a field-filtered
     /// viewer, with the union of the fields observed (empty = everything).
@@ -362,6 +364,7 @@ impl Hub {
 
     fn drop_conn(&mut self, conn: ConnId) {
         self.conns.remove(&conn);
+        self.kick.remove(&conn);
         self.abandoned.retain(|(c, _)| *c != conn);
         self.viewer_only.retain(|(_, c), _| *c != conn);
         self.subs.retain(|_, set| {
@@ -554,11 +557,13 @@ async fn serve_conn(hub: Arc<Mutex<Hub>>, stream: TcpStream) {
     let _ = stream.set_nodelay(true);
     let (rd, mut wr) = stream.into_split();
     let (tx, mut rx) = unbounded_channel::<String>();
+    let kick = Arc::new(tokio::sync::Notify::new());
     let conn = {
         let mut h = hub.lock().unwrap();
         h.next_conn += 1;
         let id = h.next_conn;
         h.conns.insert(id, tx.clone());
+        h.kick.insert(id, kick.clone());
         id
     };
     let writer = tokio::spawn(async move {
@@ -575,7 +580,14 @@ async fn serve_conn(hub: Arc<Mutex<Hub>>, stream: TcpStream) {
         }
     });
     let mut lines = BufReader::new(rd).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
+    loop {
+        let line = tokio::select! {
+            l = lines.next_line() => match l {
+                Ok(Some(l)) => l,
+                _ => break,
+            },
+            _ = kick.notified() => break,
+        };
         if line.trim().is_empty() {
             continue;
         }
@@ -698,9 +710,25 @@ async fn start_cluster(hub: &Arc<Mutex<Hub>>, opts: &Opts) {
             h.publish(&resp.events);
         })
     };
+    // A snapshot from the leader skips the events of the entries it covers.
+    // Close the connections that watch something: clients already reconnect
+    // and resume with `watch since`, which answers `gap` when needed.
+    let on_install = {
+        let hub = hub.clone();
+        Arc::new(move || {
+            let h = hub.lock().unwrap();
+            let watching: HashSet<ConnId> = h.subs.values().flatten().copied().collect();
+            for c in watching {
+                if let Some(k) = h.kick.get(&c) {
+                    k.notify_one();
+                }
+            }
+        })
+    };
     let sm = StateMachine::open(opts.config.clone(), &dir)
         .expect("open snapshot")
-        .with_hook(hook);
+        .with_hook(hook)
+        .with_install_hook(on_install);
     let log = LogStore::open(&dir, !opts.no_flush).expect("open raft log");
     let cfg = dibs_raft::openraft::Config {
         heartbeat_interval: 100,
@@ -721,6 +749,7 @@ async fn start_cluster(hub: &Arc<Mutex<Hub>>, opts: &Opts) {
     .expect("start raft");
 
     let (propose, rx) = unbounded_channel();
+    let policy_sm = sm.clone();
     hub.lock().unwrap().cluster = Some(Cluster {
         me,
         raft: raft.clone(),
@@ -748,6 +777,52 @@ async fn start_cluster(hub: &Arc<Mutex<Hub>>, opts: &Opts) {
         let _ = init.initialize(members).await;
     });
 
+    // `--policy`: the first node that is serving as leader makes the cluster's
+    // table equal to the file, through the log. Later leaders find nothing to do.
+    if let Some(path) = &opts.policy {
+        let file = match load_policy(path) {
+            Ok(f) => f,
+            Err(e) => {
+                eprintln!("dibsd: --policy {}: {e}", path.display());
+                std::process::exit(2);
+            }
+        };
+        let raft = raft.clone();
+        let single = opts.peers.len() == 1;
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                let m = raft.metrics().borrow_watched().clone();
+                if m.current_leader != Some(me) || leader_has_quorum(&m, single) != Some(true) {
+                    continue;
+                }
+                let have = policy_sm.read(|e| e.policies().clone()).await;
+                let mut cmds = Vec::new();
+                for prefix in have.keys().filter(|k| !file.contains_key(*k)) {
+                    cmds.push(Command::SetPolicy {
+                        prefix: prefix.clone(),
+                        policy: None,
+                    });
+                }
+                for (prefix, p) in &file {
+                    if have.get(prefix) != Some(p) {
+                        cmds.push(Command::SetPolicy {
+                            prefix: prefix.clone(),
+                            policy: Some(*p),
+                        });
+                    }
+                }
+                let mut ok = true;
+                for cmd in cmds {
+                    ok &= raft.client_write(Request::new(cmd, now_ms())).await.is_ok();
+                }
+                if ok {
+                    return;
+                }
+            }
+        });
+    }
+
     // Only the leader proposes ticks. Each is a log entry, so the interval is
     // coarser than a single node's.
     let every = Duration::from_millis(opts.tick_ms.max(200));
@@ -773,11 +848,6 @@ async fn main() {
         }
     };
     if opts.node_id.is_some() {
-        if opts.policy.is_some() {
-            // Not replicated yet: each node would load its own copy.
-            eprintln!("dibsd: --policy does not combine with --node-id; use set_policy");
-            std::process::exit(2);
-        }
         let hub = Arc::new(Mutex::new(Hub {
             boot: now_ms(),
             ..Default::default()

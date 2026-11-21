@@ -40,7 +40,9 @@ fn save_snapshot(dir: &Path, s: &Stored) -> io::Result<()> {
     f.write_all(&s.data)?;
     f.sync_all()?;
     drop(f);
-    std::fs::rename(&tmp, dir.join(SNAPSHOT_FILE))
+    let dest = dir.join(SNAPSHOT_FILE);
+    std::fs::rename(&tmp, &dest)?;
+    crate::log_store::sync_dir(&dest)
 }
 
 fn load_snapshot(dir: &Path) -> io::Result<Option<Stored>> {
@@ -74,10 +76,18 @@ struct Inner {
 /// no state-machine lock held.
 pub type Hook = Arc<dyn Fn(&Request, &Response) + Send + Sync>;
 
+/// Called after a snapshot from the leader replaced this node's state. The
+/// events of the entries it covers were never produced here.
+pub type InstallHook = Arc<dyn Fn() + Send + Sync>;
+
 #[derive(Clone)]
 pub struct StateMachine {
     inner: Arc<Mutex<Inner>>,
     hook: Option<Hook>,
+    on_install: Option<InstallHook>,
+    /// This node's own settings. They are not replicated, so a snapshot never
+    /// overrides them: every node must be started with the same flags.
+    config: Config,
     /// Where snapshots are kept; `None` keeps them in memory only.
     dir: Option<PathBuf>,
 }
@@ -86,13 +96,15 @@ impl StateMachine {
     pub fn new(config: Config) -> Self {
         Self {
             inner: Arc::new(Mutex::new(Inner {
-                engine: Engine::new(config),
+                engine: Engine::new(config.clone()),
                 last_now: 0,
                 last_applied: None,
                 last_membership: StoredMembershipOf::<TypeConfig>::default(),
                 snapshot: None,
             })),
             hook: None,
+            on_install: None,
+            config,
             dir: None,
         }
     }
@@ -108,12 +120,18 @@ impl StateMachine {
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
             let mut inner = sm.inner.lock().unwrap();
             inner.engine = snap.engine;
+            inner.engine.config = sm.config.clone();
             inner.last_now = snap.last_now;
             inner.last_applied = stored.meta.last_log_id;
             inner.last_membership = stored.meta.last_membership.clone();
             inner.snapshot = Some(stored);
         }
         Ok(sm)
+    }
+
+    pub fn with_install_hook(mut self, hook: InstallHook) -> Self {
+        self.on_install = Some(hook);
+        self
     }
 
     pub fn with_hook(mut self, hook: Hook) -> Self {
@@ -227,6 +245,7 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         let mut inner = self.inner.lock().unwrap();
         inner.engine = snap.engine;
+        inner.engine.config = self.config.clone();
         inner.last_now = snap.last_now;
         inner.last_applied = meta.last_log_id;
         inner.last_membership = meta.last_membership.clone();
@@ -238,6 +257,10 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
             save_snapshot(dir, &stored)?;
         }
         inner.snapshot = Some(stored);
+        drop(inner);
+        if let Some(hook) = &self.on_install {
+            hook();
+        }
         Ok(())
     }
 

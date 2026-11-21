@@ -166,7 +166,7 @@ fn run(no_flush: bool) {
     assert_ne!(new_leader, leader);
     eprintln!("failover took {failover:?}");
     assert!(
-        failover < Duration::from_secs(5),
+        failover < Duration::from_millis(2500),
         "failover took {failover:?}"
     );
     assert!(d["token"].as_u64() > b["token"].as_u64(), "tokens increase");
@@ -453,6 +453,60 @@ fn stranded_leader_stops_claiming_leadership_and_refuses_writes() {
             "still leader: {p}"
         );
         std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `--policy FILE` on a cluster goes through the log: a prefix with a short
+/// `age_to_high_ms` lets an early normal waiter overtake a later urgent one,
+/// and the effect is the same whichever node leads.
+#[test]
+fn policy_file_is_applied_through_the_cluster() {
+    let dir = std::env::temp_dir().join(format!("dibs-policy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("policy.json");
+    std::fs::write(&file, r#"{"k": {"age_to_high_ms": 400}}"#).unwrap();
+    let c = Cluster::start_with(&dir, false, &["--policy", file.to_str().unwrap()]);
+    let actor = |id: &str| json!({"id": id, "kind": "human"});
+    let acq = |id: i64, who: &str, urgency: &str| json!({"id": id, "op":"acquire", "key":"k", "actor": actor(who), "window_ms": 600000, "urgency": urgency});
+    let (_, a) = c.write(acq(1, "alice", "normal"), Duration::from_secs(20));
+    assert_eq!(a["result"], "owner", "{a}");
+    c.write(acq(2, "bob", "normal"), Duration::from_secs(5));
+    c.write(acq(3, "carol", "high"), Duration::from_secs(5));
+
+    let order = |c: &Cluster| -> Vec<String> {
+        let (_, r) = c.write(
+            json!({"id":9,"op":"status","key":"k","consistent":true}),
+            Duration::from_secs(5),
+        );
+        r["queue"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no queue: {r}"))
+            .iter()
+            .map(|q| {
+                let a = &q["actor"];
+                a["id"]
+                    .as_str()
+                    .or(a.as_str())
+                    .unwrap_or_else(|| panic!("{q}"))
+                    .to_string()
+            })
+            .collect()
+    };
+    assert_eq!(order(&c), ["carol", "bob"]);
+    // Bob ages to high and, arriving first, goes ahead of carol.
+    let start = Instant::now();
+    loop {
+        if order(&c) == ["bob", "carol"] {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "policy never took effect: {:?}",
+            order(&c)
+        );
+        std::thread::sleep(Duration::from_millis(200));
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

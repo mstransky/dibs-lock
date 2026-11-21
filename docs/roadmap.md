@@ -162,22 +162,24 @@ reports `role: follower` and writes are refused at once
 (`stranded_leader_stops_claiming_leadership_and_refuses_writes`); a command
 whose connection closed before it applied no longer leaves a subscription;
 `--policy` with `--node-id` is refused (exit 2) instead of being ignored; the
-snapshot RPC has a 30 s timeout. **M3 TODO**, not yet done, none blocks use:
-- Replicate the engine `Config` (and keep CLI flags authoritative after a
-  snapshot load); today a snapshot's stored config overrides the flags.
-- `--policy FILE` in cluster mode, through the log, instead of refusing it.
-- Run the hook (events) for entries covered by an installed snapshot, so
-  watchers on a follower that caught up by snapshot hear about them.
-- `fsync` the data directory after the journal and snapshot renames (needed on
-  Linux; a no-op on Windows).
+snapshot RPC has a 30 s timeout. Second round, also fixed: config flags are
+per node and a snapshot no longer overrides them (all nodes must run with the
+same flags; documented in protocol.md); `--policy FILE` works on a cluster, the
+first leader proposes it through the log (`policy_file_is_applied_through_the_cluster`);
+a node that installs a snapshot closes the connections that watch keys, so
+clients resume with `watch since` (and get `gap` if needed); the data directory
+is fsynced after the journal and snapshot renames; the Jepsen crashes now leave
+torn journal tails (some cut inside a multibyte character); the failover test
+asserts under 2.5 s (measured about 1.5 s); the conformance runner resends only
+reads after `unavailable`; `ha-redirect` now checks that the refused follower
+connection hears nothing while the leader changes the key.
+
+**Still open from the review (moved to M6, none blocks use):**
 - Stream snapshots in chunks instead of one JSON message.
-- Jepsen: torn-write crashes, snapshots on, linearizable reads in the history,
-  a stricter owner check, and the no-op-write check.
-- Tests that claim more than they prove: failover bound asserts under 5 s
-  while docs say 2 s; the 20-way test does not check simultaneous owners; the
-  `ha-redirect` `expect_none` can pass vacuously; the conformance runner
-  resends after `unavailable`, which protocol.md says a client must not do for
-  a non-idempotent write.
+- Jepsen with snapshots on (the checker aligns histories by log position, which
+  needs the applied index in the hook), linearizable reads in the history, a
+  stricter owner check, and the no-op-write check.
+- The 20-way load test does not check for simultaneous owners.
 
 ## M4 — SDKs (.NET and Java first, then TypeScript, Python)
 
@@ -267,6 +269,9 @@ from `docs/design.md` rules 1–9) against a live `dibsd`.
 Goal: find the limits and the breakage before users do. Each item has a
 "Done when" and, where it makes sense, runs in CI (short form) and nightly
 (long form). Results go in `docs/perf.md` and `docs/security.md`.
+
+**Carried over from M3:** snapshot streaming, Jepsen with snapshots on and
+linearizable reads, simultaneous-owner check in the 20-way test (see M3).
 
 **Performance**
 - Latency and throughput baselines: p50/p99/p999 per op, 1/20/200/2000

@@ -43,6 +43,18 @@ enum Rec {
     Purge(LogIdOf<TypeConfig>),
 }
 
+/// Make a rename durable: fsync the directory that holds the new name. Windows
+/// cannot open a directory this way, and its rename is already durable.
+pub(crate) fn sync_dir(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+        File::open(dir)?.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
 struct Journal {
     file: File,
     flush: bool,
@@ -176,6 +188,7 @@ impl Inner {
         let placeholder = File::open(&tmp)?;
         drop(std::mem::replace(&mut j.file, placeholder));
         std::fs::rename(&tmp, &j.path)?;
+        sync_dir(&j.path)?;
         j.file = OpenOptions::new().append(true).open(&j.path)?;
         Ok(())
     }

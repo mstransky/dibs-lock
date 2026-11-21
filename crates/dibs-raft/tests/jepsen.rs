@@ -113,6 +113,22 @@ impl World {
         if let Some(r) = raft {
             let _ = r.shutdown().await;
         }
+        // A real crash can leave half a record at the end of the journal,
+        // even cut inside a multibyte character; the node must come back.
+        if id % 2 == 1 {
+            use std::io::Write;
+            let tail: &[u8] = if self.started.elapsed().as_millis() % 2 == 0 {
+                b"{\"Entry\":{\"log_id\":{\"le"
+            } else {
+                b"{\"Vote\":{\"x\":\"\xc5"
+            };
+            let log = self.dir.join(format!("n{id}")).join("raft.log");
+            let _ = std::fs::OpenOptions::new()
+                .append(true)
+                .open(log)
+                .and_then(|mut f| f.write_all(tail));
+            self.count("torn tails");
+        }
         self.count("crashes");
     }
 

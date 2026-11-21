@@ -492,9 +492,15 @@ pub fn run_file(dibsd: &Path, file: &Path) -> Result<(), Failure> {
                 };
                 // A connection meant for the leader follows it, as a client
                 // would, when the leader changed under it.
+                // `unavailable` leaves a write's outcome unknown, so only reads are
+                // resent after it (protocol.md: read `outcome` before retrying).
+                let is_read = matches!(
+                    req["op"].as_str(),
+                    Some("status" | "status_many" | "outcome")
+                );
                 let refused = c.buf.front().is_some_and(|m| {
                     m["result"] == "error"
-                        && matches!(m["code"].as_str(), Some("not_leader" | "unavailable"))
+                        && (m["code"] == "not_leader" || (m["code"] == "unavailable" && is_read))
                 });
                 if (sent.is_ok() && !refused) || to_follower.contains(cname) {
                     sent.map_err(&err)?;

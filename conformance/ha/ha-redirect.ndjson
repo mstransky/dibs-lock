@@ -3,6 +3,16 @@
 {"conn":"carol","connect":"follower"}
 {"conn":"carol","send":{"id":1,"op":"acquire","key":"k","actor":{"id":"carol","kind":"human"},"window_ms":600000}}
 {"conn":"carol","expect":{"id":1,"result":"error","code":"not_leader","leader":"$leader"}}
+{"conn":"dave","connect":"leader"}
+{"conn":"dave","send":{"id":1,"op":"acquire","key":"k","actor":{"id":"dave","kind":"human"},"window_ms":600000}}
+{"conn":"dave","expect":{"id":1,"result":"owner","token":"$t0"}}
+{"conn":"dave","send":{"id":2,"op":"release","key":"k","token":"$t0"}}
+{"conn":"dave","expect":{"id":2,"result":"ok"}}
+{"conn":"dave","expect":{"event":"ended","key":"k","token":"$t0","reason":"released"}}
+{"conn":"dave","send":{"id":3,"op":"status","key":"k","consistent":true}}
+{"conn":"dave","expect":{"id":3,"result":"status"}}
+{"conn":"carol","send":{"id":9,"op":"ping"}}
+{"conn":"carol","expect":{"id":9,"result":"ok"}}
 {"conn":"carol","expect_none":true}
 {"conn":"carol","connect":"leader"}
 {"conn":"carol","send":{"id":2,"op":"acquire","key":"k","actor":{"id":"carol","kind":"human"},"window_ms":600000}}
