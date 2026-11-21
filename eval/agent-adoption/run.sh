@@ -19,7 +19,7 @@ PIDS=()
 cleanup() { for p in "${PIDS[@]:-}"; do kill "$p" 2>/dev/null || true; done; [ "$KEEP" = 1 ] || rm -rf "$WORK"; }
 trap cleanup EXIT
 
-steps=0; started=$(date +%s)
+steps=0; cost=0; started=$(date +%s)
 if [ "$ARM" != baseline ]; then
   if [ "$REF" = 1 ]; then
     [ -d "$HERE/reference/$ARM" ] || { echo "{\"arm\":\"$ARM\",\"error\":\"no reference solution\"}"; exit 2; }
@@ -28,7 +28,9 @@ if [ "$ARM" != baseline ]; then
     prompt="$(cat "$HERE/prompts/common.md" "$HERE/prompts/$ARM.md" | sed "s#__DIBS_PORT__#$DIBS_PORT#g;s#__DIBS_SDK__#$DIBS_SDK#g;s#__DIBS_DOCS__#$DIBS_DOCS#g")"
     [ "$ARM" = dibs ] && { "$ROOT/target/debug/dibsd" --dev --listen "127.0.0.1:$DIBS_PORT" >/dev/null 2>&1 & PIDS+=($!); sleep 1; }
     (cd "$WORK" && claude -p "$prompt" --permission-mode acceptEdits --allowedTools "Bash(dotnet:*)" --add-dir "$DIBS_SDK" --add-dir "$DIBS_DOCS" --output-format json --max-turns 40 > "$WORK/agent.json" 2>"$WORK/agent.err") || true
-    steps=$(python -c "import json,sys;print(json.load(open(sys.argv[1])).get('num_turns',0))" "$(cygpath -w "$WORK/agent.json" 2>/dev/null || echo "$WORK/agent.json")" 2>/dev/null || echo 0)
+    AJ="$(cygpath -w "$WORK/agent.json" 2>/dev/null || echo "$WORK/agent.json")"
+    steps=$(python -c "import json,sys;print(json.load(open(sys.argv[1])).get('num_turns',0))" "$AJ" 2>/dev/null || echo 0)
+    cost=$(python -c "import json,sys;print(round(json.load(open(sys.argv[1])).get('total_cost_usd',0),3))" "$AJ" 2>/dev/null || echo 0)
   fi
 fi
 if [ "$ARM" = dibs ] && [ "$REF" = 1 ]; then
@@ -45,4 +47,4 @@ if [ "$build_ok" = 1 ]; then
   result=$(python "$HERE/hidden/test.py" "http://127.0.0.1:$APP_PORT" || true)
 fi
 secs=$(( $(date +%s) - started ))
-python -c "import json,sys;r=json.loads(sys.argv[1]);r.update(arm='$ARM',reference=bool($REF),steps=$steps,seconds=$secs,kept='$([ $KEEP = 1 ] && echo $WORK)');print(json.dumps(r))" "$result"
+python -c "import json,sys;r=json.loads(sys.argv[1]);r.update(arm='$ARM',reference=bool($REF),steps=$steps,cost_usd=$cost,seconds=$secs,kept='$([ $KEEP = 1 ] && echo $WORK)');print(json.dumps(r))" "$result"

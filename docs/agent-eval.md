@@ -66,7 +66,7 @@ eval/agent-adoption/run.sh dibs --reference            # must pass
   says every client names itself, and `integrate.md` says so too. An agent that
   copies a client without an identity would hit the same thing, and the analyzer
   (DIBS001-003) cannot see it.
-- No agent trials have been run yet, so there is no pass rate to report. The
+- Only one trial per arm has run (below), so there is no pass rate to report. The
   roadmap check ("Dibs at least as likely to pass first try, no more steps") is
   open until they are.
 
@@ -74,6 +74,8 @@ eval/agent-adoption/run.sh dibs --reference            # must pass
 
 | Date | Release | Arm | Runs | Passed first try | Median turns | Notes |
 |---|---|---|---|---|---|---|
-| | | | | | | none yet |
+| 2026-11-21 | ae969c3 | `dibs` | 1 | 1 of 1 | 15 | $0.26; 5.4k output tokens; read the SDK and docs |
+| 2026-11-21 | ae969c3 | `lock-column` | 1 | 1 of 1 | 8 | $0.12; 3.3k output tokens |
+| 2026-11-21 | ae969c3 | `version-check` | 1 | 1 of 1 | 5 | $0.08; 1.8k output tokens |
 
-Add a row per arm per release. A drop in the `dibs` row is a regression.
+Single runs, so they show the pipeline works and roughly what an integration costs, not a rate. The cost is Claude Code's own estimate of the agent's token use at API prices (what you pay if you use an API key; on a subscription it is usage). `run.sh` prints `cost_usd` from now on. Add a row per arm per release. A drop in the `dibs` row is a regression.
