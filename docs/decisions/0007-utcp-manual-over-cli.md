@@ -67,3 +67,10 @@ call after `acquire` names its `token`.
   older holder.
 - If UTCP adds a TCP template, or a plugin appears, add a second manual that
   speaks to `dibsd` directly. Same tools, same names.
+
+## Addendum: the `utcp-socket` plugin
+The UTCP 1.x spec has no `tcp` template, but the Python plugin `utcp-socket`
+(1.1.1, marked incomplete) adds `tcp` and `udp` ones. It opens one connection
+per call, so a queued `acquire` would have to be polled with `status` and
+`renew`, and it exists for Python only. The CLI manual stays the default. A
+direct-TCP manual is optional, once the plugin matures or another language gets one.
