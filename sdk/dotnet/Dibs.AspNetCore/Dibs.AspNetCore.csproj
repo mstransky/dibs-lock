@@ -17,5 +17,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../Dibs.Client/Dibs.Client.csproj" />
+    <ProjectReference Include="../Dibs.Analyzers/Dibs.Analyzers.csproj" ReferenceOutputAssembly="false" PrivateAssets="all" />
+    <None Include="../Dibs.Analyzers/bin/$(Configuration)/netstandard2.0/Dibs.Analyzers.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
   </ItemGroup>
 </Project>

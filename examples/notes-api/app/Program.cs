@@ -24,9 +24,12 @@ app.MapPut("/notes/{id}", (string id, NoteBody body, HttpContext http) =>
     .WithDibs("note/{id}");                                                          // 1 line per governed endpoint
 
 // A queueing route: a second append waits its turn (up to 10 s) instead of getting 423.
+// An append has no stale copy to check against: the dictionary update is atomic, so DIBS002 is waived here.
+#pragma warning disable DIBS002
 app.MapPost("/notes/{id}/append", (string id, NoteBody body) =>
         Results.Ok(notes.AddOrUpdate(id, _ => new Note(id, body.Text, 1), (_, n) => n with { Text = n.Text + body.Text, Version = n.Version + 1 })))
     .WithDibs("note/{id}", o => o.Queue = true);
+#pragma warning restore DIBS002
 
 app.Run();
 

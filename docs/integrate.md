@@ -275,6 +275,31 @@ older. Rules:
 Without either check, Dibs is a best-effort lock: it orders writers but cannot
 stop an overlap after a lease expires mid-write.
 
+<a id="analyzer"></a>
+
+### 3e. Let the compiler check it (.NET analyzer)
+
+`dibs-lock-aspnetcore` ships a Roslyn analyzer (`Dibs.Analyzers`), so an agent
+editing the code gets a build message instead of a silent gap:
+
+| Rule | Fires when | Default |
+|---|---|---|
+| `DIBS001` | a `MapPut` / `MapPost` / `MapPatch` / `MapDelete` endpoint has no `.WithDibs(...)` | warning |
+| `DIBS002` | an endpoint with `.WithDibs` never reads a version (`If-Match`, `ETag`, `ExpectDibsVersion`, a row version or `last_token`, or a comparison on a version-named value). Writing `Version = v + 1` alone does not count | warning |
+| `DIBS003` | the variable from `HoldAsync` never has `.Lost` observed or is never passed on | suggestion |
+
+All three are heuristics over syntax and symbols, and they only look at minimal
+API endpoints and `HoldAsync` calls, not controllers. To make the build fail:
+
+```xml
+<WarningsAsErrors>$(WarningsAsErrors);DIBS001;DIBS002</WarningsAsErrors>
+```
+
+An endpoint that really does not change a governed record is exempted with
+`#pragma warning disable DIBS001` and a comment saying why. The sample API does
+this for its append route and fails to build if you remove `.WithDibs` or the
+`If-Match` check from `PUT /notes/{id}`.
+
 ## 4. Show presence on edit screens
 
 On view, `observe` the key with the fields the screen shows. Render from the

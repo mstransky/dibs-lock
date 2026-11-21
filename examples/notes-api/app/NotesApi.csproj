@@ -4,8 +4,10 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>NotesApi</RootNamespace>
+    <WarningsAsErrors>$(WarningsAsErrors);DIBS001;DIBS002</WarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../../sdk/dotnet/Dibs.AspNetCore/Dibs.AspNetCore.csproj" />
+    <ProjectReference Include="../../../sdk/dotnet/Dibs.Analyzers/Dibs.Analyzers.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
 </Project>
