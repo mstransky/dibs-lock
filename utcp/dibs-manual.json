@@ -1,0 +1,346 @@
+{
+  "manual_version": "0.2.1",
+  "utcp_version": "1.0.1",
+  "info": {
+    "title": "Dibs",
+    "version": "0.2.1",
+    "description": "Ownership and FIFO queue for records edited by humans, agents and jobs. Orders work; it never decides whether a write is correct, so keep your version check. Requires the dibs CLI on PATH and DIBS_ADDR set to a running dibsd."
+  },
+  "tools": [
+    {
+      "name": "dibs_acquire",
+      "description": "Call dibs on a record before editing it. Waits in the FIFO queue until granted, then returns {result:'owner', token, expires_at}. If not granted within wait_timeout_ms, it leaves the queue and fails. Keep the token: renew before the window ends, release when done.",
+      "inputs": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Record key, e.g. order/42 (the aggregate root your version check guards)",
+            "pattern": "^[A-Za-z0-9_.:/@-]+$"
+          },
+          "actor": {
+            "type": "string",
+            "description": "Your actor id, stable across retries (same id returns the same token)",
+            "pattern": "^[A-Za-z0-9_.:/@-]+$"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "human",
+              "assisted",
+              "autonomous",
+              "code"
+            ],
+            "description": "assisted = AI drafting for a present human; autonomous = AI on its own authority"
+          },
+          "window_ms": {
+            "type": "integer",
+            "minimum": 1000,
+            "description": "Lease length; must exceed the time between your renewals"
+          },
+          "wait_timeout_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "How long to wait in the queue before giving up"
+          }
+        },
+        "required": [
+          "key",
+          "actor",
+          "kind",
+          "window_ms",
+          "wait_timeout_ms"
+        ]
+      },
+      "tags": [
+        "dibs",
+        "lock"
+      ],
+      "tool_call_template": {
+        "call_template_type": "cli",
+        "commands": [
+          {
+            "command": "dibs --json acquire UTCP_ARG_key_UTCP_END --actor UTCP_ARG_actor_UTCP_END --kind UTCP_ARG_kind_UTCP_END --window UTCP_ARG_window_ms_UTCP_END --wait --wait-timeout UTCP_ARG_wait_timeout_ms_UTCP_END",
+            "append_to_final_output": true
+          }
+        ],
+        "env_vars": {
+          "DIBS_ADDR": "${DIBS_ADDR}"
+        }
+      }
+    },
+    {
+      "name": "dibs_renew",
+      "description": "Extend your lease. Call before window_ms elapses, repeatedly, while you work. Errors if the lease already ended.",
+      "inputs": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Record key, e.g. order/42 (the aggregate root your version check guards)",
+            "pattern": "^[A-Za-z0-9_.:/@-]+$"
+          },
+          "token": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Token returned by dibs_acquire (also a fencing token)"
+          }
+        },
+        "required": [
+          "key",
+          "token"
+        ]
+      },
+      "tags": [
+        "dibs",
+        "lock"
+      ],
+      "tool_call_template": {
+        "call_template_type": "cli",
+        "commands": [
+          {
+            "command": "dibs --json renew UTCP_ARG_key_UTCP_END UTCP_ARG_token_UTCP_END",
+            "append_to_final_output": true
+          }
+        ],
+        "env_vars": {
+          "DIBS_ADDR": "${DIBS_ADDR}"
+        }
+      }
+    },
+    {
+      "name": "dibs_release",
+      "description": "Give the key up when finished and the next waiter is granted. Use dibs_release_with_change if you wrote a new version.",
+      "inputs": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Record key, e.g. order/42 (the aggregate root your version check guards)",
+            "pattern": "^[A-Za-z0-9_.:/@-]+$"
+          },
+          "token": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Token returned by dibs_acquire (also a fencing token)"
+          }
+        },
+        "required": [
+          "key",
+          "token"
+        ]
+      },
+      "tags": [
+        "dibs",
+        "lock"
+      ],
+      "tool_call_template": {
+        "call_template_type": "cli",
+        "commands": [
+          {
+            "command": "dibs --json release UTCP_ARG_key_UTCP_END UTCP_ARG_token_UTCP_END",
+            "append_to_final_output": true
+          }
+        ],
+        "env_vars": {
+          "DIBS_ADDR": "${DIBS_ADDR}"
+        }
+      }
+    },
+    {
+      "name": "dibs_release_with_change",
+      "description": "Release after a successful write, reporting the new record version and the fields changed, so watchers and viewers are told. Your own write must have passed its version check first.",
+      "inputs": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Record key, e.g. order/42 (the aggregate root your version check guards)",
+            "pattern": "^[A-Za-z0-9_.:/@-]+$"
+          },
+          "token": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Token returned by dibs_acquire (also a fencing token)"
+          },
+          "version": {
+            "type": "string",
+            "description": "New record version (row_version / ETag) after your write",
+            "pattern": "^[A-Za-z0-9_.:+=-]+$"
+          },
+          "fields": {
+            "type": "string",
+            "description": "Comma-separated field names you changed, no spaces",
+            "pattern": "^[A-Za-z0-9_.,-]+$"
+          },
+          "idempotency_key": {
+            "type": "string",
+            "description": "Unique id for this write; lets dibs_outcome answer 'did my write win?'",
+            "pattern": "^[A-Za-z0-9_.:/@-]+$"
+          }
+        },
+        "required": [
+          "key",
+          "token",
+          "version",
+          "fields",
+          "idempotency_key"
+        ]
+      },
+      "tags": [
+        "dibs",
+        "lock"
+      ],
+      "tool_call_template": {
+        "call_template_type": "cli",
+        "commands": [
+          {
+            "command": "dibs --json release UTCP_ARG_key_UTCP_END UTCP_ARG_token_UTCP_END --version UTCP_ARG_version_UTCP_END --fields UTCP_ARG_fields_UTCP_END --idempotency-key UTCP_ARG_idempotency_key_UTCP_END",
+            "append_to_final_output": true
+          }
+        ],
+        "env_vars": {
+          "DIBS_ADDR": "${DIBS_ADDR}"
+        }
+      }
+    },
+    {
+      "name": "dibs_leave",
+      "description": "Leave the queue or give up the key without reporting a change.",
+      "inputs": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Record key, e.g. order/42 (the aggregate root your version check guards)",
+            "pattern": "^[A-Za-z0-9_.:/@-]+$"
+          },
+          "token": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Token returned by dibs_acquire (also a fencing token)"
+          }
+        },
+        "required": [
+          "key",
+          "token"
+        ]
+      },
+      "tags": [
+        "dibs",
+        "lock"
+      ],
+      "tool_call_template": {
+        "call_template_type": "cli",
+        "commands": [
+          {
+            "command": "dibs --json leave UTCP_ARG_key_UTCP_END UTCP_ARG_token_UTCP_END",
+            "append_to_final_output": true
+          }
+        ],
+        "env_vars": {
+          "DIBS_ADDR": "${DIBS_ADDR}"
+        }
+      }
+    },
+    {
+      "name": "dibs_status",
+      "description": "Who owns a record now, who is waiting (in promotion order, with why), who is viewing. record is null when idle.",
+      "inputs": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Record key, e.g. order/42 (the aggregate root your version check guards)",
+            "pattern": "^[A-Za-z0-9_.:/@-]+$"
+          }
+        },
+        "required": [
+          "key"
+        ]
+      },
+      "tags": [
+        "dibs",
+        "read"
+      ],
+      "tool_call_template": {
+        "call_template_type": "cli",
+        "commands": [
+          {
+            "command": "dibs --json status UTCP_ARG_key_UTCP_END",
+            "append_to_final_output": true
+          }
+        ],
+        "env_vars": {
+          "DIBS_ADDR": "${DIBS_ADDR}"
+        }
+      }
+    },
+    {
+      "name": "dibs_status_many",
+      "description": "Status of many records in one call; idle keys are omitted. Use to skip held records in bulk work.",
+      "inputs": {
+        "type": "object",
+        "properties": {
+          "keys": {
+            "type": "string",
+            "description": "Space-separated record keys",
+            "pattern": "^[A-Za-z0-9_.:/@ -]+$"
+          }
+        },
+        "required": [
+          "keys"
+        ]
+      },
+      "tags": [
+        "dibs",
+        "read"
+      ],
+      "tool_call_template": {
+        "call_template_type": "cli",
+        "commands": [
+          {
+            "command": "dibs --json status-many UTCP_ARG_keys_UTCP_END",
+            "append_to_final_output": true
+          }
+        ],
+        "env_vars": {
+          "DIBS_ADDR": "${DIBS_ADDR}"
+        }
+      }
+    },
+    {
+      "name": "dibs_outcome",
+      "description": "After a lost reply, ask whether a write with this idempotency key already committed. outcome is null if unknown or expired.",
+      "inputs": {
+        "type": "object",
+        "properties": {
+          "idempotency_key": {
+            "type": "string",
+            "description": "The idempotency key you passed to dibs_release_with_change",
+            "pattern": "^[A-Za-z0-9_.:/@-]+$"
+          }
+        },
+        "required": [
+          "idempotency_key"
+        ]
+      },
+      "tags": [
+        "dibs",
+        "read"
+      ],
+      "tool_call_template": {
+        "call_template_type": "cli",
+        "commands": [
+          {
+            "command": "dibs --json outcome UTCP_ARG_idempotency_key_UTCP_END",
+            "append_to_final_output": true
+          }
+        ],
+        "env_vars": {
+          "DIBS_ADDR": "${DIBS_ADDR}"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+# Dibs
+
+> Standalone, in-memory ownership + FIFO-queue service for records edited by humans, AI agents and jobs. It orders work and reports state; the caller's optimistic version check stays the correctness guarantee. Protocol: newline-delimited JSON over TCP.
+
+## Start here
+- [Integrate Dibs into an app](docs/integrate.md): key map, hold, observe, tests
+- [Integration skill](skills/dibs-integrate/SKILL.md): short agent version of the page above
+- [UTCP manual](utcp/dibs-manual.json): agent tools over the dibs CLI ([ADR 0007](docs/decisions/0007-utcp-manual-over-cli.md))
+- [Wire protocol](docs/protocol.md): every op, reply, event and error code
+
+## Concepts
+- [Design and rules 1-12](docs/design.md)
+- [Choosing keys](docs/scoping.md): the key is whatever your version check checks
+- [Decisions (ADRs)](docs/decisions/0003-report-not-gatekeep.md)
+
+## Tools
+- [dibs CLI](crates/dibs-cli/src/main.rs): `dibs --help`; `dibs dev` starts a throwaway server
+- [.NET client](sdk/dotnet/README.md): HoldAsync, ObserveAsync
+- [Testing and conformance](docs/testing.md): `dibsd --dev --manual-clock`, `conformance/*.ndjson`
+- [Manual testing](docs/manual-testing.md)
+
+## Optional
+- [SDK specification](docs/sdk-spec.md)
+- [Deploy](docs/deploy.md)
+- [Roadmap](docs/roadmap.md)

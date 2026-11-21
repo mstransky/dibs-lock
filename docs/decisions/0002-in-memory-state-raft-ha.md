@@ -8,7 +8,7 @@ timestamp: 2026-10-24
 # 0002 — In-memory state, HA via embedded Raft
 
 ## Status
-Accepted. Milestone 1 (single node + snapshot) is built. Milestone 2 (Raft) is open.
+Accepted. Milestone 1 (single node + snapshot) is built. Milestone 3 (Raft) is open.
 
 ## Context
 There are few live items: a key exists only while it is held or waited on.

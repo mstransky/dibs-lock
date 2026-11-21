@@ -8,7 +8,7 @@
 4. **Keep integrity in the caller's write path** — optimistic version check stays mandatory.
 5. **Stay auditable** — every grant, expiry, skip and delegation is an event.
 6. **Fast and light** — in-memory, one round trip per operation, sub-millisecond on a LAN.
-7. **Highly available** — no single node failure loses ownership state (milestone 2).
+7. **Highly available** — no single node failure loses ownership state (milestone 3).
 
 ## Two tiers
 
@@ -105,7 +105,7 @@ helpers must do it for the caller.
 
 - Milestone 1: memory + periodic atomic snapshot. A crash loses at most one
   snapshot interval; actors re-acquire (rule 6 covers it).
-- Milestone 2: Raft (openraft). Every `Command` is a log entry; the leader
+- Milestone 3: Raft (openraft). Every `Command` is a log entry; the leader
   stamps `now` into the entry, so all replicas apply identical time; `Tick` is
   proposed by the leader. Log + snapshots on local disk. Reads (`status`)
   served by the leader (linearizable) or any follower (stale-ok flag).

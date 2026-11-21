@@ -7,12 +7,12 @@ check.
 
 - `dibs-core` state machine, 16 tests. `dibsd` TCP/NDJSON server, snapshot to disk.
 
-## M1.5 — state machine extensions (before Raft)
+## M1.5 — state machine extensions (before Raft) ✅
 
 Raft freezes the `Command` and snapshot formats, so these land first. Each
 item: core change + tests in `src/tests.rs` + `dibsd` wiring + `docs/protocol.md`.
 
-1. **Resumable subscriptions.** Per-key monotonic `seq` on every event. Bounded
+1. **Resumable subscriptions** ✅. Per-key monotonic `seq` on every event. Bounded
    per-key log of recent `changed` events (`change_log_len`, `change_log_ttl_ms`
    in `Config`), kept after the key goes idle, purged by `Tick`. Lives in the
    core state, not `dibsd`'s `Hub`, so a follower can serve it later.
@@ -20,7 +20,7 @@ item: core change + tests in `src/tests.rs` + `dibsd` wiring + `docs/protocol.md
    `since` is older than the log, reply `gap{seq}` so the client re-reads its DB.
    *Done when:* a watcher misses 3 changes, reconnects with `since`, and gets
    exactly those 3 in order; a too-old `since` gets `gap`.
-2. **Observers (read presence).** `observe {key, actor, window_ms, fields?}`
+2. **Observers (read presence)** ✅. `observe {key, actor, window_ms, fields?}`
    creates a viewer claim: token + lease, renewed with `renew`, ended with
    `leave`, expires like an owner. Never queues, never blocks, never promoted.
    `status` lists viewers; events `viewer_joined` / `viewer_left` to everyone
@@ -35,11 +35,11 @@ item: core change + tests in `src/tests.rs` + `dibsd` wiring + `docs/protocol.md
    `why`/`bypassed_by` visibility. *Done when:* an urgent waiter is granted
    ahead of an earlier cut-in and FIFO waiters; an aged long waiter outranks a
    fresh short one; `reprioritize` is audited and idempotent.
-4. **Batch reads.** `status_many {keys[]}` → map of records (idle keys
+4. **Batch reads** ✅. `status_many {keys[]}` → map of records (idle keys
    omitted). *Done when:* one call answers 1 000 keys; test covers mixed
    idle/held/queued keys.
 
-## Agent-ready adoption
+## M2 — Agent-ready adoption (release 0.2)
 
 Goal: an agent can wire Dibs into an unfamiliar codebase from the docs alone.
 
@@ -48,22 +48,52 @@ Goal: an agent can wire Dibs into an unfamiliar codebase from the docs alone.
    controllable clock via a test-only `dibsd --manual-clock`). Core tests and
    every SDK run the same files. *Done when:* rules 1–9 each have a fixture and
    a runner in Rust passes them against `dibsd`.
-   *Done:* `conformance/*.ndjson` (rules 1-9, 12, urgency/aging, errors) and
-   `crates/dibs-conformance`; `cargo test` runs them.
-2. **`dibs` CLI** — `dibs status|watch|acquire|release|ping` over the wire
-   protocol, for humans and agents debugging an integration.
+   *Done:* `conformance/*.ndjson` (rules 1-9, 11, 12, urgency/aging, every
+   error code including `queue_full`, claims surviving a disconnect with
+   `watch since` resume) and `crates/dibs-conformance`; `cargo test` runs them.
+   Snapshot-and-restart durability is a Rust test (`tests/restart.rs`). Rule 10
+   (fail closed) and SDK runners moved to M4; `not_leader` and failover to M3.
+2. **`dibs` CLI** ✅ (v0.2.1) — `dibs status|watch|acquire|release|ping` (plus `observe`,
+   `acquire --hold -- CMD` with auto-renew) over the wire protocol, for humans
+   and agents debugging an integration. `crates/dibs-cli`, with integration tests
+   (`watch`, `watch --since`, `--hold`, `--wait-timeout`, `observe`, `--dev`).
    *Done when:* `dibs watch title/42` prints live events.
 3. **Zero-config dev mode** — `dibsd --dev`: ephemeral port printed on stdout,
    no data dir, so app test suites start one per run.
    *Done:* `dibsd --dev [--manual-clock]`, see protocol.md "Dev and test mode".
-4. **`docs/integrate.md` + integration skill** — one page: pick the key
+4. **`docs/integrate.md` + integration skill** ✅ — one page: pick the key
    (aggregate root), wrap writes in `hold` + version check, add `observe` to
    edit screens, test with `--dev`. Shipped also as an agent skill
    (`skills/dibs-integrate/SKILL.md`) and `llms.txt`.
    *Done when:* a fresh agent session integrates Dibs into a sample CRUD app
-   using only these files.
+   using only these files. *(Files written; the fresh-agent check is still to run.)*
+5. **UTCP manual** ✅ — [ADR 0007](decisions/0007-utcp-manual-over-cli.md).
+   `utcp/dibs-manual.json`: eight tools (`dibs_acquire`, `dibs_renew`,
+   `dibs_release`, `dibs_release_with_change`, `dibs_leave`, `dibs_status`,
+   `dibs_status_many`, `dibs_outcome`) as `cli` call templates over the `dibs`
+   CLI. UTCP has no `tcp` template, so it can't describe `dibsd` directly; no
+   MCP wrapper server either. `watch`/`observe` are not tools (they run until
+   stopped). `crates/dibs-cli/tests/utcp.rs` expands every command and runs it
+   against `dibsd --dev`.
+   *Done when:* a UTCP-capable agent acquires, edits and releases a key
+   against `dibsd --dev` using only the manual. *(Verified by our own
+   expansion test, not yet by a real UTCP client.)*
 
-## M2 — HA (Raft)
+## M3 — HA (Raft)
+
+0. **Decide the HA approach** (ADR, before building). Raft (openraft) is the
+   plan because the core is already a deterministic state machine
+   (ADR 0001), so replication is just a command log. Alternatives to weigh:
+   - *Primary + warm standby*: the primary streams its command log or
+     snapshots to one standby; a manual or lease-based failover. Simpler, but
+     two nodes can't safely tell a dead primary from a partition, so
+     automatic failover risks two owners. Fine if failover is operator-driven.
+   - *External consensus* (etcd / ZooKeeper holding a leader lease, Dibs
+     replicating to followers): reuses a proven lock service but adds a
+     dependency and a second system to run, against the standalone goal.
+   - *Raft inside `dibsd`* (3 nodes, tolerates 1 failure): no extra
+     dependency, automatic failover, safe under partitions.
+   *Done when:* the ADR picks one and states what failure it tolerates.
 
 1. **Raft integration** (openraft, latest stable). `Command` = log entry;
    leader stamps `now`; leader proposes `Tick` every `tick_ms`. Log + snapshot
@@ -74,10 +104,23 @@ Goal: an agent can wire Dibs into an unfamiliar codebase from the docs alone.
    owners, no grant lost after commit (checked by a test harness).
 2. **Client leader routing** — followers reply `not_leader{leader}`; SDKs follow.
 3. **Linearizable vs stale reads** for `status`.
-4. **Jepsen-style test** — randomized partitions + clock skew, checker asserts
+4. **HA conformance fixtures** — the shared fixture runner gains a cluster
+   mode: `not_leader{leader}` redirects, a client following the hint, and
+   single owner per key across a leader change (a granted token is never
+   granted again, and no committed grant is lost).
+5. **Fail closed during failover** — with no leader, governed writes are
+   refused with `DibsUnavailable` and reads keep working (rule 10), then
+   resume on the new leader without re-acquiring (claims are server state).
+6. **Jepsen-style test** — randomized partitions + clock skew, checker asserts
    single owner per key at every committed index.
 
-## M3 — SDKs (.NET and Java first, then TypeScript, Python)
+## M4 — SDKs (.NET and Java first, then TypeScript, Python)
+
+Status: **✅ .NET client done** (`sdk/dotnet`, package `dibs-lock`: `hold`,
+`observe`, reconnect and resume, `status`/`status_many`/`outcome`; tests start a
+private `dibsd`; `examples/hello-dibs` uses it). Not started: Java, TypeScript,
+Python (empty stubs), EF Core interceptor, `DibsTestServer` package, web
+middleware, SDK conformance runs.
 
 Spec: [sdk-spec.md](sdk-spec.md). Tests: [testing.md](testing.md). Each SDK
 ships with a testing package (`DibsTestServer`) and a sample CRUD app
@@ -114,19 +157,38 @@ Per language:
 
 - **TypeScript** — Node client + browser-side presence helper (via the app
   backend's WebSocket; browsers never talk to dibsd directly).
-- **.NET** — client + EF Core `SaveChangesInterceptor` that bumps the
+- **.NET** — ✅ client (done); still to do: EF Core `SaveChangesInterceptor` that bumps the
   aggregate root version when any child entity changes.
-- **Python** — client + MCP server exposing `acquire/release/status` so AI
-  agents can call dibs natively.
+- **Python** — client for the Python ecosystem. Agent access is via UTCP (see
+  M2 #5), not an MCP server.
+
+- **SDK conformance runners** (moved from M2): the .NET and Java runners play
+  `conformance/*.ndjson` against `dibsd --dev --manual-clock`.
+- **Fail closed (rule 10)** (moved from M2): an SDK-level test stops the server
+  and expects `DibsUnavailable` on new `hold`s while reads keep working. It is
+  client behaviour, so it can't be a server fixture.
 
 *Done when:* each SDK passes a shared conformance suite (scripted scenarios
 from `docs/design.md` rules 1–9) against a live `dibsd`.
 
-## M4 — operate
+## M5 — operate
 
-- Metrics endpoint (Prometheus): cut-in time per key, queue depth, grants,
-  expiries, not-acked skips, fail-closed time, version-conflict rate (reported
-  by SDKs).
+- **Monitoring interface.** An HTTP listener (`--admin-listen`, off by default,
+  separate from the client port) with:
+  - `/metrics` (Prometheus): cut-in time per key, queue depth, grants,
+    expiries, not-acked skips, fail-closed time, version-conflict rate (reported
+    by SDKs), active keys, connections, tick lag, snapshot age/duration, and
+    (M3) Raft role, term, commit lag.
+  - `/healthz` (process up) and `/readyz` (serving; on a cluster, has a leader).
+  - `/debug/keys` (read-only): active keys, owners, queues, for dashboards and
+    the CLI. Never writes, never exposes record data.
+  - Structured JSON logs of grants, expiries, skips and delegations (rule 5,
+    "auditable"). Optional OpenTelemetry export later.
+  - A sample Grafana dashboard and alert rules (no leader, queue depth,
+    expiry rate).
+  *Done when:* a Prometheus scrape of a `--dev` server shows queue depth rising
+  as clients queue and falling as they release; `/readyz` flips on a follower
+  with no leader.
 - Benchmark suite: p50/p99 per op, sequential and 20/200-way, single node and
   3-node, loopback and LAN.
 - Release builds for linux-musl (x86_64, aarch64) and windows-msvc; CI runs

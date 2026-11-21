@@ -36,7 +36,7 @@ WantedBy=multi-user.target
 ## Windows Server: Windows Service
 
 A plain console binary can't answer the Service Control Manager, so
-`dibsd` needs service mode (roadmap M4, using the `windows-service` crate):
+`dibsd` needs service mode (roadmap M5, using the `windows-service` crate):
 
 ```powershell
 dibsd.exe service install --listen 0.0.0.0:7878 --data C:\ProgramData\Dibs
@@ -57,7 +57,7 @@ Until service mode lands, run it under any service wrapper.
 - Planned for v1: an auth token on connect, and optional TLS. Until then,
   keep it on a private network segment.
 
-## HA (milestone 2)
+## HA (milestone 3)
 
 Run 3 nodes (tolerates 1 failure) or 5 (tolerates 2), each with its own
 local data directory. Keep all nodes on the same OS family and version.
