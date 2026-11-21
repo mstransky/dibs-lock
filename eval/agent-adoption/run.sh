@@ -2,6 +2,7 @@
 # usage: run.sh ARM [--reference] [--keep]
 #   ARM: baseline | dibs | lock-column | version-check
 #   --reference  overlay the checked-in reference solution instead of asking an agent
+# Starts two instances of the app on one SQLite file.
 # Needs: dotnet, python, and for ARM=dibs a built dibsd (cargo build -p dibsd).
 # Agent runs need the `claude` CLI and spend tokens. Prints one JSON line.
 set -euo pipefail
@@ -41,10 +42,15 @@ build_ok=1
 (cd "$WORK/app" && dotnet build -nologo -v q >"$WORK/build.log" 2>&1) || build_ok=0
 result='{"pass":false,"failures":{"build":["dotnet build failed"]}}'
 if [ "$build_ok" = 1 ]; then
-  (cd "$WORK/app" && Dibs__Endpoint="127.0.0.1:$DIBS_PORT" dotnet run --no-build --no-launch-profile --urls "http://127.0.0.1:$APP_PORT" >"$WORK/app.log" 2>&1) &
-  PIDS+=($!)
-  for _ in $(seq 1 60); do curl -s -o /dev/null "http://127.0.0.1:$APP_PORT/tickets/x" && break; sleep 0.5; done
-  result=$(python "$HERE/hidden/test.py" "http://127.0.0.1:$APP_PORT" || true)
+  export TICKETS_DB="$WORK/tickets.db"
+  URLS=()
+  for n in 0 1; do
+    port=$((APP_PORT + n))
+    (cd "$WORK/app" && Dibs__Endpoint="127.0.0.1:$DIBS_PORT" dotnet run --no-build --no-launch-profile --urls "http://127.0.0.1:$port" >"$WORK/app$n.log" 2>&1) &
+    PIDS+=($!); URLS+=("http://127.0.0.1:$port")
+    for _ in $(seq 1 60); do curl -s -o /dev/null "http://127.0.0.1:$port/tickets/x" && break; sleep 0.5; done
+  done
+  result=$(python "$HERE/hidden/test.py" "${URLS[@]}" || true)
 fi
 secs=$(( $(date +%s) - started ))
 python -c "import json,sys;r=json.loads(sys.argv[1]);r.update(arm='$ARM',reference=bool($REF),steps=$steps,cost_usd=$cost,seconds=$secs,kept='$([ $KEEP = 1 ] && echo $WORK)');print(json.dumps(r))" "$result"

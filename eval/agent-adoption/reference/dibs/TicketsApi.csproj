@@ -5,6 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="9.0.0" />
     <ProjectReference Include="$(DIBS_SDK)/Dibs.AspNetCore/Dibs.AspNetCore.csproj" />
   </ItemGroup>
 </Project>

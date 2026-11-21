@@ -1,4 +1,5 @@
-This repo is a small ASP.NET minimal API in `app/` that stores support tickets in memory.
+This repo is a small ASP.NET minimal API in `app/` that stores support tickets in a SQLite file (`TICKETS_DB`).
+Several instances of the app run at the same time against the same file.
 Several people, AI agents and background jobs will edit the same ticket at the same time.
 Right now two edits to one ticket can silently overwrite each other.
 

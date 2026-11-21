@@ -1,6 +1,6 @@
 """Hidden concurrency test for the agent adoption eval. Stdlib only.
 
-usage: test.py BASE_URL
+usage: test.py BASE_URL [BASE_URL ...]   (several instances sharing one store)
 Exit 0 = pass. Prints one JSON line with the result.
 
 Contract the app must keep (so the test is the same for every approach):
@@ -13,13 +13,13 @@ would use the signed-in user or service name).
 """
 import json, random, sys, threading, time, urllib.error, urllib.request
 
-BASE = sys.argv[1].rstrip("/")
+BASES = [u.rstrip("/") for u in sys.argv[1:]]
 RETRY = {409, 412, 423, 428, 503}
 N = 20
 
 
 def call(method, path, body=None, if_match=None, actor="test"):
-    req = urllib.request.Request(BASE + path, method=method)
+    req = urllib.request.Request(random.choice(BASES) + path, method=method)
     if body is not None:
         req.data = json.dumps(body).encode()
         req.add_header("Content-Type", "application/json")
