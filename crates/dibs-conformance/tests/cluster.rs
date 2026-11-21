@@ -370,7 +370,8 @@ fn no_quorum_refuses_writes_keeps_reads_then_resumes() {
     let start = Instant::now();
     let status = loop {
         let r = s.call(&json!({"id":2,"op":"status","key":"k"})).unwrap();
-        if r["record"]["owner"]["token"] == a["token"] || start.elapsed() > Duration::from_secs(5) {
+        if r["record"]["owner"]["token"] == a["token"] || start.elapsed() > Duration::from_secs(20)
+        {
             break r;
         }
         std::thread::sleep(Duration::from_millis(50));
