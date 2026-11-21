@@ -47,6 +47,12 @@ What you get, without touching the handlers:
 - Your version check stays in the handler. Report what you committed with
   `http.ReportDibsChange(version, "field")` to send it with the release.
 
+When dibsd is down, writes are refused with `503` by default. To keep chosen
+actors editing anyway (their version check still applies, the write is counted
+and marked `X-Dibs: unavailable`), override it per actor:
+`o.AllowWhenUnavailable(a => a.Kind == "human")`
+([ADR 0009](decisions/0009-fail-open-per-actor.md)).
+
 Try it without risk first: `o.Mode = DibsMode.Shadow` never blocks. It logs
 "would have been refused" and counts it in `DibsStats.WouldBlock` (meter `Dibs.AspNetCore`, counter
 `dibs.would_block`). On a route with `Queue = true` it logs "would have queued

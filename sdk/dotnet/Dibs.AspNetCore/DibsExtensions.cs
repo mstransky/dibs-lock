@@ -86,7 +86,13 @@ public static partial class DibsExtensions
         catch (DibsException e) when (e is DibsUnavailableException or DibsProtocolException)
         {
             stats.Down();
-            if (!shadow)
+            if (!shadow && gw.Options.OnUnavailable(actor) == DibsUnavailable.Allow)
+            {
+                stats.Allowed();
+                log.LogWarning(e, "dibs unavailable, letting {Actor} write {Key} without a lock (version check still applies)", actor.Id, key);
+                http.Response.Headers["X-Dibs"] = "unavailable";
+            }
+            else if (!shadow)
             {
                 log.LogWarning(e, "dibs unavailable, refusing {Key}", key);
                 http.Response.Headers.RetryAfter = "1";

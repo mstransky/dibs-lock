@@ -269,7 +269,7 @@ Items 9-12 are the agent-specific work; 1-8 also count towards it.
    *Done when:* a conformance fixture shows `busy` without a queue entry and
    no change to a later FIFO order; an agent given `busy` can pick another job;
    `status` after a `busy` shows no new waiter.
-3. **Fail-open is an explicit, per-route choice** — new ADR amending rule 10.
+3. **Fail-open is an explicit, per-actor override** ✅ ([ADR 0009](decisions/0009-fail-open-per-actor.md); .NET `o.AllowWhenUnavailable(...)`, default refuse; the original per-route wording below was changed to per-actor on the user's call) — new ADR amending rule 10.
    Because the version check still guards every write (ADR 0003), a human edit
    screen may continue without Dibs, with a banner. Middleware option
    `onUnavailable: refuse | allow`; default `refuse` for agents and jobs,

@@ -73,7 +73,9 @@ because the version check still rejects it.
 9. **Idempotency outcome** — `outcome(idempotency_key)` answers "did my write
    already win?" after a lost ack. Pull is authoritative; push is a courtesy.
 10. **Fail closed** — if Dibs is unreachable, SDKs refuse new *governed writes*
-    and keep reads working. HA is what makes this acceptable.
+    and keep reads working. HA is what makes this acceptable. An integration
+    may opt chosen actors out of the refusal, counted and visible
+    ([ADR 0009](decisions/0009-fail-open-per-actor.md)); the default stays refuse.
 11. **Lazy state** — a key exists in Dibs only while someone holds or waits on
     it (or is observed, rule 12). Nothing to pre-seed or migrate.
 12. **Observers** — `observe` records read presence as a *viewer* claim: a token

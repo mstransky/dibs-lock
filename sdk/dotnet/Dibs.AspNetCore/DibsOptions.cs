@@ -9,6 +9,15 @@ public enum DibsMode
     Shadow,
 }
 
+/// <summary>What a write does when dibsd cannot be reached.</summary>
+public enum DibsUnavailable
+{
+    /// <summary>Answer 503 (fail closed). The default.</summary>
+    Refuse,
+    /// <summary>Run the handler without a lock. The handler's version check still applies.</summary>
+    Allow,
+}
+
 public sealed class DibsOptions
 {
     /// <summary>host:port list of dibsd (several for a cluster).</summary>
@@ -28,6 +37,21 @@ public sealed class DibsOptions
     /// <c>X-Dibs-Actor-Kind</c> (default "human").
     /// </summary>
     public Func<HttpContext, DibsActor> Actor { get; set; } = DefaultActor;
+
+    /// <summary>
+    /// What to do with a governed write when dibsd is unreachable, decided per
+    /// actor. The default is <see cref="DibsUnavailable.Refuse"/> for everyone
+    /// (503). See ADR 0009.
+    /// </summary>
+    public Func<DibsActor, DibsUnavailable> OnUnavailable { get; set; } = _ => DibsUnavailable.Refuse;
+
+    /// <summary>
+    /// Let the actors matching <paramref name="who"/> write without a lock while dibsd is
+    /// down; everyone else is still refused. Their writes keep the version check, are
+    /// counted (<c>dibs.unavailable_allowed</c>) and carry <c>X-Dibs: unavailable</c>.
+    /// </summary>
+    public void AllowWhenUnavailable(Func<DibsActor, bool> who) =>
+        OnUnavailable = a => who(a) ? DibsUnavailable.Allow : DibsUnavailable.Refuse;
 
     internal static DibsActor DefaultActor(HttpContext http)
     {

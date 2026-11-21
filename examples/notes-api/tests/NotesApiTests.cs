@@ -84,6 +84,25 @@ public class NotesApiTests(DibsdFixture dibsd) : IClassFixture<DibsdFixture>
     }
 
     [Fact]
+    public async Task When_dibsd_is_down_only_allowed_actors_write_and_the_version_check_still_applies()
+    {
+        await using var app = new WebApplicationFactory<Program>().WithWebHostBuilder(b => b.ConfigureServices(s =>
+            s.PostConfigure<DibsOptions>(o =>
+            {
+                o.Endpoints = ["127.0.0.1:1"];
+                o.ConnectTimeout = TimeSpan.FromMilliseconds(300);
+                o.AllowWhenUnavailable(a => a.Id == "alice");
+            })));
+        var http = app.CreateClient();
+        var ok = await http.SendAsync(Put("down2", "one", 0, "alice"));
+        Assert.Equal(HttpStatusCode.OK, ok.StatusCode);
+        Assert.Equal("unavailable", ok.Headers.GetValues("X-Dibs").Single());
+        Assert.Equal(HttpStatusCode.Conflict, (await http.SendAsync(Put("down2", "stale", 0, "alice"))).StatusCode);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await http.SendAsync(Put("down2", "x", 1, "agent-7"))).StatusCode);
+        Assert.Equal(2, app.Services.GetRequiredService<DibsStats>().UnavailableAllowed);
+    }
+
+    [Fact]
     public async Task Shadow_mode_lets_the_edit_through_and_counts_the_conflict()
     {
         await using var app = App(mode: DibsMode.Shadow);
