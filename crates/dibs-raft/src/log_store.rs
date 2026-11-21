@@ -1,16 +1,25 @@
-//! In-memory Raft log. Nothing is flushed to disk yet; the on-disk log with a
-//! `--no-flush` switch (ADR 0008) replaces this in the next step.
+//! Raft log. In memory, optionally journaled to disk (ADR 0008).
+//!
+//! The journal is an append-only file of JSON lines, replayed on open. With
+//! `flush` on (the default) an append is fsynced before it is acknowledged to
+//! Raft; with `--no-flush` it is only written to the OS and Raft acknowledges
+//! once a majority holds the entry in memory. Votes are always fsynced: they are
+//! rare and a lost vote can elect two leaders in one term.
+//! The journal is not compacted yet.
 
 use std::collections::BTreeMap;
 use std::fmt::Debug;
-use std::io;
+use std::fs::{File, OpenOptions};
+use std::io::{self, BufRead, BufReader, Write};
 use std::ops::RangeBounds;
+use std::path::Path;
 use std::sync::Arc;
 
 use openraft::alias::{LogIdOf, VoteOf};
 use openraft::entry::RaftEntry;
 use openraft::storage::{IOFlushed, RaftLogStorage};
 use openraft::{LogState, RaftLogReader, RaftTypeConfig};
+use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use crate::TypeConfig;
@@ -22,12 +31,98 @@ pub struct LogStore {
     inner: Arc<Mutex<Inner>>,
 }
 
+#[derive(Serialize, Deserialize)]
+enum Rec {
+    Entry(Entry),
+    Vote(VoteOf<TypeConfig>),
+    Committed(Option<LogIdOf<TypeConfig>>),
+    /// Drop every entry after this id.
+    TruncateAfter(Option<LogIdOf<TypeConfig>>),
+    Purge(LogIdOf<TypeConfig>),
+}
+
+struct Journal {
+    file: File,
+    flush: bool,
+}
+
+impl Journal {
+    fn write(&mut self, recs: &[Rec], sync: bool) -> io::Result<()> {
+        let mut buf = Vec::new();
+        for r in recs {
+            serde_json::to_writer(&mut buf, r).map_err(io::Error::other)?;
+            buf.push(b'\n');
+        }
+        self.file.write_all(&buf)?;
+        if sync && self.flush {
+            self.file.sync_data()?;
+        }
+        Ok(())
+    }
+}
+
+impl LogStore {
+    /// Open (or create) the journal in `dir` and replay it.
+    pub fn open(dir: &Path, flush: bool) -> io::Result<Self> {
+        std::fs::create_dir_all(dir)?;
+        let path = dir.join("raft.log");
+        let mut inner = Inner::default();
+        if path.exists() {
+            for line in BufReader::new(File::open(&path)?).lines() {
+                let line = line?;
+                // A torn final line from a crash is dropped, never half-applied.
+                let Ok(rec) = serde_json::from_str::<Rec>(&line) else {
+                    break;
+                };
+                inner.replay(rec);
+            }
+        }
+        let file = OpenOptions::new().create(true).append(true).open(&path)?;
+        inner.journal = Some(Journal { file, flush });
+        Ok(Self {
+            inner: Arc::new(Mutex::new(inner)),
+        })
+    }
+}
+
 #[derive(Default)]
 struct Inner {
     last_purged: Option<LogIdOf<TypeConfig>>,
     log: BTreeMap<u64, Entry>,
     committed: Option<LogIdOf<TypeConfig>>,
     vote: Option<VoteOf<TypeConfig>>,
+    journal: Option<Journal>,
+}
+
+impl Inner {
+    fn replay(&mut self, rec: Rec) {
+        match rec {
+            Rec::Entry(e) => {
+                self.log.insert(e.index(), e);
+            }
+            Rec::Vote(v) => self.vote = Some(v),
+            Rec::Committed(c) => self.committed = c,
+            Rec::TruncateAfter(id) => self.truncate(id),
+            Rec::Purge(id) => self.purge(id),
+        }
+    }
+
+    fn truncate(&mut self, last: Option<LogIdOf<TypeConfig>>) {
+        let from = last.map_or(0, |id| id.index() + 1);
+        self.log.split_off(&from);
+    }
+
+    fn purge(&mut self, id: LogIdOf<TypeConfig>) {
+        self.log = self.log.split_off(&(id.index() + 1));
+        self.last_purged = Some(id);
+    }
+
+    fn persist(&mut self, recs: &[Rec], sync: bool) -> io::Result<()> {
+        match &mut self.journal {
+            Some(j) => j.write(recs, sync),
+            None => Ok(()),
+        }
+    }
 }
 
 impl RaftLogReader<TypeConfig> for LogStore {
@@ -61,7 +156,15 @@ impl RaftLogStorage<TypeConfig> for LogStore {
     }
 
     async fn save_vote(&mut self, vote: &VoteOf<TypeConfig>) -> Result<(), io::Error> {
-        self.inner.lock().await.vote = Some(*vote);
+        let mut inner = self.inner.lock().await;
+        inner.vote = Some(*vote);
+        if let Some(j) = &mut inner.journal {
+            // Always synced, even with --no-flush.
+            let flush = std::mem::replace(&mut j.flush, true);
+            let r = j.write(&[Rec::Vote(*vote)], true);
+            j.flush = flush;
+            r?;
+        }
         Ok(())
     }
 
@@ -69,8 +172,9 @@ impl RaftLogStorage<TypeConfig> for LogStore {
         &mut self,
         committed: Option<LogIdOf<TypeConfig>>,
     ) -> Result<(), io::Error> {
-        self.inner.lock().await.committed = committed;
-        Ok(())
+        let mut inner = self.inner.lock().await;
+        inner.committed = committed;
+        inner.persist(&[Rec::Committed(committed)], false)
     }
 
     async fn read_committed(&mut self) -> Result<Option<LogIdOf<TypeConfig>>, io::Error> {
@@ -87,37 +191,32 @@ impl RaftLogStorage<TypeConfig> for LogStore {
         I::IntoIter: openraft::OptionalSend,
     {
         let mut inner = self.inner.lock().await;
+        let mut recs = Vec::new();
         for e in entries {
-            inner.log.insert(e.index(), e);
+            inner.log.insert(e.index(), e.clone());
+            recs.push(Rec::Entry(e));
         }
-        callback.io_completed(Ok(()));
-        Ok(())
+        let r = inner.persist(&recs, true);
+        callback.io_completed(
+            r.as_ref()
+                .map(|_| ())
+                .map_err(|e| io::Error::new(e.kind(), e.to_string())),
+        );
+        r
     }
 
     async fn truncate_after(
         &mut self,
         last_log_id: Option<LogIdOf<TypeConfig>>,
     ) -> Result<(), io::Error> {
-        let from = last_log_id.map_or(0, |id| id.index() + 1);
         let mut inner = self.inner.lock().await;
-        let keys: Vec<u64> = inner.log.range(from..).map(|(k, _)| *k).collect();
-        for k in keys {
-            inner.log.remove(&k);
-        }
-        Ok(())
+        inner.truncate(last_log_id);
+        inner.persist(&[Rec::TruncateAfter(last_log_id)], true)
     }
 
     async fn purge(&mut self, log_id: LogIdOf<TypeConfig>) -> Result<(), io::Error> {
         let mut inner = self.inner.lock().await;
-        let keys: Vec<u64> = inner
-            .log
-            .range(..=log_id.index())
-            .map(|(k, _)| *k)
-            .collect();
-        for k in keys {
-            inner.log.remove(&k);
-        }
-        inner.last_purged = Some(log_id);
-        Ok(())
+        inner.purge(log_id);
+        inner.persist(&[Rec::Purge(log_id)], false)
     }
 }
