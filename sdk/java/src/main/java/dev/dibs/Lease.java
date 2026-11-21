@@ -1,0 +1,93 @@
+package dev.dibs;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+
+/** A held key, renewed every window/3 until closed. Dibs never takes a hold away mid-write: check {@link #isLost()} before writing. */
+public final class Lease implements AutoCloseable {
+    private final Dibs dibs;
+    private final String key;
+    private final long token;
+    private final long windowMs;
+    private final String idempotencyKey = UUID.randomUUID().toString();
+    private final CompletableFuture<Void> lost = new CompletableFuture<>();
+    private volatile String lostReason;
+    private volatile Map<String, Object> change;
+    private volatile long okAt = System.nanoTime();
+    private volatile boolean released;
+    private ScheduledFuture<?> beat;
+
+    Lease(Dibs dibs, String key, long token, long windowMs) {
+        this.dibs = dibs;
+        this.key = key;
+        this.token = token;
+        this.windowMs = windowMs;
+    }
+
+    public String key() { return key; }
+    /** Usable as a fencing token. */
+    public long token() { return token; }
+    public String idempotencyKey() { return idempotencyKey; }
+    public boolean isLost() { return lost.isDone(); }
+    public String lostReason() { return lostReason; }
+    /** Completes when the hold ended or the connection stayed down for a whole window. */
+    public CompletableFuture<Void> lost() { return lost; }
+
+    /** Say which version (and fields) you committed; sent with the release. */
+    public void report(Object version, String... fields) {
+        Map<String, Object> c = new LinkedHashMap<>();
+        c.put("version", String.valueOf(version));
+        c.put("fields", List.of(fields));
+        change = c;
+    }
+
+    void fail(String reason) {
+        lostReason = reason;
+        lost.complete(null);
+    }
+
+    void start() {
+        okAt = System.nanoTime();
+        beat = dibs.scheduler().scheduleWithFixedDelay(this::tick, windowMs / 3, windowMs / 3, TimeUnit.MILLISECONDS);
+    }
+
+    private void tick() {
+        if (isLost() || released) return;
+        try {
+            Map<String, Object> r = dibs.send(Dibs.map("op", "renew", "key", key, "token", token));
+            String res = (String) r.get("result");
+            if ("owner".equals(res) || "ok".equals(res)) okAt = System.nanoTime();
+            else fail("renew answered " + res);
+        } catch (DibsException.Protocol e) {
+            fail(e.code());
+        } catch (DibsException.Unavailable e) {
+            if ((System.nanoTime() - okAt) / 1_000_000 > windowMs) fail("connection lost for a whole lease window");
+        } catch (RuntimeException ignored) {
+            // keep beating
+        }
+        String why = dibs.endedReason(token);
+        if (why != null) fail(why);
+    }
+
+    void stop() { if (beat != null) beat.cancel(false); }
+
+    /** Releases the key; safe to call twice. */
+    @Override public void close() {
+        if (released) return;
+        released = true;
+        stop();
+        dibs.forget(token);
+        Map<String, Object> req = Dibs.map("op", "release", "key", key, "token", token, "idempotency_key", idempotencyKey);
+        if (change != null) req.put("change", change);
+        try {
+            dibs.send(req);
+        } catch (DibsException.Protocol ignored) {
+            // already ended or expired: the caller's version check decides
+        }
+    }
+}

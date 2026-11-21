@@ -1,0 +1,363 @@
+/**
+ * Dibs client for Node: take a record while you edit it, see who has it.
+ *
+ *   import { connect } from "dibs-lock";
+ *   const dibs = await connect("127.0.0.1:7878");
+ *
+ *   await dibs.hold(`order/${id}`, async (lease) => {
+ *     const version = await save(order, expectedVersion);   // your write, with your own version check
+ *     lease.report(version);
+ *   });
+ *
+ * Express / Connect, one line per route:
+ *
+ *   app.put("/notes/:id", dibs.guard("note/:id"), handler);
+ *
+ * Dibs orders the writers; your database still decides whether a write is correct, so keep
+ * the version check. If Dibs cannot be reached, `hold` rejects with DibsUnavailable: refuse the
+ * write and keep reads working (fail closed).
+ */
+import * as net from "net";
+import { randomUUID } from "crypto";
+
+export const KINDS = ["human", "assisted", "autonomous", "code"] as const;
+export type ActorKind = (typeof KINDS)[number];
+export interface Actor { id: string; kind: ActorKind; principal?: string }
+
+export class DibsError extends Error {}
+/** Dibs cannot be reached. Fail closed: refuse the write (HTTP 503). */
+export class DibsUnavailable extends DibsError {}
+export class DibsWaitTimeout extends DibsError {}
+export class DibsProtocolError extends DibsError {
+  constructor(public code: string, message = "", public hint = "") { super(`${code}: ${message} ${hint}`.trim()); }
+}
+/** The key is held and `queue: false` was asked for. */
+export class DibsBusy extends DibsError {
+  constructor(public key: string, public owner: Actor | undefined, public expiresInMs: number, public queueDepth: number) {
+    super(`'${key}' is held by ${owner?.id ?? "someone"}`);
+  }
+}
+
+export interface HoldOptions {
+  /** false: reject with DibsBusy at once instead of waiting in line. Default true. */
+  queue?: boolean;
+  /** Seconds a silent hold lasts (it is renewed every third of that while you work). Default 30. */
+  window?: number;
+  /** Seconds to wait in line before DibsWaitTimeout. */
+  waitTimeout?: number;
+  actor?: Actor;
+  /** "short" work may go ahead of long waiters. */
+  short?: boolean;
+  intent?: string[];
+  onQueued?: (position: number) => void;
+}
+
+export interface ClientOptions {
+  endpoints?: string[];
+  actor?: Actor;
+  window?: number;
+  connectTimeoutMs?: number;
+}
+
+type Msg = Record<string, any>;
+
+class Conn {
+  private buf = "";
+  private nextId = 1;
+  private pending = new Map<number, { ok: (m: Msg) => void; fail: (e: Error) => void; timer: NodeJS.Timeout }>();
+  grants = new Map<number, Msg>();
+  ended = new Map<number, string>();
+  private waiters = new Map<number, () => void>();
+  dead = false;
+
+  private constructor(private sock: net.Socket) {
+    sock.setNoDelay(true);
+    sock.setEncoding("utf8");
+    sock.on("data", (d: string) => this.onData(d));
+    const die = () => this.die();
+    sock.on("close", die);
+    sock.on("error", die);
+  }
+
+  static connect(endpoint: string, timeoutMs: number): Promise<Conn> {
+    const i = endpoint.lastIndexOf(":");
+    const host = i > 0 ? endpoint.slice(0, i) : "127.0.0.1";
+    const port = Number(endpoint.slice(i + 1));
+    return new Promise((ok, fail) => {
+      const s = net.createConnection({ host, port });
+      const t = setTimeout(() => { s.destroy(); fail(new DibsUnavailable(`cannot connect to dibs at ${endpoint}: timed out`)); }, timeoutMs);
+      s.once("connect", () => { clearTimeout(t); ok(new Conn(s)); });
+      s.once("error", (e) => { clearTimeout(t); fail(new DibsUnavailable(`cannot connect to dibs at ${endpoint}: ${e.message}`)); });
+    });
+  }
+
+  private onData(d: string) {
+    this.buf += d;
+    let nl: number;
+    while ((nl = this.buf.indexOf("\n")) >= 0) {
+      const line = this.buf.slice(0, nl).trim();
+      this.buf = this.buf.slice(nl + 1);
+      if (!line) continue;
+      let m: Msg;
+      try { m = JSON.parse(line); } catch { continue; }
+      if (m.event) {
+        if (m.event === "granted" && m.token != null) { this.grants.set(m.token, m); this.waiters.get(m.token)?.(); }
+        else if (m.event === "ended" && m.token != null) this.ended.set(m.token, m.reason ?? "ended");
+      } else if (typeof m.id === "number") {
+        const p = this.pending.get(m.id);
+        if (p) { this.pending.delete(m.id); clearTimeout(p.timer); p.ok(m); }
+      }
+    }
+  }
+
+  private die() {
+    if (this.dead) return;
+    this.dead = true;
+    for (const p of this.pending.values()) { clearTimeout(p.timer); p.fail(new DibsUnavailable("dibs connection closed")); }
+    this.pending.clear();
+    for (const w of this.waiters.values()) w();
+  }
+
+  request(req: Msg, timeoutMs = 10000): Promise<Msg> {
+    if (this.dead) return Promise.reject(new DibsUnavailable("dibs connection closed"));
+    const id = this.nextId++;
+    return new Promise((ok, fail) => {
+      const timer = setTimeout(() => { this.pending.delete(id); fail(new DibsUnavailable("dibs did not answer in time")); }, timeoutMs);
+      this.pending.set(id, {
+        ok: (m) => m.result === "error" ? fail(new DibsProtocolError(m.code ?? "unknown", m.message, m.hint)) : ok(m),
+        fail, timer,
+      });
+      this.sock.write(JSON.stringify({ ...req, id }) + "\n", (e) => {
+        if (e) { this.pending.delete(id); clearTimeout(timer); fail(new DibsUnavailable(`dibs connection lost: ${e.message}`)); }
+      });
+    });
+  }
+
+  /** Resolves true when the grant arrives, false after `ms`. */
+  waitGranted(token: number, ms: number): Promise<boolean> {
+    if (this.grants.delete(token)) return Promise.resolve(true);
+    return new Promise((ok, fail) => {
+      const t = setTimeout(() => { this.waiters.delete(token); ok(false); }, ms);
+      this.waiters.set(token, () => {
+        clearTimeout(t); this.waiters.delete(token);
+        if (this.grants.delete(token)) ok(true);
+        else if (this.dead) fail(new DibsUnavailable("dibs connection closed while waiting in line"));
+      });
+    });
+  }
+
+  close() { this.sock.destroy(); }
+}
+
+const actorOf = (o: any): Actor | undefined => (o && typeof o === "object" ? { id: o.id ?? "", kind: o.kind ?? "human", principal: o.principal } : undefined);
+
+export class Lease {
+  /** Aborts when the hold ended or the connection stayed down for a whole window. Pass `lease.lost` to your write. */
+  readonly lost = new AbortController();
+  lostReason?: string;
+  readonly idempotencyKey = randomUUID();
+  /** Usable as a fencing token. */
+  constructor(private client: Client, readonly key: string, readonly token: number, private windowMs: number) {}
+  private change?: { version: string; fields: string[] };
+  private timer?: NodeJS.Timeout;
+  private okAt = Date.now();
+  private released = false;
+
+  get isLost() { return this.lost.signal.aborted; }
+  /** Say which version (and fields) you committed; sent with the release. */
+  report(version: string | number, fields: string[] = []) { this.change = { version: String(version), fields }; }
+
+  /** @internal */ fail(reason: string) { if (!this.isLost) { this.lostReason = reason; this.lost.abort(); } }
+  /** @internal */ start() {
+    this.okAt = Date.now();
+    this.timer = setInterval(async () => {
+      if (this.isLost) return;
+      try {
+        const r = await this.client.send({ op: "renew", key: this.key, token: this.token });
+        if (r.result === "owner" || r.result === "ok") this.okAt = Date.now();
+        else this.fail(`renew answered ${r.result}`);
+      } catch (e) {
+        if (e instanceof DibsProtocolError) this.fail(e.code);
+        else if (Date.now() - this.okAt > this.windowMs) this.fail("connection lost for a whole lease window");
+      }
+      const why = this.client.endedReason(this.token);
+      if (why) this.fail(why);
+    }, this.windowMs / 3);
+    this.timer.unref?.();
+  }
+  /** @internal */ stop() { if (this.timer) clearInterval(this.timer); }
+
+  async release() {
+    if (this.released) return;
+    this.released = true;
+    this.stop();
+    this.client.forget(this.token);
+    const req: Msg = { op: "release", key: this.key, token: this.token, idempotency_key: this.idempotencyKey };
+    if (this.change) req.change = this.change;
+    try { await this.client.send(req); } catch (e) { if (!(e instanceof DibsProtocolError)) throw e; /* already ended: the version check decides */ }
+  }
+}
+
+export class Client {
+  private conn?: Conn;
+  private connecting?: Promise<Conn>;
+  private leases = new Map<number, Lease>();
+  private ep = 0;
+  readonly actor: Actor;
+  private windowMs: number;
+  private endpoints: string[];
+  private connectTimeoutMs: number;
+
+  constructor(o: ClientOptions = {}) {
+    this.endpoints = o.endpoints ?? [process.env.DIBS_ENDPOINT ?? "127.0.0.1:7878"];
+    this.actor = o.actor ?? {
+      id: process.env.DIBS_ACTOR ?? `${process.title.split(/[\\/]/).pop()}-${process.pid}`,
+      kind: (process.env.DIBS_ACTOR_KIND as ActorKind) ?? "code",
+    };
+    checkKind(this.actor.kind);
+    this.windowMs = (o.window ?? 30) * 1000;
+    this.connectTimeoutMs = o.connectTimeoutMs ?? 2000;
+  }
+
+  /** @internal */
+  async send(req: Msg): Promise<Msg> { return (await this.connect()).request(req); }
+  /** @internal */ forget(token: number) { this.leases.delete(token); }
+  /** @internal */ endedReason(token: number) { const r = this.conn?.ended.get(token); this.conn?.ended.delete(token); return r; }
+
+  private connect(): Promise<Conn> {
+    if (this.conn && !this.conn.dead) return Promise.resolve(this.conn);
+    this.connecting ??= (async () => {
+      try {
+        let last: unknown;
+        for (let i = 0; i < this.endpoints.length; i++) {
+          const ep = this.endpoints[this.ep++ % this.endpoints.length];
+          try {
+            const c = await Conn.connect(ep, this.connectTimeoutMs);
+            for (const l of [...this.leases.values()]) {  // claims are server state: renew what we hold
+              if (l.isLost) continue;
+              try { await c.request({ op: "renew", key: l.key, token: l.token }, 2000); } catch (e) { if (e instanceof DibsProtocolError) l.fail(e.code); }
+            }
+            this.conn = c;
+            return c;
+          } catch (e) { last = e; }
+        }
+        throw last instanceof Error ? last : new DibsUnavailable("no dibs endpoint");
+      } finally { this.connecting = undefined; }
+    })();
+    return this.connecting;
+  }
+
+  /** @internal first connect, so a missing server fails at startup. */
+  async open(): Promise<this> { await this.connect(); return this; }
+
+  /**
+   * Hold `key` while `body` runs, then release (even if it throws). Waits in line if the key is taken.
+   * Without a body, returns the Lease and you must call `lease.release()` yourself.
+   */
+  hold(key: string, opts?: HoldOptions): Promise<Lease>;
+  hold<T>(key: string, body: (lease: Lease) => Promise<T> | T): Promise<T>;
+  hold<T>(key: string, opts: HoldOptions, body: (lease: Lease) => Promise<T> | T): Promise<T>;
+  async hold<T>(key: string, a?: HoldOptions | ((l: Lease) => Promise<T> | T), b?: (l: Lease) => Promise<T> | T): Promise<Lease | T> {
+    const opts: HoldOptions = typeof a === "function" ? {} : a ?? {};
+    const body = typeof a === "function" ? a : b;
+    const lease = await this.acquire(key, opts);
+    if (!body) return lease;
+    try { return await body(lease); } finally { await lease.release(); }
+  }
+
+  private async acquire(key: string, o: HoldOptions): Promise<Lease> {
+    const actor = o.actor ?? this.actor;
+    checkKind(actor.kind);
+    const windowMs = (o.window ?? this.windowMs / 1000) * 1000;
+    const req: Msg = { op: "acquire", key, actor, window_ms: Math.round(windowMs), class: o.short ? "short" : "long" };
+    if (o.queue === false) req.wait = false;
+    if (o.intent?.length) req.intent = o.intent;
+    const r = await this.send(req);
+    if (r.result === "busy") throw new DibsBusy(key, actorOf(r.owner), r.expires_in_ms ?? 0, r.queue_depth ?? 0);
+    const lease = new Lease(this, key, r.token, windowMs);
+    this.leases.set(r.token, lease);
+    try {
+      if (r.result === "queued") {
+        o.onQueued?.(r.position ?? 0);
+        if (!(await this.waitTurn(lease, windowMs, o.waitTimeout))) {
+          await this.send({ op: "leave", key, token: r.token }).catch(() => undefined);
+          throw new DibsWaitTimeout(`gave up waiting for '${key}' after ${o.waitTimeout}s`);
+        }
+      }
+      await this.send({ op: "renew", key, token: r.token });  // the ack after a grant, then keep it alive
+      lease.start();
+      return lease;
+    } catch (e) { this.leases.delete(r.token); throw e; }
+  }
+
+  private async waitTurn(lease: Lease, windowMs: number, timeoutS?: number): Promise<boolean> {
+    const end = timeoutS == null ? Infinity : Date.now() + timeoutS * 1000;
+    for (;;) {
+      const step = Math.min(windowMs / 3, Math.max(end - Date.now(), 0));
+      const c = await this.connect();
+      if (await c.waitGranted(lease.token, step)) return true;
+      if (Date.now() >= end) return false;
+      const r = await this.send({ op: "renew", key: lease.key, token: lease.token });  // keeps a queued claim alive
+      if (r.result === "owner") return true;
+    }
+  }
+
+  /** The key's record (`owner`, `queue`, `viewers`), or null when nobody holds it. */
+  async status(key: string): Promise<Msg | null> { return (await this.send({ op: "status", key })).record ?? null; }
+  async statusMany(keys: string[]): Promise<Record<string, Msg>> { return (await this.send({ op: "status_many", keys })).records ?? {}; }
+  async outcome(idempotencyKey: string): Promise<Msg | null> { return (await this.send({ op: "outcome", idempotency_key: idempotencyKey })).outcome ?? null; }
+
+  /**
+   * Connect/Express middleware: `app.put("/notes/:id", dibs.guard("note/:id"), handler)`.
+   * The key's `:name` parts come from `req.params`. The hold lasts until the response is sent.
+   * Another actor holds it: 423 (or wait in line with `{ queue: true }`). Dibs down: 503.
+   * The actor is `req.user?.name`, else the `X-Dibs-Actor` header (kind from `X-Dibs-Actor-Kind`).
+   */
+  guard(template: string, opts: HoldOptions = {}): (req: any, res: any, next: (e?: unknown) => void) => void {
+    return (req, res, next) => {
+      const key = template.replace(/[:{](\w+)\}?/g, (_m, n) => encodeURIComponent(String(req.params?.[n] ?? "")));
+      const kind = String(req.headers?.["x-dibs-actor-kind"] ?? "human");
+      if (!(KINDS as readonly string[]).includes(kind)) {
+        res.status(400).json({ error: "bad_actor_kind", code: "bad_actor_kind", hint: `'${kind}' is not an actor kind; send X-Dibs-Actor-Kind as one of: ${KINDS.join(", ")}.` });
+        return;
+      }
+      const id = req.user?.name ?? String(req.headers?.["x-dibs-actor"] || "anonymous");
+      const actor: Actor = { id, kind: kind as ActorKind };
+      this.acquire(key, { queue: false, ...opts, actor }).then((lease) => {
+        let done = false;
+        const end = () => { if (!done) { done = true; void lease.release(); } };
+        res.on("finish", end);
+        res.on("close", end);
+        res.locals && (res.locals.dibsLease = lease);
+        next();
+      }, (e) => {
+        if (e instanceof DibsBusy) {
+          res.set?.("Retry-After", String(Math.max(1, Math.ceil(e.expiresInMs / 1000))));
+          res.status(423).json({ error: "locked", code: "locked", key, owner: e.owner && { id: e.owner.id, kind: e.owner.kind },
+            expires_in_ms: e.expiresInMs, queue_depth: e.queueDepth,
+            hint: "another actor owns this record; retry after expires_in_ms, or guard the route with { queue: true } to wait in line." });
+        } else if (e instanceof DibsUnavailable || e instanceof DibsProtocolError) {
+          res.set?.("Retry-After", "1");
+          res.status(503).json({ error: "dibs_unavailable", code: "dibs_unavailable", key,
+            hint: "the Dibs server cannot be reached, so this write is refused (fail closed); retry shortly." });
+        } else next(e);
+      });
+    };
+  }
+
+  close() {
+    for (const l of this.leases.values()) l.stop();
+    this.conn?.close();
+  }
+}
+
+function checkKind(kind: string) {
+  if (!(KINDS as readonly string[]).includes(kind))
+    throw new DibsError(`kind must be one of ${KINDS.join(", ")} (an AI working alone is 'autonomous', a job is 'code')`);
+}
+
+/** Connect to Dibs. `endpoint` falls back to `$DIBS_ENDPOINT`, then `127.0.0.1:7878`. */
+export async function connect(endpoint?: string | ClientOptions, actor?: Actor): Promise<Client> {
+  const o: ClientOptions = typeof endpoint === "object" ? endpoint : { endpoints: endpoint ? [endpoint] : undefined, actor };
+  return new Client(o).open();
+}

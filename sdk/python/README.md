@@ -1,0 +1,56 @@
+# Dibs for Python
+
+Standard library only, Python 3.9+. Two lines get you in:
+
+```python
+import dibs_lock as dibs
+dibs.connect("127.0.0.1:7878")          # or set DIBS_ENDPOINT and call nothing
+```
+
+## Guard a function: one line
+
+```python
+@dibs.held("order/{order_id}")           # works on def and async def
+def save_order(order_id, changes, expected_version):
+    ...                                  # your write, with your own version check
+```
+
+The key is filled from the call's arguments. The caller waits in line if someone else has the
+order, the hold is kept alive while the function runs, and it is released when it returns or raises.
+Add a `lease` parameter to receive the lease (`lease.token` is a fencing token, `lease.lost` is a
+`threading.Event` that is set if the hold ended, `lease.report(version)` tells Dibs what you committed).
+
+## Guard a block
+
+```python
+with dibs.hold(f"order/{order_id}") as lease:
+    version = save(order, expected_version)
+    lease.report(version)
+
+async with dibs.ahold(f"order/{order_id}"):     # asyncio
+    ...
+```
+
+Options: `queue=False` (raise `DibsBusy` with the owner instead of waiting), `wait_timeout=5`
+(raise `DibsWaitTimeout`), `window=30` (seconds a silent hold lasts), `short=True`, `on_queued=cb`.
+
+## See who has it
+
+```python
+dibs.status("order/42")   # {"owner": {"actor": {"id": ...}}, "queue": [...]}, or None
+```
+
+## Who is calling
+
+`dibs.connect(actor=dibs.Actor("nightly-sync", "code"))`. Kinds: `human`, `assisted` (an AI drafting
+for a present person), `autonomous` (an AI on its own), `code` (jobs and integrations). Without an
+actor the name comes from `$DIBS_ACTOR` (kind `$DIBS_ACTOR_KIND`, default `code`).
+
+## Failure
+
+If Dibs cannot be reached, `hold` raises `DibsUnavailable`: refuse the write (for HTTP, a 503) and keep
+reads working. Dibs orders writers; it does not make a write correct, so keep your version check.
+
+## Test
+
+`cargo build -p dibsd`, then `python -m unittest discover -s tests`.

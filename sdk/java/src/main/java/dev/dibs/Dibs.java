@@ -1,0 +1,342 @@
+package dev.dibs;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.Supplier;
+
+/**
+ * Dibs client: take a record while you edit it, see who has it. Java 11+, no dependencies.
+ *
+ * <pre>{@code
+ * Dibs dibs = Dibs.connect("127.0.0.1:7878");                 // one line to connect
+ *
+ * dibs.guard("order/" + id, () -> save(order, expectedVersion)); // one line to guard a write
+ *
+ * try (Lease lease = dibs.hold("order/" + id)) {               // or around a block
+ *     lease.report(save(order, expectedVersion));
+ * }
+ * }</pre>
+ *
+ * Dibs orders the writers; your database still decides whether a write is correct, so keep the
+ * version check. If Dibs cannot be reached, {@code hold} throws {@link DibsException.Unavailable}:
+ * refuse the write and keep reads working (fail closed).
+ */
+public final class Dibs implements AutoCloseable {
+    private final String[] endpoints;
+    private final Actor actor;
+    private final Duration window;
+    private final Duration connectTimeout;
+    private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(1, r -> {
+        Thread t = new Thread(r, "dibs-heartbeat");
+        t.setDaemon(true);
+        return t;
+    });
+    private final ConcurrentHashMap<Long, Lease> leases = new ConcurrentHashMap<>();
+    private volatile Conn conn;
+    private int next;
+
+    private Dibs(String[] endpoints, Actor actor, Duration window, Duration connectTimeout) {
+        this.endpoints = endpoints;
+        this.actor = actor;
+        this.window = window;
+        this.connectTimeout = connectTimeout;
+    }
+
+    /** Connect to {@code host:port}. The actor comes from {@code $DIBS_ACTOR} / {@code $DIBS_ACTOR_KIND} (default kind: code). */
+    public static Dibs connect(String endpoint) { return connect(endpoint, defaultActor()); }
+
+    public static Dibs connect(String endpoint, Actor actor) {
+        return connect(new String[] {endpoint}, actor, Duration.ofSeconds(30), Duration.ofSeconds(2));
+    }
+
+    /** Connect using {@code $DIBS_ENDPOINT}, else 127.0.0.1:7878. */
+    public static Dibs connect() {
+        String ep = System.getenv("DIBS_ENDPOINT");
+        return connect(ep == null || ep.isEmpty() ? "127.0.0.1:7878" : ep);
+    }
+
+    public static Dibs connect(String[] endpoints, Actor actor, Duration window, Duration connectTimeout) {
+        Dibs d = new Dibs(endpoints, actor, window, connectTimeout);
+        d.connection(); // a missing server fails at startup, not at the first write
+        return d;
+    }
+
+    private static Actor defaultActor() {
+        String id = System.getenv("DIBS_ACTOR");
+        String kind = System.getenv("DIBS_ACTOR_KIND");
+        return new Actor(id == null || id.isEmpty() ? "java-" + ProcessHandle.current().pid() : id,
+                kind == null || kind.isEmpty() ? "code" : kind);
+    }
+
+    public Actor actor() { return actor; }
+
+    // ---- the calls most apps need -------------------------------------------------
+
+    /** Waits for {@code key}, holds it while {@code body} runs, releases even if it throws. */
+    public <T> T guard(String key, Supplier<T> body) { return guard(key, HoldOptions.defaults(), body); }
+
+    public <T> T guard(String key, HoldOptions options, Supplier<T> body) {
+        try (Lease lease = hold(key, options)) {
+            return body.get();
+        }
+    }
+
+    public void guard(String key, Runnable body) {
+        guard(key, () -> {
+            body.run();
+            return null;
+        });
+    }
+
+    public Lease hold(String key) { return hold(key, HoldOptions.defaults()); }
+
+    /** Waits for {@code key} to be free, then holds it. Close the lease (try-with-resources) to release. */
+    public Lease hold(String key, HoldOptions o) {
+        Actor a = o.actor != null ? o.actor : actor;
+        long windowMs = (o.window != null ? o.window : window).toMillis();
+        Map<String, Object> req = map("op", "acquire", "key", key, "window_ms", windowMs,
+                "class", o.shortWork ? "short" : "long",
+                "actor", map("id", a.id, "kind", a.kind));
+        if (!o.queue) req.put("wait", false);
+        if (!o.intent.isEmpty()) req.put("intent", o.intent);
+        Map<String, Object> r = send(req);
+        String res = (String) r.get("result");
+        if ("busy".equals(res)) throw new DibsException.Busy(key, actorOf(r.get("owner")), num(r.get("expires_in_ms")), (int) num(r.get("queue_depth")));
+        long token = num(r.get("token"));
+        Lease lease = new Lease(this, key, token, windowMs);
+        leases.put(token, lease);
+        try {
+            if ("queued".equals(res)) {
+                if (o.onQueued != null) o.onQueued.accept((int) num(r.get("position")));
+                if (!waitTurn(lease, windowMs, o.waitTimeout)) {
+                    try { send(map("op", "leave", "key", key, "token", token)); } catch (DibsException ignored) { /* best effort */ }
+                    throw new DibsException.WaitTimeout("gave up waiting for '" + key + "' after " + o.waitTimeout);
+                }
+            }
+            send(map("op", "renew", "key", key, "token", token)); // the ack after a grant, then keep it alive
+            lease.start();
+            return lease;
+        } catch (RuntimeException e) {
+            leases.remove(token);
+            throw e;
+        }
+    }
+
+    private boolean waitTurn(Lease lease, long windowMs, Duration timeout) {
+        long end = timeout == null ? Long.MAX_VALUE : System.nanoTime() + timeout.toNanos();
+        while (true) {
+            long step = Math.min(windowMs / 3, timeout == null ? Long.MAX_VALUE : Math.max((end - System.nanoTime()) / 1_000_000, 0));
+            if (connection().waitGranted(lease.token(), step)) return true;
+            if (timeout != null && System.nanoTime() >= end) return false;
+            Map<String, Object> r = send(map("op", "renew", "key", lease.key(), "token", lease.token())); // keeps a queued claim alive
+            if ("owner".equals(r.get("result"))) return true;
+        }
+    }
+
+    /** The key's record ({@code owner}, {@code queue}, {@code viewers}), or {@code null} when nobody holds it. */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> status(String key) {
+        return (Map<String, Object>) send(map("op", "status", "key", key)).get("record");
+    }
+
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> outcome(String idempotencyKey) {
+        return (Map<String, Object>) send(map("op", "outcome", "idempotency_key", idempotencyKey)).get("outcome");
+    }
+
+    // ---- plumbing -----------------------------------------------------------------
+
+    ScheduledExecutorService scheduler() { return scheduler; }
+    void forget(long token) { leases.remove(token); }
+
+    String endedReason(long token) {
+        Conn c = conn;
+        return c == null ? null : c.ended.remove(token);
+    }
+
+    Map<String, Object> send(Map<String, Object> req) { return connection().request(req); }
+
+    private synchronized Conn connection() {
+        Conn c = conn;
+        if (c != null && !c.dead) return c;
+        DibsException last = null;
+        for (int i = 0; i < endpoints.length; i++) {
+            String ep = endpoints[next++ % endpoints.length];
+            try {
+                c = new Conn(ep, connectTimeout);
+            } catch (DibsException e) {
+                last = e;
+                continue;
+            }
+            for (Lease l : leases.values()) { // claims are server state: renew what we hold
+                if (l.isLost()) continue;
+                try {
+                    c.request(map("op", "renew", "key", l.key(), "token", l.token()));
+                } catch (DibsException.Protocol e) {
+                    l.fail(e.code());
+                } catch (DibsException.Unavailable ignored) {
+                    // the heartbeat tries again
+                }
+            }
+            conn = c;
+            return c;
+        }
+        throw last != null ? last : new DibsException.Unavailable("no dibs endpoint");
+    }
+
+    @Override public void close() {
+        for (Lease l : leases.values()) l.stop();
+        scheduler.shutdownNow();
+        Conn c = conn;
+        if (c != null) c.close();
+    }
+
+    static Map<String, Object> map(Object... kv) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        for (int i = 0; i < kv.length; i += 2) m.put((String) kv[i], kv[i + 1]);
+        return m;
+    }
+
+    private static long num(Object o) { return o instanceof Number ? ((Number) o).longValue() : 0; }
+
+    @SuppressWarnings("unchecked")
+    private static Actor actorOf(Object o) {
+        if (!(o instanceof Map)) return null;
+        Map<String, Object> m = (Map<String, Object>) o;
+        try {
+            return new Actor(String.valueOf(m.get("id")), String.valueOf(m.getOrDefault("kind", "human")));
+        } catch (IllegalArgumentException e) {
+            return new Actor(String.valueOf(m.get("id")), "human");
+        }
+    }
+
+    /** One TCP connection, newline-delimited JSON, requests multiplexed by id, one reader thread. */
+    private static final class Conn {
+        private final Socket sock;
+        private final OutputStream out;
+        private long ids;
+        private final ConcurrentHashMap<Long, CompletableFuture<Map<String, Object>>> pending = new ConcurrentHashMap<>();
+        private final ConcurrentHashMap<Long, CompletableFuture<Map<String, Object>>> grants = new ConcurrentHashMap<>();
+        final ConcurrentHashMap<Long, String> ended = new ConcurrentHashMap<>();
+        volatile boolean dead;
+
+        Conn(String endpoint, Duration timeout) {
+            int i = endpoint.lastIndexOf(':');
+            String host = i > 0 ? endpoint.substring(0, i) : "127.0.0.1";
+            try {
+                sock = new Socket();
+                sock.setTcpNoDelay(true);
+                sock.connect(new InetSocketAddress(host, Integer.parseInt(endpoint.substring(i + 1))), (int) timeout.toMillis());
+                out = sock.getOutputStream();
+            } catch (IOException | RuntimeException e) {
+                throw new DibsException.Unavailable("cannot connect to dibs at " + endpoint + ": " + e.getMessage(), e);
+            }
+            Thread t = new Thread(this::read, "dibs-reader");
+            t.setDaemon(true);
+            t.start();
+        }
+
+        private CompletableFuture<Map<String, Object>> grant(long token) {
+            return grants.computeIfAbsent(token, k -> new CompletableFuture<>());
+        }
+
+        private void read() {
+            try (BufferedReader r = new BufferedReader(new InputStreamReader(sock.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = r.readLine()) != null) {
+                    if (line.isBlank()) continue;
+                    Map<String, Object> m;
+                    try { m = Json.parseObject(line); } catch (RuntimeException e) { continue; }
+                    Object ev = m.get("event");
+                    if (ev != null) {
+                        Object tok = m.get("token");
+                        if (tok instanceof Number) {
+                            long t = ((Number) tok).longValue();
+                            if ("granted".equals(ev)) grant(t).complete(m);
+                            else if ("ended".equals(ev)) ended.put(t, String.valueOf(m.getOrDefault("reason", "ended")));
+                        }
+                    } else if (m.get("id") instanceof Number) {
+                        CompletableFuture<Map<String, Object>> f = pending.remove(((Number) m.get("id")).longValue());
+                        if (f != null) f.complete(m);
+                    }
+                }
+            } catch (IOException ignored) {
+                // connection lost
+            } finally {
+                dead = true;
+                DibsException.Unavailable e = new DibsException.Unavailable("dibs connection closed");
+                pending.values().forEach(f -> f.completeExceptionally(e));
+                grants.values().forEach(f -> f.completeExceptionally(e));
+            }
+        }
+
+        Map<String, Object> request(Map<String, Object> req) {
+            if (dead) throw new DibsException.Unavailable("dibs connection closed");
+            long id;
+            CompletableFuture<Map<String, Object>> f = new CompletableFuture<>();
+            synchronized (this) {
+                id = ++ids;
+                req.put("id", id);
+                pending.put(id, f);
+                try {
+                    out.write((Json.write(req) + "\n").getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                } catch (IOException e) {
+                    pending.remove(id);
+                    close();
+                    throw new DibsException.Unavailable("dibs connection lost: " + e.getMessage(), e);
+                }
+            }
+            Map<String, Object> reply;
+            try {
+                reply = f.get(10, TimeUnit.SECONDS);
+            } catch (TimeoutException e) {
+                pending.remove(id);
+                throw new DibsException.Unavailable("dibs did not answer in time");
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new DibsException("interrupted", e);
+            } catch (java.util.concurrent.ExecutionException e) {
+                throw e.getCause() instanceof DibsException ? (DibsException) e.getCause() : new DibsException.Unavailable("dibs connection closed", e);
+            }
+            if ("error".equals(reply.get("result")))
+                throw new DibsException.Protocol(String.valueOf(reply.getOrDefault("code", "unknown")),
+                        (String) reply.get("message"), (String) reply.get("hint"));
+            return reply;
+        }
+
+        /** True when the grant for {@code token} arrives within {@code ms}. */
+        boolean waitGranted(long token, long ms) {
+            try {
+                grant(token).get(Math.max(ms, 1), TimeUnit.MILLISECONDS);
+                grants.remove(token);
+                return true;
+            } catch (TimeoutException e) {
+                return false;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new DibsException("interrupted", e);
+            } catch (java.util.concurrent.ExecutionException e) {
+                throw new DibsException.Unavailable("dibs connection closed while waiting in line", e);
+            }
+        }
+
+        void close() {
+            try { sock.close(); } catch (IOException ignored) { /* closing */ }
+        }
+    }
+}

@@ -18,7 +18,7 @@ Integration and SDK work also needs `docs/scoping.md`, `docs/sdk-spec.md`,
 - `crates/dibs-core` is the pure state machine. **No I/O, no clock, no async**
   (ADR 0001). Every behaviour change needs a test in `src/tests.rs`.
 - `crates/dibsd` is the server: TCP/NDJSON, ticker, snapshots, and Raft later.
-- `sdk/{typescript,dotnet,python}` are the clients (not started).
+- `sdk/{dotnet,java,python,typescript}` are the clients (hold, status and one-line guards in all four; observe only in .NET).
 - `docs/roadmap.md` is the work items, each with a "Done when" acceptance check.
 
 ## Rules

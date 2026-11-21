@@ -1,0 +1,104 @@
+/** Runs against a real dibsd: `npm test` (needs target/debug/dibsd). */
+import * as assert from "assert";
+import { spawn } from "child_process";
+import * as path from "path";
+import { Client, connect, DibsBusy, DibsUnavailable, DibsWaitTimeout, Actor } from "../src";
+
+const root = path.resolve(__dirname, "..", "..", "..", "..");
+const exe = process.env.DIBSD ?? path.join(root, "target", "debug", process.platform === "win32" ? "dibsd.exe" : "dibsd");
+const port = 30000 + Math.floor(Math.random() * 10000);
+const ep = `127.0.0.1:${port}`;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const as = (id: string, kind: Actor["kind"] = "human") => ({ id, kind });
+const c = (who: Actor, window?: number) => connect({ endpoints: [ep], actor: who, window });
+
+async function main() {
+  const proc = spawn(exe, ["--dev", "--listen", ep], { stdio: "ignore" });
+  try {
+    for (let i = 0; i < 50; i++) { try { (await connect(ep)).close(); break; } catch { await sleep(100); } }
+    const tests: Record<string, () => Promise<void>> = {
+      async "hold shows the owner and release frees it"() {
+        const a = await c(as("alice"));
+        await a.hold("t/1", async (lease) => {
+          assert.ok(lease.token > 0);
+          assert.equal((await a.status("t/1"))!.owner.actor.id, "alice");
+          lease.report(3, ["title"]);
+        });
+        assert.equal(await a.status("t/1"), null);
+      },
+      async "busy without a queue names the owner"() {
+        const a = await c(as("alice")), b = await c(as("bob", "autonomous"));
+        const l = await a.hold("t/2");
+        await assert.rejects(b.hold("t/2", { queue: false }), (e: any) => e instanceof DibsBusy && e.owner?.id === "alice");
+        await l.release();
+      },
+      async "the queue is FIFO"() {
+        const [a, b, d] = [await c(as("a")), await c(as("b")), await c(as("c"))];
+        const order: string[] = [];
+        const la = await a.hold("t/3");
+        const go = (cl: Client, n: string) => cl.hold("t/3", async () => { order.push(n); await sleep(200); });
+        const pb = go(b, "b"); await sleep(300);
+        const pd = go(d, "c"); await sleep(300);
+        assert.deepEqual(order, []);
+        await la.release(); await Promise.all([pb, pd]);
+        assert.deepEqual(order, ["b", "c"]);
+      },
+      async "wait timeout leaves no ghost in the queue"() {
+        const a = await c(as("a")), b = await c(as("b"));
+        const la = await a.hold("t/4");
+        const t0 = Date.now();
+        await assert.rejects(b.hold("t/4", { waitTimeout: 0.5 }), DibsWaitTimeout);
+        assert.ok(Date.now() - t0 < 3000);
+        await la.release();
+        await b.hold("t/4", async () => undefined);
+      },
+      async "a lease outlives its window while alive and frees when the holder dies"() {
+        const a = await c(as("a"), 0.9), b = await c(as("b"));
+        const la = await a.hold("t/5");
+        await sleep(2000);
+        assert.equal(la.isLost, false);
+        await assert.rejects(b.hold("t/5", { queue: false }), DibsBusy);
+        a.close();
+        const t0 = Date.now();
+        await b.hold("t/5", { waitTimeout: 5 }, async () => assert.ok(Date.now() - t0 < 3000));
+      },
+      async "guard answers 423 with the owner, then passes the owner's own request and releases at the end"() {
+        const g = await c(as("svc", "code"));
+        const holder = await c(as("bob"));
+        const l = await holder.hold("note/9");
+        const res = () => {
+          const h: Record<string, any> = { code: 0, body: null, ev: {} as Record<string, () => void>, locals: {} };
+          return Object.assign(h, {
+            status(n: number) { h.code = n; return h; }, json(b: any) { h.body = b; h.done?.(); return h; }, set() { return h; },
+            on(e: string, f: () => void) { h.ev[e] = f; },
+          });
+        };
+        const r1: any = res();
+        await new Promise<void>((ok) => { r1.done = ok; g.guard("note/:id")({ params: { id: "9" }, headers: { "x-dibs-actor": "alice" } }, r1, () => assert.fail("must not pass")); });
+        assert.equal(r1.code, 423);
+        assert.equal(r1.body.owner.id, "bob");
+        await l.release();
+        const r2: any = res();
+        await new Promise<void>((ok) => g.guard("note/:id")({ params: { id: "9" }, headers: { "x-dibs-actor": "alice" } }, r2, () => ok()));
+        assert.equal((await g.status("note/9"))!.owner.actor.id, "alice");
+        r2.ev.finish();
+        await sleep(200);
+        assert.equal(await g.status("note/9"), null);
+        const r3: any = res();
+        await new Promise<void>((ok) => { r3.done = ok; g.guard("note/:id")({ params: { id: "9" }, headers: { "x-dibs-actor-kind": "agent" } }, r3, () => assert.fail("bad kind")); });
+        assert.equal(r3.code, 400);
+        assert.match(r3.body.hint, /autonomous/);
+      },
+      async "unavailable fails closed"() {
+        await assert.rejects(connect({ endpoints: ["127.0.0.1:1"], connectTimeoutMs: 300 }), DibsUnavailable);
+      },
+    };
+    let failed = 0;
+    for (const [name, fn] of Object.entries(tests)) {
+      try { await fn(); console.log("ok   ", name); } catch (e) { failed++; console.log("FAIL ", name, e); }
+    }
+    console.log(failed ? `${failed} failed` : "all passed");
+    process.exitCode = failed ? 1 : 0;
+  } finally { proc.kill(); }
+}
+main();

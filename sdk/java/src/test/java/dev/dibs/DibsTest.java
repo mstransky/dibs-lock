@@ -1,0 +1,158 @@
+package dev.dibs;
+
+import java.io.File;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Supplier;
+
+/**
+ * Runs against a real dibsd, no test framework needed:
+ * <pre>
+ *   javac -d out src/main/java/dev/dibs/*.java src/test/java/dev/dibs/DibsTest.java
+ *   java -cp out dev.dibs.DibsTest
+ * </pre>
+ * Needs target/debug/dibsd (cargo build -p dibsd) or $DIBSD.
+ */
+public final class DibsTest {
+    static int failed;
+    static String ep;
+
+    static void check(boolean ok, String what) {
+        if (!ok) throw new AssertionError(what);
+    }
+
+    static Dibs as(String id, String kind) { return Dibs.connect(new String[] {ep}, new Actor(id, kind), Duration.ofSeconds(30), Duration.ofSeconds(2)); }
+
+    @SuppressWarnings("unchecked")
+    static String ownerId(Dibs d, String key) {
+        Map<String, Object> rec = d.status(key);
+        return rec == null ? null : (String) ((Map<String, Object>) ((Map<String, Object>) rec.get("owner")).get("actor")).get("id");
+    }
+
+    static void test(String name, Runnable r) {
+        try {
+            r.run();
+            System.out.println("ok    " + name);
+        } catch (Throwable t) {
+            failed++;
+            System.out.println("FAIL  " + name + ": " + t);
+            t.printStackTrace(System.out);
+        }
+    }
+
+    static void sleep(long ms) {
+        try { Thread.sleep(ms); } catch (InterruptedException e) { throw new RuntimeException(e); }
+    }
+
+    public static void main(String[] args) throws Exception {
+        int port = 30000 + (int) (Math.random() * 10000);
+        ep = "127.0.0.1:" + port;
+        String exe = System.getenv("DIBSD") != null ? System.getenv("DIBSD")
+                : new File("../../target/debug/dibsd" + (System.getProperty("os.name").startsWith("Windows") ? ".exe" : "")).getAbsolutePath();
+        Process p = new ProcessBuilder(exe, "--dev", "--listen", ep).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+        try {
+            for (int i = 0; i < 50; i++) {
+                try { as("probe", "human").close(); break; } catch (DibsException e) { sleep(100); }
+            }
+
+            test("hold shows the owner and release frees it", () -> {
+                Dibs a = as("alice", "human");
+                try (Lease l = a.hold("t/1")) {
+                    check(l.token() > 0, "token");
+                    check("alice".equals(ownerId(a, "t/1")), "owner");
+                    l.report(3, "title");
+                }
+                check(a.status("t/1") == null, "free after close");
+            });
+
+            test("guard returns the body's value and releases", () -> {
+                Dibs a = as("alice", "human");
+                String who = a.guard("t/g", (Supplier<String>) () -> ownerId(a, "t/g"));
+                check("alice".equals(who), "held inside guard");
+                check(a.status("t/g") == null, "released after guard");
+                try { a.guard("t/g", () -> { throw new IllegalStateException("boom"); }); } catch (IllegalStateException expected) { /* released in finally */ }
+                check(a.status("t/g") == null, "released after a throw");
+            });
+
+            test("busy without a queue names the owner", () -> {
+                Dibs a = as("alice", "human"), b = as("bob", "autonomous");
+                try (Lease l = a.hold("t/2")) {
+                    try {
+                        b.hold("t/2", HoldOptions.defaults().queue(false));
+                        check(false, "should be busy");
+                    } catch (DibsException.Busy e) {
+                        check("alice".equals(e.owner.id), "owner is alice");
+                    }
+                }
+            });
+
+            test("the queue is FIFO", () -> {
+                Dibs a = as("a", "human"), b = as("b", "human"), c = as("c", "human");
+                List<String> order = new CopyOnWriteArrayList<>();
+                Lease la = a.hold("t/3");
+                Thread tb = new Thread(() -> b.guard("t/3", () -> { order.add("b"); sleep(200); }));
+                tb.start();
+                sleep(300);
+                Thread tc = new Thread(() -> c.guard("t/3", () -> { order.add("c"); sleep(200); }));
+                tc.start();
+                sleep(300);
+                check(order.isEmpty(), "nobody gets in while a holds");
+                la.close();
+                try { tb.join(10000); tc.join(10000); } catch (InterruptedException e) { throw new RuntimeException(e); }
+                check(order.equals(List.of("b", "c")), "order was " + order);
+            });
+
+            test("wait timeout leaves no ghost in the queue", () -> {
+                Dibs a = as("a", "human"), b = as("b", "human");
+                Lease la = a.hold("t/4");
+                long t0 = System.nanoTime();
+                try {
+                    b.hold("t/4", HoldOptions.defaults().waitTimeout(Duration.ofMillis(500)));
+                    check(false, "should time out");
+                } catch (DibsException.WaitTimeout expected) { /* ok */ }
+                check((System.nanoTime() - t0) / 1_000_000 < 3000, "timed out promptly");
+                la.close();
+                b.hold("t/4").close();
+            });
+
+            test("a lease outlives its window while alive and frees when the holder dies", () -> {
+                Dibs a = Dibs.connect(new String[] {ep}, new Actor("a", "human"), Duration.ofMillis(900), Duration.ofSeconds(2));
+                Dibs b = as("b", "human");
+                Lease la = a.hold("t/5");
+                sleep(2000);
+                check(!la.isLost(), "the heartbeat keeps it");
+                try {
+                    b.hold("t/5", HoldOptions.defaults().queue(false));
+                    check(false, "still held");
+                } catch (DibsException.Busy expected) { /* ok */ }
+                a.close(); // the holder vanishes without a release
+                long t0 = System.nanoTime();
+                b.hold("t/5", HoldOptions.defaults().waitTimeout(Duration.ofSeconds(5))).close();
+                check((System.nanoTime() - t0) / 1_000_000 < 3000, "freed within the window");
+            });
+
+            test("unavailable fails closed", () -> {
+                try {
+                    Dibs.connect(new String[] {"127.0.0.1:1"}, new Actor("x", "code"), Duration.ofSeconds(30), Duration.ofMillis(300));
+                    check(false, "should not connect");
+                } catch (DibsException.Unavailable expected) { /* ok */ }
+            });
+
+            test("a bad actor kind is named", () -> {
+                try {
+                    new Actor("x", "agent");
+                    check(false, "should refuse");
+                } catch (IllegalArgumentException e) {
+                    check(e.getMessage().contains("autonomous"), e.getMessage());
+                }
+            });
+        } finally {
+            p.destroyForcibly();
+        }
+        System.out.println(failed == 0 ? "all passed" : failed + " failed");
+        System.exit(failed == 0 ? 0 : 1);
+    }
+}

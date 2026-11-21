@@ -185,8 +185,10 @@ connection hears nothing while the leader changes the key.
 
 Status: **✅ .NET client done** (`sdk/dotnet`, package `dibs-lock`: `hold`,
 `observe`, reconnect and resume, `status`/`status_many`/`outcome`; tests start a
-private `dibsd`; `examples/hello-dibs` uses it). Not started: Java, TypeScript,
-Python (empty stubs), EF Core interceptor, `DibsTestServer` package, web
+private `dibsd`; `examples/hello-dibs` uses it). **Java, Python and TypeScript clients
+exist** (`sdk/java`, `sdk/python`, `sdk/typescript`: hold with auto-renew, FIFO wait, busy/timeout,
+status, lazy reconnect, one-line guards; each has tests against a real `dibsd`; no observe/watch
+yet, no conformance runs, not published). Not started: EF Core interceptor, `DibsTestServer` package, web
 middleware, SDK conformance runs.
 
 Spec: [sdk-spec.md](sdk-spec.md). Tests: [testing.md](testing.md). Each SDK

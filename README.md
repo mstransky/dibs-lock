@@ -41,7 +41,7 @@ Milestone 1 — **core + single node**. Working and tested:
 - `crates/dibsd` — TCP server, newline-delimited JSON, in-memory state,
   atomic snapshot to disk. Release binary ≈ 650 KB.
 
-Next: Raft HA, client SDKs (TypeScript, .NET, Python), benchmarks —
+Next: Raft HA, more of the client SDKs (.NET, Java, Python, TypeScript exist), benchmarks —
 see [docs/roadmap.md](docs/roadmap.md).
 
 ## Try it

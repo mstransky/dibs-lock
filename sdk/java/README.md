@@ -1,0 +1,59 @@
+# Dibs for Java
+
+Java 11+, no dependencies (it carries its own small JSON reader), package `dev.dibs`.
+
+```java
+Dibs dibs = Dibs.connect("127.0.0.1:7878");     // or Dibs.connect() with $DIBS_ENDPOINT
+```
+
+## Guard a write: one line
+
+```java
+Order saved = dibs.guard("order/" + id, () -> repo.save(order, expectedVersion));
+```
+
+The caller waits in line if someone else has the order, the hold is kept alive while the lambda
+runs, and it is released when it returns or throws. `guard(key, Runnable)` works too.
+
+## Guard a block
+
+```java
+try (Lease lease = dibs.hold("order/" + id)) {
+    long version = repo.save(order, expectedVersion);   // your write, with your own version check
+    lease.report(version);                              // lease.token() is a fencing token
+    if (lease.isLost()) { /* the hold ended: stop before writing */ }
+}
+```
+
+Options (`HoldOptions.defaults()...`): `queue(false)` (throw `DibsException.Busy` with the owner instead of
+waiting), `waitTimeout(Duration)` (throws `DibsException.WaitTimeout`), `window(Duration)` (how long a silent
+hold lasts, renewed for you), `shortWork(true)`, `onQueued(position -> ...)`, `actor(...)`.
+
+## See who has it
+
+```java
+Map<String, Object> rec = dibs.status("order/42");   // owner, queue, viewers, or null when nobody holds it
+```
+
+## Who is calling
+
+`Dibs.connect(endpoint, new Actor("nightly-sync", "code"))`. Kinds: `human`, `assisted` (an AI drafting for a
+present person), `autonomous` (an AI on its own), `code` (jobs and integrations). Without an actor the name
+comes from `$DIBS_ACTOR` (kind `$DIBS_ACTOR_KIND`, default `code`).
+
+## Failure
+
+If Dibs cannot be reached, `hold` throws `DibsException.Unavailable`: refuse the write (for HTTP, a 503) and keep
+reads working. Dibs orders writers; it does not make a write correct, so keep your version check (JPA
+`@Version`, a conditional UPDATE, `If-Match`).
+
+## Build and test
+
+```
+cargo build -p dibsd                       # once, from the repo root
+javac -d out src/main/java/dev/dibs/*.java src/test/java/dev/dibs/DibsTest.java
+java -cp out dev.dibs.DibsTest
+```
+
+`pom.xml` builds the jar (`mvn package`). Not yet: the JPA listener and a Spring Boot starter
+(see [docs/sdk-spec.md](../../docs/sdk-spec.md)).

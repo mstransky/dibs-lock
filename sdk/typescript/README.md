@@ -1,0 +1,46 @@
+# Dibs for Node / TypeScript
+
+Node 16+, no runtime dependencies.
+
+```ts
+import { connect } from "dibs-lock";
+const dibs = await connect("127.0.0.1:7878");        // or set DIBS_ENDPOINT and call connect()
+```
+
+## Guard a route: one line (Express / Connect)
+
+```ts
+app.put("/notes/:id", dibs.guard("note/:id"), handler);
+```
+
+The key is filled from `req.params`. The hold lasts until the response is sent. If another actor
+holds the note the caller gets `423` with the owner (pass `{ queue: true }` to wait in line instead);
+if Dibs is down, `503` (fail closed). The actor is `req.user.name`, else the `X-Dibs-Actor` header,
+with the kind from `X-Dibs-Actor-Kind` (`human`, `assisted`, `autonomous`, `code`; anything else is a `400`
+that names them).
+
+## Guard a block
+
+```ts
+await dibs.hold(`order/${id}`, async (lease) => {
+  const version = await save(order, expectedVersion);   // your write, with your own version check
+  lease.report(version);                                // lease.token is a fencing token, lease.lost an AbortSignal source
+});
+```
+
+Options: `{ queue: false }` (reject with `DibsBusy` and the owner instead of waiting), `waitTimeout`
+(seconds, rejects with `DibsWaitTimeout`), `window` (seconds a silent hold lasts, renewed for you), `short`, `onQueued`.
+Without a callback `hold` returns the lease and you call `lease.release()`.
+
+## See who has it
+
+```ts
+await dibs.status("order/42");    // { owner: { actor: { id, kind }, ... }, queue: [...] } or null
+```
+
+If Dibs cannot be reached, `hold` rejects with `DibsUnavailable`: refuse the write and keep reads working.
+Dibs orders writers; it does not make a write correct, so keep your version check.
+
+## Test
+
+`cargo build -p dibsd`, then `npm install && npm test`.
