@@ -511,6 +511,57 @@ fn policy_file_is_applied_through_the_cluster() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Every node writes the audit line for what it applies, with its node id and
+/// the leader-stamped time, so the three logs agree on who was granted what.
+#[test]
+fn audit_log_is_written_by_every_node() {
+    let dir = std::env::temp_dir().join(format!("dibs-audit-c-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("audit.log");
+    let c = Cluster::start_with(&dir, false, &["--audit-log", file.to_str().unwrap()]);
+    let actor = |id: &str| json!({"id": id, "kind": "human"});
+    let acq = |id: i64, who: &str| json!({"id": id, "op":"acquire", "key":"k", "actor": actor(who), "window_ms": 600000});
+    let (_, a) = c.write(acq(1, "alice"), Duration::from_secs(20));
+    c.write(acq(2, "bob"), Duration::from_secs(5));
+    c.write(
+        json!({"id":3,"op":"release","key":"k","token":a["token"]}),
+        Duration::from_secs(5),
+    );
+
+    // Wait until all three nodes logged bob's grant.
+    let start = Instant::now();
+    let rows = loop {
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        let rows: Vec<Value> = text
+            .lines()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect();
+        let nodes: std::collections::BTreeSet<u64> = rows
+            .iter()
+            .filter(|r| r["event"] == "granted" && r["actor"] == "bob")
+            .filter_map(|r| r["node"].as_u64())
+            .collect();
+        if nodes.len() == 3 {
+            break rows;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "audit lines:
+{text}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let alice: Vec<_> = rows
+        .iter()
+        .filter(|r| r["event"] == "granted" && r["actor"] == "alice")
+        .collect();
+    assert_eq!(alice.len(), 3, "one line per node");
+    let ts: std::collections::BTreeSet<_> = alice.iter().map(|r| r["ts"].as_u64()).collect();
+    assert_eq!(ts.len(), 1, "all nodes log the leader's time");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// With a snapshot every 20 entries the journals stay small, and restarting
 /// the whole cluster brings every claim back from snapshot plus journal.
 #[test]

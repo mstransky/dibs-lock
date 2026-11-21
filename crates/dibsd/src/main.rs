@@ -6,7 +6,7 @@
 //! Cluster (`--node-id` + `--peers`): every command is a Raft log entry
 //! (ADR 0008); the engine is the same, driven by the replicated log.
 
-use dibs_core::{wants, Command, Config, Engine, Event, Millis, Policy};
+use dibs_core::{wants, Command, Config, Engine, Event, Millis, Policy, Reply};
 use dibs_raft::openraft::async_runtime::watch::WatchReceiver;
 use dibs_raft::openraft::errors::{ClientWriteError, LinearizableReadError, RaftError};
 use dibs_raft::openraft::impls::ProgressResponder;
@@ -25,6 +25,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 mod admin;
+mod audit;
 
 type ConnId = u64;
 
@@ -32,6 +33,8 @@ struct Opts {
     listen: String,
     /// Plain-HTTP monitoring listener; off unless given.
     admin_listen: Option<String>,
+    /// Audit log of grants, ends and delegations: a file, or `-` for stderr.
+    audit_log: Option<String>,
     data: Option<PathBuf>,
     tick_ms: u64,
     snapshot_ms: u64,
@@ -68,6 +71,7 @@ fn parse_opts() -> Result<Opts, String> {
     let mut o = Opts {
         listen: "127.0.0.1:7878".into(),
         admin_listen: None,
+        audit_log: None,
         data: None,
         tick_ms: 50,
         snapshot_ms: 1_000,
@@ -97,6 +101,7 @@ fn parse_opts() -> Result<Opts, String> {
             "--peers" => o.peers = parse_peers(&val()?)?,
             "--no-flush" => o.no_flush = true,
             "--admin-listen" => o.admin_listen = Some(val()?),
+            "--audit-log" => o.audit_log = Some(val()?),
             "--snapshot-every" => o.snapshot_every = num(val()?)?,
             "--tick-ms" => o.tick_ms = num(val()?)?,
             "--snapshot-ms" => o.snapshot_ms = num(val()?)?,
@@ -112,7 +117,7 @@ fn parse_opts() -> Result<Opts, String> {
                     "dibsd [--dev [--manual-clock]] [--listen ADDR] [--data DIR] [--tick-ms N] [--snapshot-ms N]\n      \
                      [--cutin-cap-ms N] [--outcome-ttl-ms N] [--max-queue N]\n      \
                      [--change-log-len N] [--change-log-ttl-ms N]\n      \
-                     [--age-to-high-ms N] [--policy FILE] [--admin-listen ADDR]\n      \
+                     [--age-to-high-ms N] [--policy FILE] [--admin-listen ADDR] [--audit-log FILE|-]\n      \
                      [--node-id N --peers ID=PEER@CLIENT,... --data DIR [--no-flush]]"
                 );
                 std::process::exit(0);
@@ -286,6 +291,7 @@ struct Hub {
     /// `(conn, request id)`. If one commits later its reply is not sent.
     abandoned: HashSet<(ConnId, String)>,
     metrics: admin::Metrics,
+    audit: Option<Arc<audit::Audit>>,
 }
 
 impl Hub {
@@ -299,6 +305,12 @@ impl Hub {
         match &self.cluster {
             Some(c) => c.sm.with_engine(f),
             None => f(&self.engine),
+        }
+    }
+
+    fn audit(&self, ts: Millis, cmd: Option<&Command>, reply: Option<&Reply>, events: &[Event]) {
+        if let Some(a) = &self.audit {
+            a.record(ts, cmd, reply, events);
         }
     }
 
@@ -437,6 +449,7 @@ impl Hub {
                 if let Some(tx) = self.conns.get(&conn) {
                     let _ = tx.send(json!({"id": id, "result": "ok", "now": to}).to_string());
                 }
+                self.audit(to, None, None, &events);
                 self.publish(&events);
                 return Value::Null;
             }
@@ -508,7 +521,8 @@ impl Hub {
                         return Value::Null;
                     }
                     self.subscribe_for(&cmd, conn);
-                    let (reply, events) = self.engine.apply(cmd, now);
+                    let (reply, events) = self.engine.apply(cmd.clone(), now);
+                    self.audit(now, Some(&cmd), Some(&reply), &events);
                     self.dirty = true;
                     // Reply goes out before the events it caused.
                     let mut r = serde_json::to_value(reply).expect("replies serialize");
@@ -696,6 +710,7 @@ async fn start_cluster(hub: &Arc<Mutex<Hub>>, opts: &Opts) {
         let hub = hub.clone();
         Arc::new(move |req: &Request, resp: &Response| {
             let mut h = hub.lock().unwrap();
+            h.audit(req.now, Some(&req.cmd), Some(&resp.reply), &resp.events);
             if let Some(o) = req
                 .origin
                 .as_ref()
@@ -847,6 +862,23 @@ async fn start_cluster(hub: &Arc<Mutex<Hub>>, opts: &Opts) {
     });
 }
 
+/// Open `--audit-log`, if given. Exit 2 if it cannot be opened.
+fn open_audit(opts: &Opts, seed: Option<&Engine>) -> Option<Arc<audit::Audit>> {
+    let path = opts.audit_log.as_ref()?;
+    match audit::Audit::open(path, opts.node_id) {
+        Ok(a) => {
+            if let Some(e) = seed {
+                a.seed(e);
+            }
+            Some(Arc::new(a))
+        }
+        Err(e) => {
+            eprintln!("dibsd: --audit-log {path}: {e}");
+            std::process::exit(2);
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() {
     let opts = match parse_opts() {
@@ -859,6 +891,7 @@ async fn main() {
     if opts.node_id.is_some() {
         let hub = Arc::new(Mutex::new(Hub {
             boot: now_ms(),
+            audit: open_audit(&opts, None),
             ..Default::default()
         }));
         start_cluster(&hub, &opts).await;
@@ -882,6 +915,7 @@ async fn main() {
         }
     }
     let hub = Arc::new(Mutex::new(Hub {
+        audit: open_audit(&opts, Some(&engine)),
         engine,
         manual: opts.manual_clock.then_some(0),
         ..Default::default()
@@ -895,8 +929,10 @@ async fn main() {
             loop {
                 iv.tick().await;
                 let mut h = hub.lock().unwrap();
-                let (_, events) = h.engine.apply(Command::Tick, now_ms());
+                let now = now_ms();
+                let (_, events) = h.engine.apply(Command::Tick, now);
                 if !events.is_empty() {
+                    h.audit(now, None, None, &events);
                     h.dirty = true;
                     h.publish(&events);
                 }

@@ -112,7 +112,8 @@ static membership, one tick log entry per 200 ms, and no snapshot streaming
    `snapshot_and_purge_bound_the_journal` (`dibs-raft`) and
    `compacted_cluster_restarts_with_its_claims` (three `dibsd` processes).
    Before this, a node that had purged its log lost state on restart.
-   *Still open:* a follower that is far behind gets the snapshot over the peer
+   JSON audit log: `--audit-log`, see protocol.md "Audit log" (tests in
+  `admin.rs` and `cluster.rs`). *Still open:* a follower that is far behind gets the snapshot over the peer
    link as one message, with no streaming or size limit tested.
    *Done when:* 3-node cluster on one machine; kill leader during 20-way
    acquire/release load → new leader within 2 s, no token granted to two
@@ -246,7 +247,7 @@ from `docs/design.md` rules 1–9) against a live `dibsd`.
   tests in `crates/dibsd/tests/admin.rs` (queue depth rises and falls;
   `/readyz` is 503 on a node with no leader). *Still open:* cut-in time per
   key, fail-closed time, tick lag, snapshot age/duration, version-conflict
-  rate from SDKs, JSON audit logs, Grafana dashboard and alert rules. Original
+  rate from SDKs, Grafana dashboard and alert rules. Original
   scope: an HTTP listener (`--admin-listen`, off by default,
   separate from the client port) with:
   - `/metrics` (Prometheus): cut-in time per key, queue depth, grants,

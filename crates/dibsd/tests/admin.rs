@@ -190,3 +190,59 @@ fn readyz_fails_without_a_leader() {
     drop(s);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `--audit-log` records grants, the waiter's promotion with who it was, and an
+/// expiry, one JSON object per line.
+#[test]
+fn audit_log_records_grants_and_expiries() {
+    let path = std::env::temp_dir().join(format!("dibs-audit-{}.log", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dibsd"))
+        .args(["--dev", "--manual-clock", "--audit-log"])
+        .arg(&path)
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("start dibsd");
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    out.read_line(&mut line).unwrap();
+    let client = line
+        .trim()
+        .strip_prefix("dibsd: listening on ")
+        .unwrap()
+        .to_string();
+    let _s = Server {
+        child,
+        client: client.clone(),
+        admin: String::new(),
+    };
+    let mut a = Client::new(&client);
+    let mut b = Client::new(&client);
+    let acq = |id: u32, who: &str, window: u64| {
+        format!(
+            r#"{{"id":{id},"op":"acquire","key":"k","actor":{{"id":"{who}","kind":"human"}},"window_ms":{window}}}"#
+        )
+    };
+    assert_eq!(a.call(&acq(1, "alice", 1000))["result"], "owner");
+    assert_eq!(b.call(&acq(1, "bob", 1000))["result"], "queued");
+    // Alice never renews: she expires, bob is promoted, and later skipped.
+    a.call(r#"{"id":2,"op":"advance","to":1500}"#);
+    b.call(r#"{"id":2,"op":"advance","to":5000}"#);
+
+    let text = std::fs::read_to_string(&path).unwrap();
+    let rows: Vec<serde_json::Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|_| panic!("not json: {l}")))
+        .collect();
+    let find = |event: &str, actor: &str| {
+        rows.iter()
+            .find(|r| r["event"] == event && r["actor"] == actor)
+            .unwrap_or_else(|| panic!("no {event} for {actor} in\n{text}"))
+    };
+    assert_eq!(find("granted", "alice")["why"], "immediate");
+    assert_eq!(find("ended", "alice")["reason"], "expired");
+    assert_eq!(find("granted", "bob")["why"], "fifo");
+    assert_eq!(find("granted", "bob")["delegated"], false);
+    assert!(rows.iter().all(|r| r["ts"].is_u64() && r["key"] == "k"));
+    let _ = std::fs::remove_file(&path);
+}

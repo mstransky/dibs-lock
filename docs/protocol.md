@@ -153,6 +153,25 @@ On a cluster node also `raft_is_leader` (leads with a recent quorum),
 `raft_last_applied_index`, `raft_apply_lag`. Counters count events published on
 this node since it started (a follower counts what it applies, too).
 
+## Audit log
+
+`dibsd --audit-log FILE` (or `-` for stderr) appends one JSON object per line
+for every grant, revert, end and reprioritization. Every line has `ts` (the
+time the command was applied; on a cluster the leader's), `event`, `key`,
+`token` and `actor` (the id; `null` for a claim this process has not seen
+since it started). On a cluster each line also has `node`, and every node
+writes its own log.
+
+| `event` | Extra fields |
+|---|---|
+| `granted` | `why` (`immediate` for a free key, else `urgent`/`aged`/`cut_in`/`fifo`, or `null`), `delegated` (true when `why` is null), `cut_in`, `expires_at`, `seq` |
+| `reverted` | `seq` |
+| `ended` | `reason` (`released`/`left`/`expired`/`not_acked`), `seq` |
+| `reprioritized` | `from`, `to`, `by`, `seq` |
+
+A node that restarts replays entries after its last snapshot, so lines can
+repeat; `(key, seq)` identifies one (an `immediate` grant has no `seq`).
+
 ## Dev and test mode
 
 `dibsd --dev` is for app test suites: it listens on `127.0.0.1:0` (an
