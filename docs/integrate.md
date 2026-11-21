@@ -97,6 +97,14 @@ as `type/id` (with a tenant prefix if tenants share IDs). Walk the procedure in
 | agent tool `update_order` | `order/{id}` | same | `hold`, `class: short` |
 | nightly bulk reprice | many | each row's | no hold; `status_many`, skip held keys |
 
+Let the CLI draft it. In your repo, run `dibs init` once (it adds the rules to
+`AGENTS.md`, to `CLAUDE.md` if you have one, and a self-contained skill under
+`.claude/skills/`, so later agent sessions know them) and then
+`dibs scan --out dibs-keys.md`. `scan` is a heuristic over C#, Java/Kotlin,
+TypeScript/JavaScript, Python and Go: it lists HTTP write handlers, saves and
+job entry points, proposes `type/id` keys from the routes, and marks paths with
+no version check. Treat every row as a guess and fix it by hand.
+
 Check: every write path in the codebase is a row in this table, and none
 needs two keys at once.
 

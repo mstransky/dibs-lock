@@ -312,7 +312,7 @@ Items 9-12 are the agent-specific work; 1-8 also count towards it.
    with a migration path from one to the other.
    *Done when:* it is linked from the README and `integrate.md`, and a fresh
    reader can decide in five minutes.
-9. **Agent integration kit.** `dibs init` and `dibs scan` for a repo an agent
+9. **Agent integration kit** (🟡 `dibs scan` and `dibs init` work and are tested; compiled snippets in CI and the fresh-clone agent check are still open). `dibs init` and `dibs scan` for a repo an agent
    has just opened.
    - `dibs scan` lists write paths (HTTP handlers, ORM saves, job entry points)
      that look like governed records and proposes the key map from

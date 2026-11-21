@@ -8,6 +8,9 @@
 //! Std only, plus `serde_json`: one reader thread per connection feeds a
 //! channel, so every loop here can wait with a timeout.
 
+mod init;
+mod scan;
+
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Write};
@@ -55,6 +58,8 @@ dibs [--addr HOST:PORT[,HOST:PORT...]] [--json] <command> [args]
   outcome <idempotency-key>
   ping
   dev [--manual-clock]               run a throwaway dibsd --dev
+  scan [DIR] [--out FILE]            list write paths and propose a key map (heuristic)
+  init [DIR]                         write the Dibs rules into AGENTS.md and a skill
 
 Environment: DIBS_ADDR, DIBS_ACTOR, DIBS_ACTOR_KIND, DIBSD_BIN (for `dev`).
 --hold runs CMD while owning the key, renewing the lease, with DIBS_KEY,
@@ -834,6 +839,53 @@ fn cmd_dev(a: &Args) -> i32 {
     }
 }
 
+fn dir_arg(a: &Args) -> PathBuf {
+    let dir = PathBuf::from(a.pos.first().map_or(".", String::as_str));
+    if !dir.is_dir() {
+        fail(EXIT_USAGE, format!("{}: not a directory", dir.display()));
+    }
+    dir
+}
+
+fn cmd_scan(a: &Args, json_out: bool) -> i32 {
+    let hits = scan::scan(&dir_arg(a));
+    let text = if json_out {
+        scan::render_json(&hits)
+    } else {
+        scan::render_md(&hits)
+    };
+    match a.flag("out") {
+        Some(path) => {
+            if let Err(e) = std::fs::write(
+                path,
+                format!(
+                    "{}
+",
+                    text.trim_end()
+                ),
+            ) {
+                fail(EXIT_ERROR, format!("{path}: {e}"));
+            }
+            eprintln!("wrote {path} ({} write path(s))", hits.len());
+        }
+        None => println!("{text}"),
+    }
+    0
+}
+
+fn cmd_init(a: &Args) -> i32 {
+    match init::init(&dir_arg(a)) {
+        Ok(lines) => {
+            for l in lines {
+                println!("{l}");
+            }
+            println!("next: run `dibs scan` and read .claude/skills/dibs-integrate/SKILL.md");
+            0
+        }
+        Err(e) => fail(EXIT_ERROR, format!("init: {e}")),
+    }
+}
+
 fn main() {
     let mut argv: Vec<String> = std::env::args().skip(1).collect();
     if argv.is_empty() {
@@ -944,6 +996,8 @@ fn main() {
         }
         "ping" => one_shot(&addr, out, "", json!({"op": "ping"})),
         "dev" => cmd_dev(&a),
+        "scan" => cmd_scan(&a, json_out),
+        "init" => cmd_init(&a),
         other => usage_err(format!("unknown command {other:?}")),
     };
     std::process::exit(code);
