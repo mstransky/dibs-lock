@@ -81,23 +81,14 @@ Goal: an agent can wire Dibs into an unfamiliar codebase from the docs alone.
 
 ## M3 — HA (Raft)
 
-0. **Decide the HA approach** (ADR, before building). Raft (openraft) is the
-   plan because the core is already a deterministic state machine
-   (ADR 0001), so replication is just a command log. Alternatives to weigh:
-   - *Primary + warm standby*: the primary streams its command log or
-     snapshots to one standby; a manual or lease-based failover. Simpler, but
-     two nodes can't safely tell a dead primary from a partition, so
-     automatic failover risks two owners. Fine if failover is operator-driven.
-   - *External consensus* (etcd / ZooKeeper holding a leader lease, Dibs
-     replicating to followers): reuses a proven lock service but adds a
-     dependency and a second system to run, against the standalone goal.
-   - *Raft inside `dibsd`* (3 nodes, tolerates 1 failure): no extra
-     dependency, automatic failover, safe under partitions.
-   *Done when:* the ADR picks one and states what failure it tolerates.
+0. **Decide the HA approach** ✅ — [ADR 0008](decisions/0008-ha-approach.md):
+   embedded Raft (openraft), log flush on by default, `--no-flush` option for
+   lower write latency (risk: loss of recent grants if two of three nodes lose
+   power together). Three nodes across availability zones of one region.
 
 1. **Raft integration** (openraft, latest stable). `Command` = log entry;
    leader stamps `now`; leader proposes `Tick` every `tick_ms`. Log + snapshot
-   on local disk (`--data`). Static membership from `--peers` first; dynamic
+   on local disk (`--data`); `--no-flush` acknowledges on majority-in-memory. Static membership from `--peers` first; dynamic
    membership later.
    *Done when:* 3-node cluster on one machine; kill leader during 20-way
    acquire/release load → new leader within 2 s, no token granted to two
