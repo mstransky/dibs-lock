@@ -97,9 +97,11 @@ Goal: an agent can wire Dibs into an unfamiliar codebase from the docs alone.
    `crates/dibs-conformance/tests/cluster.rs` (three `dibsd` processes, leader
    killed, new leader in about 1.5 s with claims, queue and increasing tokens
    intact).
+   Also a 20-way load test: 20 workers acquire/release four hot keys while the
+   leader is killed; no (key, token) is granted twice and every acknowledged
+   grant is still releasable on the new leader.
    *Still open:* the raft journal is never compacted and the state machine
-   snapshot is not persisted, so a restart replays the whole journal; the
-   20-way load version of the done-when check below.
+   snapshot is not persisted, so a restart replays the whole journal.
    *Done when:* 3-node cluster on one machine; kill leader during 20-way
    acquire/release load → new leader within 2 s, no token granted to two
    owners, no grant lost after commit (checked by a test harness).

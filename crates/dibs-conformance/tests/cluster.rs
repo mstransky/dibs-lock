@@ -175,3 +175,149 @@ fn three_nodes_survive_losing_the_leader() {
 fn three_nodes_survive_losing_the_leader_without_flush() {
     run(true);
 }
+
+/// Send `req` to whichever node takes it, following the cluster through a
+/// leader change. The flag says whether an earlier attempt left the outcome
+/// unknown (a dropped connection or `unavailable`), so a retry may see the
+/// effect of the first.
+fn send(addrs: &[String], req: &Value, within: Duration) -> (Value, bool) {
+    let start = Instant::now();
+    let mut uncertain = false;
+    loop {
+        for a in addrs {
+            let Ok(mut s) = TcpStream::connect(a) else {
+                continue;
+            };
+            let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+            let mut line = String::new();
+            let got = writeln!(s, "{req}").is_ok()
+                && BufReader::new(&s).read_line(&mut line).is_ok_and(|n| n > 0);
+            let Some(r) = got
+                .then(|| serde_json::from_str::<Value>(&line).ok())
+                .flatten()
+            else {
+                uncertain = true;
+                continue;
+            };
+            match r["code"].as_str() {
+                Some("not_leader") => {}
+                Some("unavailable") => uncertain = true,
+                _ => return (r, uncertain),
+            }
+        }
+        assert!(start.elapsed() < within, "no node took {req}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// 20 workers acquire and release four hot keys while the leader is killed.
+/// No token may be granted twice, and every grant a worker saw acknowledged
+/// must still be releasable on the new leader.
+#[test]
+fn twenty_way_load_across_a_leader_kill() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    let dir = std::env::temp_dir().join(format!("dibs-load-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut c = Cluster::start(&dir, false);
+    let addrs: Vec<String> = c
+        .members
+        .iter()
+        .map(|m| m.as_ref().unwrap().client.clone())
+        .collect();
+    let actor = |id: &str| json!({"id": id, "kind": "code"});
+    let long = Duration::from_secs(20);
+
+    // Find the leader: a follower names it.
+    let (leader, _) = c.write(
+        json!({"id":0,"op":"acquire","key":"probe","actor":actor("probe"),"window_ms":600000}),
+        long,
+    );
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let killed = Arc::new(AtomicBool::new(false));
+    // (key, token, granted after the kill)
+    let grants = Arc::new(Mutex::new(Vec::<(String, u64, bool)>::new()));
+    let lost = Arc::new(Mutex::new(Vec::<String>::new()));
+    let workers: Vec<_> = (0..20)
+        .map(|w| {
+            let (addrs, stop, killed, grants, lost) = (
+                addrs.clone(),
+                stop.clone(),
+                killed.clone(),
+                grants.clone(),
+                lost.clone(),
+            );
+            std::thread::spawn(move || {
+                let me = format!("w{w}");
+                let mut n = 0u64;
+                while !stop.load(Ordering::Relaxed) {
+                    n += 1;
+                    let key = format!("k{}", (w + n as usize) % 4);
+                    let (r, _) = send(
+                        &addrs,
+                        &json!({"id":n,"op":"acquire","key":key,"actor":{"id":me,"kind":"code"},
+                                "window_ms":600000}),
+                        Duration::from_secs(20),
+                    );
+                    let token = r["token"]
+                        .as_u64()
+                        .unwrap_or_else(|| panic!("no token in {r}"));
+                    match r["result"].as_str() {
+                        Some("owner") => {
+                            grants.lock().unwrap().push((
+                                key.clone(),
+                                token,
+                                killed.load(Ordering::SeqCst),
+                            ));
+                            let (rel, uncertain) = send(
+                                &addrs,
+                                &json!({"id":n,"op":"release","key":key,"token":token}),
+                                Duration::from_secs(20),
+                            );
+                            // After an unknown outcome the first try may have
+                            // applied, so a refusal is then expected.
+                            if rel["result"] != "ok" && !uncertain {
+                                lost.lock().unwrap().push(format!("{key} {token}: {rel}"));
+                            }
+                        }
+                        Some("queued") => {
+                            send(
+                                &addrs,
+                                &json!({"id":n,"op":"leave","key":key,"token":token}),
+                                Duration::from_secs(20),
+                            );
+                        }
+                        _ => panic!("unexpected reply {r}"),
+                    }
+                }
+            })
+        })
+        .collect();
+
+    std::thread::sleep(Duration::from_secs(1));
+    let before = grants.lock().unwrap().len();
+    killed.store(true, Ordering::SeqCst);
+    c.members[leader] = None;
+    std::thread::sleep(Duration::from_secs(4));
+    stop.store(true, Ordering::Relaxed);
+    for w in workers {
+        w.join().unwrap();
+    }
+
+    let grants = grants.lock().unwrap();
+    let after = grants.iter().filter(|g| g.2).count();
+    eprintln!("grants before the kill: {before}, after: {after}");
+    assert!(before > 0 && after > 0, "load must run on both sides");
+    let mut seen = std::collections::HashSet::new();
+    for (k, t, _) in grants.iter() {
+        assert!(
+            seen.insert((k.clone(), *t)),
+            "token {t} on {k} granted twice"
+        );
+    }
+    let lost = lost.lock().unwrap();
+    assert!(lost.is_empty(), "acknowledged grants lost: {lost:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

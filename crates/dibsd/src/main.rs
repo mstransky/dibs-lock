@@ -252,6 +252,17 @@ impl Hub {
         }
     }
 
+    /// Holding, waiting or observing is itself a subscription. In a cluster
+    /// this runs when the command is applied, so a follower that only refuses
+    /// the command never subscribes the connection.
+    fn subscribe_for(&mut self, cmd: &Command, conn: ConnId) {
+        match cmd {
+            Command::Acquire { key, .. } => self.subscribe(key, conn),
+            Command::Observe { key, fields, .. } => self.subscribe_viewer(key, conn, fields),
+            _ => {}
+        }
+    }
+
     /// Full subscription: the connection hears every event of the key.
     fn subscribe(&mut self, key: &str, conn: ConnId) {
         self.subs.entry(key.to_owned()).or_default().insert(conn);
@@ -385,15 +396,6 @@ impl Hub {
             }
             _ => match serde_json::from_value::<Command>(req) {
                 Ok(cmd) => {
-                    if let Command::Acquire { key, .. } = &cmd {
-                        // Holding or waiting is itself a subscription.
-                        let k = key.clone();
-                        self.subscribe(&k, conn);
-                    }
-                    if let Command::Observe { key, fields, .. } = &cmd {
-                        let (k, f) = (key.clone(), fields.clone());
-                        self.subscribe_viewer(&k, conn, &f);
-                    }
                     let now = self.now();
                     if let Some(c) = &self.cluster {
                         let req = Request {
@@ -410,6 +412,7 @@ impl Hub {
                         let _ = c.propose.send(Proposal { req, reply });
                         return Value::Null;
                     }
+                    self.subscribe_for(&cmd, conn);
                     let (reply, events) = self.engine.apply(cmd, now);
                     self.dirty = true;
                     // Reply goes out before the events it caused.
@@ -551,12 +554,13 @@ async fn start_cluster(hub: &Arc<Mutex<Hub>>, opts: &Opts) {
     let hook = {
         let hub = hub.clone();
         Arc::new(move |req: &Request, resp: &Response| {
-            let h = hub.lock().unwrap();
+            let mut h = hub.lock().unwrap();
             if let Some(o) = req
                 .origin
                 .as_ref()
                 .filter(|o| o.node == me && o.boot == boot)
             {
+                h.subscribe_for(&req.cmd, o.conn);
                 if let Some(tx) = h.conns.get(&o.conn) {
                     let mut r = serde_json::to_value(&resp.reply).expect("replies serialize");
                     r["id"] = o.id.clone();
