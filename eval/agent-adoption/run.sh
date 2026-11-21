@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# usage: run.sh ARM [--reference] [--keep] [--scenario mixed]
+# usage: run.sh ARM [--reference] [--keep] [--scenario mixed|vanish]
 #   ARM: baseline | dibs | lock-column | version-check
 #   --reference  overlay the checked-in reference solution instead of asking an agent
 # Starts two instances of the app on one SQLite file.
@@ -10,6 +10,7 @@ ARM=${1:?arm}; shift || true
 REF=0; KEEP=0; SCEN=""; APPDIR=app; PFX=""; TEST=test.py; RARM=$ARM
 while [ $# -gt 0 ]; do case $1 in --reference) REF=1;; --keep) KEEP=1;; --scenario) shift; SCEN=$1;; esac; shift; done
 if [ "$SCEN" = mixed ]; then APPDIR=app-mixed; PFX=mixed-; TEST=mixed.py; RARM=mixed-$ARM; fi
+if [ "$SCEN" = vanish ]; then APPDIR=app-mixed; PFX=vanish-; TEST=vanish.py; RARM=vanish-$ARM; fi
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)

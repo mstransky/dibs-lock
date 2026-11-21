@@ -81,6 +81,16 @@ eval/agent-adoption/run.sh dibs --scenario mixed --reference   # must pass
 eval/agent-adoption/run.sh baseline --scenario mixed           # must fail
 ```
 
+## Scenario 3: the holder vanishes
+
+`--scenario vanish` (test `hidden/vanish.py`, same app as scenario 2). The human
+claims a ticket and sends nothing for 12 seconds; the agent and the job (both on
+instance 1) must stay out. Then instance 0 is killed without a release, and both
+must get in within 10 seconds. A short fixed expiry fails the first half, a long one
+fails the second, so a lock column needs a heartbeat from the owning instance. A
+Dibs lease with a short window gets both from the lease itself. Both references pass,
+the baseline fails.
+
 ## Run it
 
 ```
@@ -135,6 +145,8 @@ eval/agent-adoption/run.sh dibs --reference            # must pass
 
 | Date | Release | Arm | Runs | Passed first try | Median turns | Notes |
 |---|---|---|---|---|---|---|
+| 2026-11-22 | 368ec45 | `dibs`, vanish | 1 | 1 of 1 | 26 | $0.61 |
+| 2026-11-22 | 368ec45 | `lock-column`, vanish | 1 | 1 of 1 | 15 | $0.30 |
 | 2026-11-21 | faab80c | `dibs`, mixed | 1 | 1 of 1 | 31 | $0.59; the agent added an idle limit for abandoned claims unasked |
 | 2026-11-21 | faab80c | `lock-column`, mixed | 1 | 1 of 1 | 7 | $0.20 |
 | 2026-11-21 | ccc54e1 | `dibs` | 1 | 1 of 1 | 15 | $0.31, with the append check; 16 inversions; only PATCH was governed |
