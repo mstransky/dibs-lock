@@ -77,7 +77,7 @@ Goal: an agent can wire Dibs into an unfamiliar codebase from the docs alone.
    against `dibsd --dev`.
    *Done when:* a UTCP-capable agent acquires, edits and releases a key
    against `dibsd --dev` using only the manual. *(Verified by our own
-   expansion test, not yet by a real UTCP client.)*
+   expansion test and by the real Python client, `utcp/check_with_client.py`.)*
 
 ## M3 — HA (Raft)
 

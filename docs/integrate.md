@@ -16,7 +16,7 @@ write path has no version check, add one first.
 | `dibs` CLI (`status`, `watch`, `acquire --hold`, ...) | ready |
 | .NET client `dibs-lock` (`HoldAsync`, `ObserveAsync`, `StatusAsync`, `StatusManyAsync`, `OutcomeAsync`) | ready, see [sdk/dotnet/README.md](../sdk/dotnet/README.md) |
 | EF Core interceptor, web middleware (`AddDibs` / `.WithDibs`), `DibsTestServer` | planned ([roadmap](roadmap.md) M4) |
-| UTCP manual for agents (`utcp/dibs-manual.json`, tools over the `dibs` CLI, [ADR 0007](decisions/0007-utcp-manual-over-cli.md)) | ready |
+| UTCP manual for agents (`utcp/dibs-manual.json`, tools over the `dibs` CLI, [ADR 0007](decisions/0007-utcp-manual-over-cli.md)) | ready, checked with the Python `utcp` client. Allow the `cli` protocol and set `<manual name>_DIBS_ADDR` |
 | Java, TypeScript, Python clients | planned. Until then, speak the [wire protocol](protocol.md) or shell out to `dibs --hold` |
 
 ## 1. Pick the key

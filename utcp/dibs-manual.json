@@ -1,15 +1,10 @@
 {
   "manual_version": "0.2.1",
   "utcp_version": "1.0.1",
-  "info": {
-    "title": "Dibs",
-    "version": "0.2.1",
-    "description": "Ownership and FIFO queue for records edited by humans, agents and jobs. Orders work; it never decides whether a write is correct, so keep your version check. Requires the dibs CLI on PATH and DIBS_ADDR set to a running dibsd."
-  },
   "tools": [
     {
       "name": "dibs_acquire",
-      "description": "Call dibs on a record before editing it. Waits in the FIFO queue until granted, then returns {result:'owner', token, expires_at}. If not granted within wait_timeout_ms, it leaves the queue and fails. Keep the token: renew before the window ends, release when done.",
+      "description": "Call dibs on a record before editing it. Waits in the FIFO queue until granted, then returns {result:'owner', token, expires_at}. If not granted within wait_timeout_ms, it leaves the queue and fails. Keep the token: renew before the window ends, release when done. Needs the dibs CLI on PATH and DIBS_ADDR set to a running dibsd. Dibs orders work; it never decides whether a write is correct, so keep your version check.",
       "inputs": {
         "type": "object",
         "properties": {

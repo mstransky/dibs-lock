@@ -74,3 +74,11 @@ The UTCP 1.x spec has no `tcp` template, but the Python plugin `utcp-socket`
 per call, so a queued `acquire` would have to be polled with `status` and
 `renew`, and it exists for Python only. The CLI manual stays the default. A
 direct-TCP manual is optional, once the plugin matures or another language gets one.
+
+## Addendum: checked with the real client
+`utcp` 1.2.0 + `utcp-cli` + `utcp-file` loads the manual and runs acquire,
+status, release with a change, outcome and idle (`utcp/check_with_client.py`).
+Two client-side details: the manual's call template must set
+`allowed_communication_protocols: ["cli"]`, and `${DIBS_ADDR}` is looked up as
+`<manual name>_DIBS_ADDR` (for example `dibs_DIBS_ADDR`). The 1.x manual has
+no `info` block, so there is none.
