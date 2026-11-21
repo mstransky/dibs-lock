@@ -154,6 +154,31 @@ static membership, one tick log entry per 200 ms, and no snapshot streaming
    Not covered: partitions between separate `dibsd` processes (the in-process
    router stands in), disk faults, and snapshot installs (M6).
 
+**Pre-push review of M3** (an independent review found these). Fixed:
+torn journal tail now truncated on open and mid-file damage refused
+(`writes_after_a_torn_tail_survive_another_restart`); a write not confirmed
+within 3 s is answered `unavailable`; a leader without a recent quorum ack
+reports `role: follower` and writes are refused at once
+(`stranded_leader_stops_claiming_leadership_and_refuses_writes`); a command
+whose connection closed before it applied no longer leaves a subscription;
+`--policy` with `--node-id` is refused (exit 2) instead of being ignored; the
+snapshot RPC has a 30 s timeout. **M3 TODO**, not yet done, none blocks use:
+- Replicate the engine `Config` (and keep CLI flags authoritative after a
+  snapshot load); today a snapshot's stored config overrides the flags.
+- `--policy FILE` in cluster mode, through the log, instead of refusing it.
+- Run the hook (events) for entries covered by an installed snapshot, so
+  watchers on a follower that caught up by snapshot hear about them.
+- `fsync` the data directory after the journal and snapshot renames (needed on
+  Linux; a no-op on Windows).
+- Stream snapshots in chunks instead of one JSON message.
+- Jepsen: torn-write crashes, snapshots on, linearizable reads in the history,
+  a stricter owner check, and the no-op-write check.
+- Tests that claim more than they prove: failover bound asserts under 5 s
+  while docs say 2 s; the 20-way test does not check simultaneous owners; the
+  `ha-redirect` `expect_none` can pass vacuously; the conformance runner
+  resends after `unavailable`, which protocol.md says a client must not do for
+  a non-idempotent write.
+
 ## M4 — SDKs (.NET and Java first, then TypeScript, Python)
 
 Status: **✅ .NET client done** (`sdk/dotnet`, package `dibs-lock`: `hold`,

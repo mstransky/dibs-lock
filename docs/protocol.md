@@ -121,6 +121,8 @@ protocol to every node; the differences:
   only increase across it. A renew or release made to the new leader with the
   old token works.
 - `advance` (manual clock) is refused; `--dev` and `--node-id` do not combine.
+  `--policy` does not combine with `--node-id` either (exit 2); set policies
+  with `set_policy`, which goes through the log.
 
 ## Dev and test mode
 

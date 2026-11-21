@@ -21,6 +21,8 @@ use tokio::net::{TcpListener, TcpStream};
 use crate::{Node, Raft, TypeConfig};
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(2);
+/// A snapshot is the whole state in one message, so it gets longer.
+const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Serialize, Deserialize)]
 enum Rpc {
@@ -126,7 +128,12 @@ impl TcpLink {
     /// One request, one response. Any failure drops the connection so the next
     /// call reconnects.
     async fn call(&mut self, rpc: &Rpc) -> Result<Resp, Unreachable<TypeConfig>> {
-        let r = tokio::time::timeout(RPC_TIMEOUT, self.call_inner(rpc)).await;
+        let limit = if matches!(rpc, Rpc::Snapshot { .. }) {
+            SNAPSHOT_TIMEOUT
+        } else {
+            RPC_TIMEOUT
+        };
+        let r = tokio::time::timeout(limit, self.call_inner(rpc)).await;
         match r {
             Ok(Ok(resp)) => Ok(resp),
             Ok(Err(e)) => {

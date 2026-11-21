@@ -773,6 +773,11 @@ async fn main() {
         }
     };
     if opts.node_id.is_some() {
+        if opts.policy.is_some() {
+            // Not replicated yet: each node would load its own copy.
+            eprintln!("dibsd: --policy does not combine with --node-id; use set_policy");
+            std::process::exit(2);
+        }
         let hub = Arc::new(Mutex::new(Hub {
             boot: now_ms(),
             ..Default::default()
