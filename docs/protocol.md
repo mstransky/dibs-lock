@@ -23,7 +23,7 @@ A reply is always written before the events it caused.
 | `outcome` | `idempotency_key` | `outcome{outcome}` (`null` if unknown/expired) |
 | `watch` | `key`, `since?` (last event `seq` seen) | `ok` · `gap{seq}` |
 | `unwatch` | `key` | `ok` |
-| `ping` | – | `ok{now}`; on a cluster node also `role` (`leader` once serving, else `follower`) and `leader` (client address or `null`) |
+| `ping` | – | `ok{now}`; on a cluster node also `role` (`leader` only while it leads and a quorum acknowledged it within the last 1.5 s, else `follower`) and `leader` (client address or `null`) |
 | `advance` | `to` (ms) | `ok{now}` · `error` (`bad_request`); test-only, see below |
 
 `watch` subscribes the connection. With `since`, the server then writes every
@@ -99,7 +99,9 @@ protocol to every node; the differences:
 - `error{code:"unavailable"}` means the log did not confirm the command (the
   leader changed mid-write). It may or may not have been applied: read `status`
   or `outcome` before retrying, and treat it as unavailable to the governed
-  write (fail closed).
+  write (fail closed). A write the log has not confirmed within 3 s is answered
+  `unavailable` too; a leader cut off from its quorum answers it at once and
+  reports `role: follower`, `leader: null` in `ping`.
 - **Reads** (`status`, `status_many`, `outcome`, `watch`) are answered by the
   node you ask from its own state; a follower may lag the leader slightly
   (stale, the default).

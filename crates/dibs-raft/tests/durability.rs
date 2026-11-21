@@ -206,3 +206,51 @@ async fn snapshot_and_purge_bound_the_journal() {
     raft.shutdown().await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A torn tail is cut off on open. Writes made after it, and the vote, survive
+/// the next restart too (they used to be glued onto the torn line and lost).
+#[tokio::test]
+async fn writes_after_a_torn_tail_survive_another_restart() {
+    let dir = std::env::temp_dir().join(format!("dibs-raft-torn-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let tear = |bytes: &[u8]| {
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(dir.join("raft.log"))
+            .unwrap()
+            .write_all(bytes)
+            .unwrap();
+    };
+
+    let (raft, _sm) = start(&dir, true, true).await;
+    raft.client_write(Request::new(acquire("a", "alice"), 100))
+        .await
+        .unwrap();
+    raft.shutdown().await.unwrap();
+
+    // First tear ends inside a multibyte character, so it is not valid UTF-8.
+    tear(b"{\"Entry\":{\"x\":\"\xc5");
+    let (raft, _sm) = start(&dir, true, false).await;
+    raft.client_write(Request::new(acquire("b", "bob"), 200))
+        .await
+        .unwrap();
+    raft.shutdown().await.unwrap();
+
+    let (raft, sm) = start(&dir, true, false).await;
+    for k in ["a", "b"] {
+        let owner = sm
+            .read(|e| e.status(k).and_then(|r| r.owner.is_some().then_some(())))
+            .await;
+        assert!(owner.is_some(), "{k} lost after the second restart");
+    }
+    raft.shutdown().await.unwrap();
+
+    // Damage in the middle of the file is an error, not silent loss.
+    let path = dir.join("raft.log");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let mut lines: Vec<&str> = text.lines().collect();
+    lines.insert(2, "garbage");
+    std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+    assert!(LogStore::open(&dir, true).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}

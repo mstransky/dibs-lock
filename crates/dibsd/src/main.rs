@@ -10,6 +10,7 @@ use dibs_core::{wants, Command, Config, Engine, Event, Millis, Policy};
 use dibs_raft::openraft::async_runtime::watch::WatchReceiver;
 use dibs_raft::openraft::errors::{ClientWriteError, LinearizableReadError, RaftError};
 use dibs_raft::openraft::impls::ProgressResponder;
+use dibs_raft::openraft::Instant;
 use dibs_raft::openraft::ReadPolicy;
 use dibs_raft::{
     serve_peers, LogStore, Node, NodeId, Origin, Raft, Request, Response, StateMachine, TcpNetwork,
@@ -180,25 +181,75 @@ fn write_error(id: &Value, e: Option<&ClientWriteError<dibs_raft::TypeConfig>>) 
     .to_string()
 }
 
-async fn propose_loop(raft: Raft, mut rx: UnboundedReceiver<Proposal>) {
+/// How long a client waits for a write to be committed and applied. A leader
+/// that lost its quorum keeps entries it appended pending until the partition
+/// heals; the client is told `unavailable` instead of waiting for that.
+const WRITE_DEADLINE: Duration = Duration::from_secs(3);
+
+/// A leader whose last quorum acknowledgement is older than this is treated as
+/// stranded: it still thinks it leads, but nothing it writes can commit.
+const QUORUM_FRESH: Duration = Duration::from_millis(1_500);
+
+/// `Some(true)` if this node leads with a quorum that acknowledged recently,
+/// `Some(false)` if it leads but the quorum has gone quiet, `None` if it does
+/// not lead (or has not yet heard from a quorum).
+fn leader_has_quorum(
+    m: &dibs_raft::openraft::RaftMetrics<dibs_raft::TypeConfig>,
+    single_node: bool,
+) -> Option<bool> {
+    if !m.state.is_leader() {
+        return None;
+    }
+    if single_node {
+        return Some(true);
+    }
+    m.last_quorum_acked
+        .as_ref()
+        .map(|t| t.elapsed() < QUORUM_FRESH)
+}
+
+async fn propose_loop(
+    hub: Arc<Mutex<Hub>>,
+    raft: Raft,
+    single: bool,
+    mut rx: UnboundedReceiver<Proposal>,
+) {
     while let Some(p) = rx.recv().await {
         let Some((tx, id)) = p.reply else {
             let _ = raft.client_write_ff(p.req, None).await;
             continue;
         };
+        // A stranded leader would take the entry and never commit it.
+        let stranded = {
+            let m = raft.metrics().borrow_watched().clone();
+            leader_has_quorum(&m, single) == Some(false)
+        };
+        let origin = p.req.origin.clone();
         let (resp, done) = ProgressResponder::complete_only();
-        if raft.client_write_ff(p.req, Some(resp)).await.is_err() {
+        if stranded || raft.client_write_ff(p.req, Some(resp)).await.is_err() {
             let _ = tx.send(write_error(&id, None));
             continue;
         }
+        let hub = hub.clone();
         tokio::spawn(async move {
-            match done.await {
+            match tokio::time::timeout(WRITE_DEADLINE, done).await {
                 // Applied: the hook already sent the reply.
-                Ok(Ok(_)) => {}
-                Ok(Err(e)) => {
+                Ok(Ok(Ok(_))) => {}
+                Ok(Ok(Err(e))) => {
                     let _ = tx.send(write_error(&id, Some(&e)));
                 }
+                Ok(Err(_)) => {
+                    let _ = tx.send(write_error(&id, None));
+                }
                 Err(_) => {
+                    // Still pending: answer now, and drop the reply the hook
+                    // would send if the entry commits later.
+                    if let Some(o) = origin {
+                        hub.lock()
+                            .unwrap()
+                            .abandoned
+                            .insert((o.conn, o.id.to_string()));
+                    }
                     let _ = tx.send(write_error(&id, None));
                 }
             }
@@ -223,6 +274,9 @@ struct Hub {
     /// Holding, waiting or `watch` removes the entry: that connection hears
     /// every event.
     viewer_only: HashMap<(String, ConnId), Vec<String>>,
+    /// Cluster: writes answered `unavailable` after their deadline, as
+    /// `(conn, request id)`. If one commits later its reply is not sent.
+    abandoned: HashSet<(ConnId, String)>,
 }
 
 impl Hub {
@@ -308,6 +362,7 @@ impl Hub {
 
     fn drop_conn(&mut self, conn: ConnId) {
         self.conns.remove(&conn);
+        self.abandoned.retain(|(c, _)| *c != conn);
         self.viewer_only.retain(|(_, c), _| *c != conn);
         self.subs.retain(|_, set| {
             set.remove(&conn);
@@ -333,10 +388,18 @@ impl Hub {
                     // Who leads, as this node sees it (clients and probes use it).
                     let m = c.raft.metrics().borrow_watched().clone();
                     let leader = m.current_leader;
-                    // "leader" only once the node is serving as one.
-                    let serving = leader == Some(c.me) && m.state.is_leader();
+                    // "leader" only while it serves: it leads and a quorum has
+                    // acknowledged it recently. A leader cut off from its quorum
+                    // says "follower" with no leader, so clients look elsewhere.
+                    let serving = leader == Some(c.me)
+                        && leader_has_quorum(&m, c.peers.len() == 1) == Some(true);
+                    let hint = if leader == Some(c.me) && !serving {
+                        None
+                    } else {
+                        leader
+                    };
                     r["role"] = json!(if serving { "leader" } else { "follower" });
-                    r["leader"] = json!(leader.and_then(|l| c.peers.get(&l)).map(|n| &n.client));
+                    r["leader"] = json!(hint.and_then(|l| c.peers.get(&l)).map(|n| &n.client));
                 }
                 r
             }
@@ -617,8 +680,16 @@ async fn start_cluster(hub: &Arc<Mutex<Hub>>, opts: &Opts) {
                 .as_ref()
                 .filter(|o| o.node == me && o.boot == boot)
             {
+                // A connection that closed before its command applied has no
+                // subscription to make and nobody to reply to.
+                if !h.conns.contains_key(&o.conn) {
+                    h.publish(&resp.events);
+                    return;
+                }
                 h.subscribe_for(&req.cmd, o.conn);
-                if let Some(tx) = h.conns.get(&o.conn) {
+                if h.abandoned.remove(&(o.conn, o.id.to_string())) {
+                    // The client was already told `unavailable`.
+                } else if let Some(tx) = h.conns.get(&o.conn) {
                     let mut r = serde_json::to_value(&resp.reply).expect("replies serialize");
                     r["id"] = o.id.clone();
                     let _ = tx.send(r.to_string());
@@ -657,7 +728,12 @@ async fn start_cluster(hub: &Arc<Mutex<Hub>>, opts: &Opts) {
         sm,
         propose: propose.clone(),
     });
-    tokio::spawn(propose_loop(raft.clone(), rx));
+    tokio::spawn(propose_loop(
+        hub.clone(),
+        raft.clone(),
+        opts.peers.len() == 1,
+        rx,
+    ));
 
     let peer_addr = &opts.peers[&me].addr;
     let listener = TcpListener::bind(peer_addr)

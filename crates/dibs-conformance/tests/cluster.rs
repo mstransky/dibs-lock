@@ -410,6 +410,53 @@ fn no_quorum_refuses_writes_keeps_reads_then_resumes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The leader itself loses both followers. It still believes it leads, but it
+/// must stop saying so, and a write sent to it gets `unavailable` within the
+/// deadline instead of hanging.
+#[test]
+fn stranded_leader_stops_claiming_leadership_and_refuses_writes() {
+    let dir = std::env::temp_dir().join(format!("dibs-stranded-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut c = Cluster::start(&dir, false);
+    let actor = |id: &str| json!({"id": id, "kind": "human"});
+    let acquire = |id: i64, who: &str| json!({"id": id, "op":"acquire", "key":"k", "actor": actor(who), "window_ms": 600000});
+    let (leader, a) = c.write(acquire(1, "alice"), Duration::from_secs(20));
+    assert_eq!(a["result"], "owner", "{a}");
+
+    for i in 0..3 {
+        if i != leader {
+            c.members[i] = None;
+        }
+    }
+    let l = c.members[leader].as_ref().unwrap();
+
+    // A write in flight at the moment the quorum goes away is answered.
+    let t = Instant::now();
+    let r = l.call(&acquire(2, "bob")).expect("an answer, not a hang");
+    assert_eq!(r["result"], "error", "{r}");
+    assert!(
+        ["unavailable", "not_leader"].contains(&r["code"].as_str().unwrap()),
+        "{r}"
+    );
+    assert!(t.elapsed() < Duration::from_secs(6), "slow refusal: {r}");
+
+    // Once the quorum has been silent a while it no longer reports itself leader.
+    let start = Instant::now();
+    loop {
+        let p = l.call(&json!({"id":3,"op":"ping"})).unwrap();
+        if p["role"] == "follower" {
+            assert!(p["leader"].is_null(), "{p}");
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(8),
+            "still leader: {p}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// With a snapshot every 20 entries the journals stay small, and restarting
 /// the whole cluster brings every claim back from snapshot plus journal.
 #[test]

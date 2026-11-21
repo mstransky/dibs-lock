@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, Write};
 use std::ops::RangeBounds;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -71,13 +71,40 @@ impl LogStore {
         let path = dir.join("raft.log");
         let mut inner = Inner::default();
         if path.exists() {
-            for line in BufReader::new(File::open(&path)?).lines() {
-                let line = line?;
-                // A torn final line from a crash is dropped, never half-applied.
-                let Ok(rec) = serde_json::from_str::<Rec>(&line) else {
+            // Bytes, not lines: a tear can fall inside a multibyte character.
+            let bytes = std::fs::read(&path)?;
+            let mut good = 0;
+            let mut lines = bytes.split_inclusive(|b| *b == b'\n');
+            for line in lines.by_ref() {
+                // A record counts only if complete: ends in a newline and parses.
+                let rec = line
+                    .strip_suffix(b"\n")
+                    .and_then(|l| serde_json::from_slice::<Rec>(l).ok());
+                let Some(rec) = rec else {
+                    // The torn tail of a crash. If a valid record follows, this
+                    // is damage in the middle of the file, not a tear: refuse
+                    // to throw away what comes after it.
+                    let more = lines.any(|l| {
+                        l.strip_suffix(b"\n")
+                            .is_some_and(|l| serde_json::from_slice::<Rec>(l).is_ok())
+                    });
+                    if more {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!("{}: corrupt record at byte {good}", path.display()),
+                        ));
+                    }
                     break;
                 };
                 inner.replay(rec);
+                good += line.len();
+            }
+            if good < bytes.len() {
+                // Cut the tail off, or the next append would be glued onto it
+                // and lost, with its fsync, at the following restart.
+                let f = OpenOptions::new().write(true).open(&path)?;
+                f.set_len(good as u64)?;
+                f.sync_all()?;
             }
         }
         let file = OpenOptions::new().create(true).append(true).open(&path)?;
