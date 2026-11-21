@@ -15,9 +15,47 @@ write path has no version check, add one first.
 | `dibsd` server, `--dev` test mode | ready |
 | `dibs` CLI (`status`, `watch`, `acquire --hold`, ...) | ready |
 | .NET client `dibs-lock` (`HoldAsync`, `ObserveAsync`, `StatusAsync`, `StatusManyAsync`, `OutcomeAsync`) | ready, see [sdk/dotnet/README.md](../sdk/dotnet/README.md) |
-| EF Core interceptor, web middleware (`AddDibs` / `.WithDibs`), `DibsTestServer` | planned ([roadmap](roadmap.md) M4) |
+| ASP.NET web middleware `dibs-lock-aspnetcore` (`AddDibs`, `.WithDibs`, `.WithDibsRead`, shadow mode), sample in [examples/notes-api](../examples/notes-api/) | ready, see section A |
+| EF Core interceptor, `DibsTestServer` | planned ([roadmap](roadmap.md) M4) |
 | UTCP manual for agents (`utcp/dibs-manual.json`, tools over the `dibs` CLI, [ADR 0007](decisions/0007-utcp-manual-over-cli.md)) | ready, checked with the Python `utcp` client. Allow the `cli` protocol and set `<manual name>_DIBS_ADDR` |
 | Java, TypeScript, Python clients | planned. Until then, speak the [wire protocol](protocol.md) or shell out to `dibs --hold` |
+
+## A. Fastest path: ASP.NET middleware
+
+For an ASP.NET minimal API this is the whole integration: one line at startup
+and one line per governed write endpoint. The working example is
+[examples/notes-api](../examples/notes-api/app/Program.cs).
+
+```csharp
+builder.Services.AddDibs(o => o.Endpoints = ["dibsd-host:7878"]);   // startup
+
+app.MapPut("/notes/{id}", Save).WithDibs("note/{id}");              // per write endpoint
+app.MapGet("/notes/{id}", Load).WithDibsRead("note/{id}");          // per read endpoint
+```
+
+What you get, without touching the handlers:
+
+- A write whose key is held by someone else answers `423 Locked` with
+  `{error, key, owner, expires_in_ms, queue_depth, retry_after_ms}` and a
+  `Retry-After` header. The request never queues (use
+  `.WithDibs("note/{id}", o => o.Queue = true)` to wait instead).
+- A read returns its JSON object plus `dibs: {available, held, owner, queue, viewers}`.
+- With dibsd unreachable, writes answer `503` (fail closed); reads still work
+  with `dibs.available = false`.
+- The caller is the signed-in user, else the `X-Dibs-Actor` header (kind from
+  `X-Dibs-Actor-Kind`); override with `o.Actor = http => ...`.
+- Your version check stays in the handler. Report what you committed with
+  `http.ReportDibsChange(version, "field")` to send it with the release.
+
+Try it without risk first: `o.Mode = DibsMode.Shadow` never blocks. It logs
+"would have been refused" and counts it in `DibsStats.WouldBlock` (also meter
+`Dibs.AspNetCore`, counter `dibs.would_block`). Switch to enforce when the
+numbers look right.
+
+Check: start `dibsd --dev`, `PUT` a note from two clients while one holds
+`dibs acquire note/1 --actor bob --hold`; the second gets `423` naming bob.
+The rest of this page covers the key choice and the lower-level `hold` API for
+code that is not a web endpoint.
 
 ## 1. Pick the key
 

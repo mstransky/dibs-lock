@@ -8,7 +8,8 @@ public sealed record DibsActor(string Id, string Kind, string? Principal = null)
 public sealed record DibsChange(string Version, string[] Fields);
 
 /// <summary>Reply to acquire / renew / observe. Position (1-based: 1 = next in line) is only set for "queued".</summary>
-public sealed record DibsClaim(string Result, long Token, long ExpiresAt, int Position);
+public sealed record DibsClaim(string Result, long Token, long ExpiresAt, int Position,
+    DibsActor? Owner = null, long ExpiresInMs = 0, int QueueDepth = 0);
 
 public enum LeaseClass { Long, Short }
 
@@ -30,6 +31,11 @@ public sealed record HoldOptions
     public Action<int>? OnQueued { get; init; }
     /// <summary>Idempotency key for the release; generated when null.</summary>
     public string? IdempotencyKey { get; init; }
+    /// <summary>
+    /// true (default): join the queue when the key is taken. false: "try" mode,
+    /// throw <see cref="DibsBusyException"/> instead and leave no claim behind.
+    /// </summary>
+    public bool Queue { get; init; } = true;
 }
 
 public sealed record DibsClientOptions
@@ -77,5 +83,16 @@ public sealed class DibsProtocolException(string code, string? message = null)
 
 /// <summary>No connection to a Dibs server (fail closed, design rule 10).</summary>
 public sealed class DibsUnavailableException(string message, Exception? inner = null) : DibsException(message, inner);
+
+/// <summary>The key is taken and the caller asked not to queue (<see cref="HoldOptions.Queue"/> = false).</summary>
+public sealed class DibsBusyException(string key, DibsActor? owner, long expiresInMs, int queueDepth)
+    : DibsException($"'{key}' is held by {owner?.Id ?? "someone"}")
+{
+    public string Key { get; } = key;
+    public DibsActor? Owner { get; } = owner;
+    /// <summary>Rest of the owner's current lease.</summary>
+    public long ExpiresInMs { get; } = expiresInMs;
+    public int QueueDepth { get; } = queueDepth;
+}
 
 public sealed class DibsWaitTimeoutException(string key) : DibsException($"timed out waiting for '{key}'");

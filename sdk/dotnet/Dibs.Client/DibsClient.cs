@@ -228,10 +228,12 @@ public sealed class DibsClient : IDibsClient
         try
         {
             // Re-acquire by the same actor is a pure retry, so one retry after a drop is safe.
-            try { claim = await CallAsync(c => c.AcquireAsync(key, actor, windowMs, cls, o.Intent, urg, wait.Token), o.Window, wait.Token); }
-            catch (DibsUnavailableException) { claim = await CallAsync(c => c.AcquireAsync(key, actor, windowMs, cls, o.Intent, urg, wait.Token), o.Window, wait.Token); }
+            try { claim = await CallAsync(c => c.AcquireAsync(key, actor, windowMs, cls, o.Intent, urg, wait.Token, o.Queue), o.Window, wait.Token); }
+            catch (DibsUnavailableException) { claim = await CallAsync(c => c.AcquireAsync(key, actor, windowMs, cls, o.Intent, urg, wait.Token, o.Queue), o.Window, wait.Token); }
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new DibsWaitTimeoutException(key); }
+
+        if (claim.Result == "busy") throw new DibsBusyException(key, claim.Owner, claim.ExpiresInMs, claim.QueueDepth);
 
         var lease = new Lease(this, key, claim.Token, o.Window, o.IdempotencyKey ?? Guid.NewGuid().ToString("N"), o.OnQueued);
         _leases[claim.Token] = lease;

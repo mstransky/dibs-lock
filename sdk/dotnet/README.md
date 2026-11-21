@@ -25,4 +25,11 @@ Also: `HoldAsync(key, opts, async lease => {...}, ct)`, `StatusAsync`, `StatusMa
 `OutcomeAsync`. Errors: `DibsUnavailableException` (fail closed), `DibsWaitTimeoutException`,
 `DibsProtocolException.Code`. `DibsConnection` is the thin wire client underneath.
 
+Try mode: `new HoldOptions { Queue = false }` throws `DibsBusyException` (owner, `ExpiresInMs`,
+`QueueDepth`) instead of joining the queue.
+
+**Web apps:** `Dibs.AspNetCore` (`dibs-lock-aspnetcore`) wraps all of this as `AddDibs` plus
+`.WithDibs("note/{id}")` per endpoint; see [docs/integrate.md](../../docs/integrate.md) section A and
+[examples/notes-api](../../examples/notes-api/).
+
 Tests: `cargo build -p dibsd`, then `dotnet test Dibs.Client.Tests` (starts a private copy of `target/debug/dibsd`).

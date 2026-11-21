@@ -65,6 +65,18 @@ public class ClientTests : IClassFixture<ServerFixture>
     }
 
     [Fact]
+    public async Task Try_mode_throws_busy_with_the_owner_and_leaves_no_queue_entry()
+    {
+        var key = Key();
+        await using var a = await NewClient("a");
+        await using var b = await NewClient("b");
+        await using var first = await a.HoldAsync(key, Opts());
+        var busy = await Assert.ThrowsAsync<DibsBusyException>(() => b.HoldAsync(key, Opts() with { Queue = false }));
+        Assert.Equal("a", busy.Owner?.Id);
+        Assert.Equal(0, QueueLength(await a.StatusAsync(key)));
+    }
+
+    [Fact]
     public async Task Callback_form_releases_in_finally()
     {
         var key = Key();

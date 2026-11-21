@@ -1,0 +1,31 @@
+using System.Collections.Concurrent;
+using Dibs.AspNetCore;
+
+var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddDibs(o => o.Endpoints = [builder.Configuration["Dibs:Endpoint"] ?? "127.0.0.1:7878"]);   // 1 startup line
+var app = builder.Build();
+
+var notes = new ConcurrentDictionary<string, Note>();
+
+app.MapGet("/notes/{id}", (string id) => notes.TryGetValue(id, out var n) ? Results.Ok(n) : Results.NotFound())
+    .WithDibsRead("note/{id}");                                                      // reads gain a "dibs" block
+
+app.MapPut("/notes/{id}", (string id, NoteBody body, HttpContext http) =>
+    {
+        // Your own version check stays: Dibs never replaces it.
+        var have = notes.TryGetValue(id, out var cur) ? cur.Version : 0;
+        if (!int.TryParse(http.Request.Headers.IfMatch.ToString().Trim('"'), out var sent)) return Results.StatusCode(428);
+        if (sent != have) return Results.Conflict(new { error = "version_conflict", have });
+        var next = new Note(id, body.Text, have + 1);
+        notes[id] = next;
+        http.ReportDibsChange(next.Version.ToString(), "text");
+        return Results.Ok(next);
+    })
+    .WithDibs("note/{id}");                                                          // 1 line per governed endpoint
+
+app.Run();
+
+record Note(string Id, string Text, int Version);
+record NoteBody(string Text);
+
+public partial class Program;

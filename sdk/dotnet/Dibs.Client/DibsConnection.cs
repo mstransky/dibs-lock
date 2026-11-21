@@ -117,11 +117,18 @@ public sealed class DibsConnection : IAsyncDisposable
         r.GetProperty("result").GetString()!,
         r.TryGetProperty("token", out var t) ? t.GetInt64() : 0,
         r.TryGetProperty("expires_at", out var e) ? e.GetInt64() : 0,
-        r.TryGetProperty("position", out var p) ? p.GetInt32() : 0);
+        r.TryGetProperty("position", out var p) ? p.GetInt32() : 0,
+        r.TryGetProperty("owner", out var o) && o.ValueKind == JsonValueKind.Object
+            ? new DibsActor(o.GetProperty("id").GetString() ?? "", o.GetProperty("kind").GetString() ?? "",
+                o.TryGetProperty("principal", out var pr) ? pr.GetString() : null)
+            : null,
+        r.TryGetProperty("expires_in_ms", out var ei) ? ei.GetInt64() : 0,
+        r.TryGetProperty("queue_depth", out var qd) ? qd.GetInt32() : 0);
 
-    /// <summary>Owner, or queued (then await <see cref="GrantedAsync"/>).</summary>
+    /// <summary>Owner, or queued (then await <see cref="GrantedAsync"/>), or with <c>wait: false</c> busy.</summary>
     public async Task<DibsClaim> AcquireAsync(string key, DibsActor actor, int windowMs,
-        string cls = "long", string[]? intent = null, string urgency = "normal", CancellationToken ct = default)
+        string cls = "long", string[]? intent = null, string urgency = "normal", CancellationToken ct = default,
+        bool wait = true)
     {
         var req = new JsonObject
         {
@@ -129,6 +136,7 @@ public sealed class DibsConnection : IAsyncDisposable
             ["window_ms"] = windowMs, ["class"] = cls,
         };
         if (urgency != "normal") req["urgency"] = urgency;
+        if (!wait) req["wait"] = false;
         if (intent is not null) req["intent"] = Strings(intent);
         return Claim(await RequestAsync(req, ct));
     }

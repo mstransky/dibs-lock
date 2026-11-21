@@ -254,7 +254,7 @@ try: one obvious way to do each thing, defaults that need no config, errors that
 say what to do next, and a check that fails loudly when a step is missing.
 Items 9-12 are the agent-specific work; 1-8 also count towards it.
 
-1. **Web middleware is the product** (the M4 item, pulled forward and built
+1. **Web middleware is the product** ✅ (.NET: `sdk/dotnet/Dibs.AspNetCore`, sample `examples/notes-api`, `integrate.md` section A; the M4 item, pulled forward and built
    before the other SDKs). One `AddDibs(...)` at startup and one
    `.WithDibs(key: "note/{id}")` per governed endpoint, nothing else.
    *Done when:* a sample API gains locking, `423` responses and `dibs` read
