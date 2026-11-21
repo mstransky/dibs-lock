@@ -79,7 +79,12 @@ Goal: an agent can wire Dibs into an unfamiliar codebase from the docs alone.
    against `dibsd --dev` using only the manual. *(Verified by our own
    expansion test and by the real Python client, `utcp/check_with_client.py`.)*
 
-## M3 — HA (Raft)
+## M3 — HA (Raft) ✅
+
+Server side complete. What remains is client-side and tracked in M4: SDKs follow
+`not_leader{leader}` and map `unavailable` to `DibsUnavailable`. Known limits:
+static membership, one tick log entry per 200 ms, and no snapshot streaming
+(see M6).
 
 0. **Decide the HA approach** ✅ — [ADR 0008](decisions/0008-ha-approach.md):
    embedded Raft (openraft), log flush on by default, `--no-flush` option for
@@ -112,8 +117,9 @@ Goal: an agent can wire Dibs into an unfamiliar codebase from the docs alone.
    *Done when:* 3-node cluster on one machine; kill leader during 20-way
    acquire/release load → new leader within 2 s, no token granted to two
    owners, no grant lost after commit (checked by a test harness).
-2. **Client leader routing** — followers reply `not_leader{leader}` ✅ (server);
-   the `dibs` CLI and SDKs following it is open (M4).
+2. **Client leader routing** ✅ (server and `dibs` CLI) — followers reply
+   `not_leader{leader}`; the CLI takes a list of addresses and follows the
+   leader. SDKs following it is M4.
 3. **Linearizable vs stale reads** ✅ — `"consistent":true` on `status`,
    `status_many`, `outcome` (Raft ReadIndex on the leader, `not_leader` from a
    follower); default is a local, possibly stale read. Fixture
