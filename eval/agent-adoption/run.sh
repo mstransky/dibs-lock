@@ -27,8 +27,8 @@ if [ "$ARM" != baseline ]; then
   else
     prompt="$(cat "$HERE/prompts/common.md" "$HERE/prompts/$ARM.md" | sed "s#__DIBS_PORT__#$DIBS_PORT#g;s#__DIBS_SDK__#$DIBS_SDK#g;s#__DIBS_DOCS__#$DIBS_DOCS#g")"
     [ "$ARM" = dibs ] && { "$ROOT/target/debug/dibsd" --dev --listen "127.0.0.1:$DIBS_PORT" >/dev/null 2>&1 & PIDS+=($!); sleep 1; }
-    (cd "$WORK" && claude -p "$prompt" --permission-mode acceptEdits --output-format json --max-turns 40 > "$WORK/agent.json" 2>"$WORK/agent.err") || true
-    steps=$(python -c "import json,sys;print(json.load(open('$WORK/agent.json')).get('num_turns',0))" 2>/dev/null || echo 0)
+    (cd "$WORK" && claude -p "$prompt" --permission-mode acceptEdits --allowedTools "Bash(dotnet:*)" --add-dir "$DIBS_SDK" --add-dir "$DIBS_DOCS" --output-format json --max-turns 40 > "$WORK/agent.json" 2>"$WORK/agent.err") || true
+    steps=$(python -c "import json,sys;print(json.load(open(sys.argv[1])).get('num_turns',0))" "$(cygpath -w "$WORK/agent.json" 2>/dev/null || echo "$WORK/agent.json")" 2>/dev/null || echo 0)
   fi
 fi
 if [ "$ARM" = dibs ] && [ "$REF" = 1 ]; then
