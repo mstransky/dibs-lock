@@ -1,5 +1,5 @@
 //! Node-to-node transport: one JSON line per request and per response over a
-//! persistent TCP connection. Peers are addressed by `BasicNode::addr`.
+//! persistent TCP connection. Peers are addressed by `Node::addr`.
 
 use std::future::Future;
 use std::io::Cursor;
@@ -13,12 +13,12 @@ use openraft::raft::{
     AppendEntriesRequest, AppendError, AppendResult, SnapshotResponse, StreamAppendError,
     VoteRequest, VoteResponse,
 };
-use openraft::{BasicNode, OptionalSend};
+use openraft::OptionalSend;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
-use crate::{Raft, TypeConfig};
+use crate::{Node, Raft, TypeConfig};
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -109,7 +109,7 @@ pub struct TcpNetwork;
 impl RaftNetworkFactory<TypeConfig> for TcpNetwork {
     type Network = TcpLink;
 
-    async fn new_client(&mut self, _target: u64, node: &BasicNode) -> TcpLink {
+    async fn new_client(&mut self, _target: u64, node: &Node) -> TcpLink {
         TcpLink {
             addr: node.addr.clone(),
             conn: None,

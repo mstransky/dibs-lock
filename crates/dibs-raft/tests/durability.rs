@@ -5,8 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dibs_core::{Actor, ActorKind, Command, Config, Reply, Urgency, WorkClass};
-use dibs_raft::{LogStore, NetworkFactory, Raft, Request, Router, StateMachine};
-use openraft::BasicNode;
+use dibs_raft::{LogStore, NetworkFactory, Node as Member, Raft, Request, Router, StateMachine};
 
 fn acquire(key: &str, who: &str) -> Command {
     Command::Acquire {
@@ -42,7 +41,7 @@ async fn start(dir: &std::path::Path, flush: bool, init: bool) -> (Raft, StateMa
     .unwrap();
     if init {
         raft.initialize(
-            [(1, BasicNode::new("n1"))]
+            [(1, Member::new("n1", ""))]
                 .into_iter()
                 .collect::<std::collections::BTreeMap<_, _>>(),
         )
@@ -64,10 +63,7 @@ async fn restart_keeps_claims(flush: bool) {
 
     let (raft, _sm) = start(&dir, flush, true).await;
     let Reply::Owner { token: t1, .. } = raft
-        .client_write(Request {
-            cmd: acquire("k", "alice"),
-            now: 100,
-        })
+        .client_write(Request::new(acquire("k", "alice"), 100))
         .await
         .unwrap()
         .data
@@ -94,10 +90,7 @@ async fn restart_keeps_claims(flush: bool) {
         .await;
     assert_eq!(owner, Some(("alice".to_string(), t1)));
     let Reply::Queued { token: t2, .. } = raft
-        .client_write(Request {
-            cmd: acquire("k", "bob"),
-            now: 200,
-        })
+        .client_write(Request::new(acquire("k", "bob"), 200))
         .await
         .unwrap()
         .data

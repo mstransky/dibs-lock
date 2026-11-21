@@ -86,14 +86,25 @@ Goal: an agent can wire Dibs into an unfamiliar codebase from the docs alone.
    lower write latency (risk: loss of recent grants if two of three nodes lose
    power together). Three nodes across availability zones of one region.
 
-1. **Raft integration** (openraft, latest stable). `Command` = log entry;
-   leader stamps `now`; leader proposes `Tick` every `tick_ms`. Log + snapshot
-   on local disk (`--data`); `--no-flush` acknowledges on majority-in-memory. Static membership from `--peers` first; dynamic
-   membership later.
+1. **Raft integration** (openraft 0.10) — `crates/dibs-raft`; wired into
+   `dibsd --node-id N --peers ... --data DIR [--no-flush]`, see protocol.md
+   "Cluster". `Command` = log entry; the leader stamps `now` and applies
+   `max(now, last applied now)`; the leader proposes a `Tick` every
+   `max(tick_ms, 200)`. Log on local disk with fsync by default; `--no-flush`
+   acknowledges on majority-in-memory (votes are always fsynced). Static
+   membership from `--peers`; dynamic membership later.
+   *Done:* in-process and TCP clusters, restart with both flush modes, and
+   `crates/dibs-conformance/tests/cluster.rs` (three `dibsd` processes, leader
+   killed, new leader in about 1.5 s with claims, queue and increasing tokens
+   intact).
+   *Still open:* the raft journal is never compacted and the state machine
+   snapshot is not persisted, so a restart replays the whole journal; the
+   20-way load version of the done-when check below.
    *Done when:* 3-node cluster on one machine; kill leader during 20-way
    acquire/release load → new leader within 2 s, no token granted to two
    owners, no grant lost after commit (checked by a test harness).
-2. **Client leader routing** — followers reply `not_leader{leader}`; SDKs follow.
+2. **Client leader routing** — followers reply `not_leader{leader}` ✅ (server);
+   the `dibs` CLI and SDKs following it is open (M4).
 3. **Linearizable vs stale reads** for `status`.
 4. **HA conformance fixtures** — the shared fixture runner gains a cluster
    mode: `not_leader{leader}` redirects, a client following the hint, and

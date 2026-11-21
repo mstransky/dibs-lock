@@ -77,7 +77,34 @@ table equal to the file at boot. New server flag: `--age-to-high-ms` (default
 300000).
 
 Error codes: `invalid_window`, `queue_full`, `unknown_token`, `not_owner`,
-`not_queued`, `nested_delegation`, `bad_request`.
+`not_queued`, `nested_delegation`, `bad_request`; on a cluster also
+`not_leader` and `unavailable` (next section).
+
+## Cluster
+
+`dibsd --node-id N --peers 1=PEER@CLIENT,2=PEER@CLIENT,3=PEER@CLIENT --data DIR`
+runs one node of a Raft cluster ([ADR 0008](decisions/0008-ha-approach.md)).
+`PEER` is the address nodes use among themselves, `CLIENT` the one clients
+connect to. `--no-flush` skips the fsync on the Raft log: a write is then
+acknowledged once a majority holds it in memory. Clients speak the same
+protocol to every node; the differences:
+
+- **Writes** (`acquire`, `renew`, `release`, `leave`, `delegate`, `observe`,
+  `reprioritize`, `set_policy`) are accepted only by the leader. A follower
+  replies `error{code:"not_leader", leader}` where `leader` is the leader's
+  client address, or `null` while no leader is known. Reconnect to `leader` and
+  resend.
+- `error{code:"unavailable"}` means the log did not confirm the command (the
+  leader changed mid-write). It may or may not have been applied: read `status`
+  or `outcome` before retrying, and treat it as unavailable to the governed
+  write (fail closed).
+- **Reads** (`status`, `status_many`, `outcome`, `watch`) are answered by the
+  node you ask from its own state; a follower may lag the leader slightly.
+  Reads that must be current go to the leader.
+- Claims and tokens are server state: they survive a leader change, and tokens
+  only increase across it. A renew or release made to the new leader with the
+  old token works.
+- `advance` (manual clock) is refused; `--dev` and `--node-id` do not combine.
 
 ## Dev and test mode
 
@@ -112,5 +139,4 @@ Times are Unix epoch milliseconds from the server clock.
 
 ## Planned (v1)
 
-Length-prefixed binary framing option for SDKs that want it, leader redirect
-(`error{code:"not_leader", leader}`) once Raft lands, auth token on connect.
+Length-prefixed binary framing option for SDKs that want it, auth token on connect.

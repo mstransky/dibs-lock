@@ -5,8 +5,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dibs_core::{Actor, ActorKind, Command, Config, Reply, Urgency, WorkClass};
-use dibs_raft::{LogStore, NetworkFactory, NodeId, Raft, Request, Router, StateMachine};
-use openraft::BasicNode;
+use dibs_raft::{
+    LogStore, NetworkFactory, Node as Member, NodeId, Raft, Request, Router, StateMachine,
+};
 
 struct Node {
     raft: Raft,
@@ -43,8 +44,8 @@ async fn cluster() -> (Router, BTreeMap<NodeId, Node>) {
         router.register(id, raft.clone());
         nodes.insert(id, Node { raft, sm });
     }
-    let members: BTreeMap<NodeId, BasicNode> = (1..=3)
-        .map(|id| (id, BasicNode::new(format!("n{id}"))))
+    let members: BTreeMap<NodeId, Member> = (1..=3)
+        .map(|id| (id, Member::new(format!("n{id}"), "")))
         .collect();
     nodes[&1].raft.initialize(members).await.unwrap();
     (router, nodes)
@@ -88,7 +89,7 @@ fn acquire(key: &str, who: &str) -> Command {
 
 async fn propose(node: &Node, cmd: Command, now: u64) -> Reply {
     node.raft
-        .client_write(Request { cmd, now })
+        .client_write(Request::new(cmd, now))
         .await
         .unwrap()
         .data
@@ -134,10 +135,7 @@ async fn follower_write_is_refused_with_the_leader_named() {
     let follower = nodes.keys().copied().find(|id| *id != leader).unwrap();
     let err = nodes[&follower]
         .raft
-        .client_write(Request {
-            cmd: acquire("k", "alice"),
-            now: 1,
-        })
+        .client_write(Request::new(acquire("k", "alice"), 1))
         .await
         .unwrap_err();
     let fwd = err.forward_to_leader().expect("forward to leader");

@@ -1,11 +1,17 @@
 //! `dibsd` — single-node server around `dibs-core`.
 //!
 //! Wire protocol: newline-delimited JSON over TCP (see `docs/protocol.md`).
-//! State lives in memory; a snapshot is written atomically to `--data` when it
-//! changed, and loaded on start. Raft replication (milestone 2) replaces the
-//! snapshot-only durability with a replicated log; the engine is unchanged.
+//! Single node: state lives in memory; a snapshot is written atomically to
+//! `--data` when it changed, and loaded on start.
+//! Cluster (`--node-id` + `--peers`): every command is a Raft log entry
+//! (ADR 0008); the engine is the same, driven by the replicated log.
 
 use dibs_core::{wants, Command, Config, Engine, Event, Millis, Policy};
+use dibs_raft::openraft::errors::ClientWriteError;
+use dibs_raft::openraft::impls::ProgressResponder;
+use dibs_raft::{
+    serve_peers, LogStore, Node, NodeId, Origin, Raft, Request, Response, StateMachine, TcpNetwork,
+};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -13,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 type ConnId = u64;
 
@@ -28,7 +34,25 @@ struct Opts {
     dev: bool,
     /// Test-only clock that moves only through the `advance` op (needs `dev`).
     manual_clock: bool,
+    /// Cluster: this node's id, every member (including this one), and whether
+    /// to skip fsync on the Raft log (ADR 0008).
+    node_id: Option<NodeId>,
+    peers: BTreeMap<NodeId, Node>,
+    no_flush: bool,
     config: Config,
+}
+
+/// `ID=PEER_ADDR@CLIENT_ADDR,...`
+fn parse_peers(spec: &str) -> Result<BTreeMap<NodeId, Node>, String> {
+    let mut m = BTreeMap::new();
+    for part in spec.split(',').filter(|p| !p.is_empty()) {
+        let bad = || format!("--peers: expected ID=PEER_ADDR@CLIENT_ADDR, got `{part}`");
+        let (id, rest) = part.split_once('=').ok_or_else(bad)?;
+        let (peer, client) = rest.split_once('@').ok_or_else(bad)?;
+        let id = id.parse::<NodeId>().map_err(|_| bad())?;
+        m.insert(id, Node::new(peer, client));
+    }
+    Ok(m)
 }
 
 fn parse_opts() -> Result<Opts, String> {
@@ -40,6 +64,9 @@ fn parse_opts() -> Result<Opts, String> {
         policy: None,
         dev: false,
         manual_clock: false,
+        node_id: None,
+        peers: BTreeMap::new(),
+        no_flush: false,
         config: Config::default(),
     };
     let mut listen_given = false;
@@ -55,6 +82,9 @@ fn parse_opts() -> Result<Opts, String> {
             "--dev" => o.dev = true,
             "--manual-clock" => o.manual_clock = true,
             "--data" => o.data = Some(val()?.into()),
+            "--node-id" => o.node_id = Some(num(val()?)?),
+            "--peers" => o.peers = parse_peers(&val()?)?,
+            "--no-flush" => o.no_flush = true,
             "--tick-ms" => o.tick_ms = num(val()?)?,
             "--snapshot-ms" => o.snapshot_ms = num(val()?)?,
             "--cutin-cap-ms" => o.config.cutin_cap_ms = num(val()?)?,
@@ -69,7 +99,8 @@ fn parse_opts() -> Result<Opts, String> {
                     "dibsd [--dev [--manual-clock]] [--listen ADDR] [--data DIR] [--tick-ms N] [--snapshot-ms N]\n      \
                      [--cutin-cap-ms N] [--outcome-ttl-ms N] [--max-queue N]\n      \
                      [--change-log-len N] [--change-log-ttl-ms N]\n      \
-                     [--age-to-high-ms N] [--policy FILE]"
+                     [--age-to-high-ms N] [--policy FILE]\n      \
+                     [--node-id N --peers ID=PEER@CLIENT,... --data DIR [--no-flush]]"
                 );
                 std::process::exit(0);
             }
@@ -78,6 +109,22 @@ fn parse_opts() -> Result<Opts, String> {
     }
     if o.manual_clock && !o.dev {
         return Err("--manual-clock is only allowed together with --dev".into());
+    }
+    if let Some(me) = o.node_id {
+        if o.dev {
+            return Err("--node-id (cluster) cannot be combined with --dev".into());
+        }
+        if o.data.is_none() {
+            return Err("a cluster node needs --data for its Raft log".into());
+        }
+        let Some(mine) = o.peers.get(&me) else {
+            return Err(format!("--peers must include this node (id {me})"));
+        };
+        if !listen_given {
+            o.listen = mine.client.clone();
+        }
+    } else if !o.peers.is_empty() || o.no_flush {
+        return Err("--peers and --no-flush need --node-id".into());
     }
     if o.dev {
         if o.data.is_some() {
@@ -97,9 +144,66 @@ fn now_ms() -> Millis {
         .unwrap_or(0)
 }
 
+/// One command on its way into the Raft log, in the order the hub saw it.
+struct Proposal {
+    req: Request,
+    /// Where to send an error if the log refuses it.
+    reply: Option<(UnboundedSender<String>, Value)>,
+}
+
+struct Cluster {
+    me: NodeId,
+    sm: StateMachine,
+    propose: UnboundedSender<Proposal>,
+}
+
+/// The reply for a command the log did not take. `not_leader` names the leader's
+/// client address when known; anything else is `unavailable`, and the caller
+/// must treat the outcome as unknown (fail closed).
+fn write_error(id: &Value, e: Option<&ClientWriteError<dibs_raft::TypeConfig>>) -> String {
+    match e {
+        Some(ClientWriteError::ForwardToLeader(f)) => {
+            let leader = f.leader_node.as_ref().map(|n| n.client.clone());
+            json!({"id": id, "result": "error", "code": "not_leader", "leader": leader})
+        }
+        _ => json!({"id": id, "result": "error", "code": "unavailable",
+            "message": "the command may or may not have been applied; check outcome"}),
+    }
+    .to_string()
+}
+
+async fn propose_loop(raft: Raft, mut rx: UnboundedReceiver<Proposal>) {
+    while let Some(p) = rx.recv().await {
+        let Some((tx, id)) = p.reply else {
+            let _ = raft.client_write_ff(p.req, None).await;
+            continue;
+        };
+        let (resp, done) = ProgressResponder::complete_only();
+        if raft.client_write_ff(p.req, Some(resp)).await.is_err() {
+            let _ = tx.send(write_error(&id, None));
+            continue;
+        }
+        tokio::spawn(async move {
+            match done.await {
+                // Applied: the hook already sent the reply.
+                Ok(Ok(_)) => {}
+                Ok(Err(e)) => {
+                    let _ = tx.send(write_error(&id, Some(&e)));
+                }
+                Err(_) => {
+                    let _ = tx.send(write_error(&id, None));
+                }
+            }
+        });
+    }
+}
+
 #[derive(Default)]
 struct Hub {
     engine: Engine,
+    cluster: Option<Cluster>,
+    /// Start time of this process; tags proposals (see `Origin`).
+    boot: Millis,
     /// `Some(t)` in `--manual-clock` mode: the server time, moved only by `advance`.
     manual: Option<Millis>,
     dirty: bool,
@@ -116,6 +220,15 @@ struct Hub {
 impl Hub {
     fn now(&self) -> Millis {
         self.manual.unwrap_or_else(now_ms)
+    }
+
+    /// Read the engine: the replicated one in a cluster, else the local one.
+    /// In a cluster a follower's answer may lag the leader's.
+    fn read<T>(&self, f: impl FnOnce(&Engine) -> T) -> T {
+        match &self.cluster {
+            Some(c) => c.sm.with_engine(f),
+            None => f(&self.engine),
+        }
     }
 
     fn publish(&self, events: &[Event]) {
@@ -201,6 +314,10 @@ impl Hub {
                     return json!({"id": id, "result": "error", "code": "bad_request",
                         "message": "advance needs an integer `to`"});
                 };
+                if self.cluster.is_some() {
+                    return json!({"id": id, "result": "error", "code": "bad_request",
+                        "message": "advance is not available in a cluster"});
+                }
                 let Some(cur) = self.manual else {
                     return json!({"id": id, "result": "error", "code": "bad_request",
                         "message": "advance needs dibsd --dev --manual-clock"});
@@ -219,8 +336,8 @@ impl Hub {
             }
             ("status", Some(k)) => json!({
                 "result": "status",
-                "record": self.engine.status(&k),
-                "queue": self.engine.queue_view(&k, self.now()),
+                "record": self.read(|e| serde_json::to_value(e.status(&k)).expect("serialize")),
+                "queue": self.read(|e| serde_json::to_value(e.queue_view(&k, self.now())).expect("serialize")),
             }),
             ("status_many", _) => {
                 let keys: Vec<&str> = req
@@ -228,19 +345,22 @@ impl Hub {
                     .and_then(Value::as_array)
                     .map(|a| a.iter().filter_map(Value::as_str).collect())
                     .unwrap_or_default();
-                json!({"result": "status_many", "records": self.engine.status_many(keys)})
+                let records =
+                    self.read(|e| serde_json::to_value(e.status_many(keys)).expect("serialize"));
+                json!({"result": "status_many", "records": records})
             }
             ("outcome", _) => {
                 let ik = req
                     .get("idempotency_key")
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                json!({"result": "outcome", "outcome": self.engine.outcome(ik)})
+                json!({"result": "outcome",
+                    "outcome": self.read(|e| serde_json::to_value(e.outcome(ik)).expect("serialize"))})
             }
             ("watch", Some(k)) => {
                 let since = req.get("since").and_then(Value::as_u64);
                 let replay = match since {
-                    Some(s) => self.engine.changes_since(&k, s),
+                    Some(s) => self.read(|e| e.changes_since(&k, s)),
                     None => Ok(Vec::new()),
                 };
                 let mut r = match &replay {
@@ -275,6 +395,21 @@ impl Hub {
                         self.subscribe_viewer(&k, conn, &f);
                     }
                     let now = self.now();
+                    if let Some(c) = &self.cluster {
+                        let req = Request {
+                            cmd,
+                            now,
+                            origin: Some(Origin {
+                                node: c.me,
+                                boot: self.boot,
+                                conn,
+                                id: id.clone(),
+                            }),
+                        };
+                        let reply = self.conns.get(&conn).map(|tx| (tx.clone(), id.clone()));
+                        let _ = c.propose.send(Proposal { req, reply });
+                        return Value::Null;
+                    }
                     let (reply, events) = self.engine.apply(cmd, now);
                     self.dirty = true;
                     // Reply goes out before the events it caused.
@@ -404,6 +539,87 @@ fn sync_policies(engine: &mut Engine, file: BTreeMap<String, Policy>) {
     }
 }
 
+/// Start this node's part of a cluster: the Raft node, the peer listener, the
+/// proposal pipe and the leader's ticker. Returns once the node is running.
+async fn start_cluster(hub: &Arc<Mutex<Hub>>, opts: &Opts) {
+    let me = opts.node_id.expect("cluster mode");
+    let boot = hub.lock().unwrap().boot;
+    let dir = opts.data.clone().expect("cluster needs --data");
+
+    // Called for every applied entry, in log order, on every node: send the
+    // requester's reply first, then the events to whoever watches.
+    let hook = {
+        let hub = hub.clone();
+        Arc::new(move |req: &Request, resp: &Response| {
+            let h = hub.lock().unwrap();
+            if let Some(o) = req
+                .origin
+                .as_ref()
+                .filter(|o| o.node == me && o.boot == boot)
+            {
+                if let Some(tx) = h.conns.get(&o.conn) {
+                    let mut r = serde_json::to_value(&resp.reply).expect("replies serialize");
+                    r["id"] = o.id.clone();
+                    let _ = tx.send(r.to_string());
+                }
+            }
+            h.publish(&resp.events);
+        })
+    };
+    let sm = StateMachine::new(opts.config.clone()).with_hook(hook);
+    let log = LogStore::open(&dir, !opts.no_flush).expect("open raft log");
+    let cfg = dibs_raft::openraft::Config {
+        heartbeat_interval: 100,
+        election_timeout_min: 400,
+        election_timeout_max: 800,
+        ..Default::default()
+    };
+    let raft = Raft::new(
+        me,
+        Arc::new(cfg.validate().expect("raft config")),
+        TcpNetwork,
+        log,
+        sm.clone(),
+    )
+    .await
+    .expect("start raft");
+
+    let (propose, rx) = unbounded_channel();
+    hub.lock().unwrap().cluster = Some(Cluster {
+        me,
+        sm,
+        propose: propose.clone(),
+    });
+    tokio::spawn(propose_loop(raft.clone(), rx));
+
+    let peer_addr = &opts.peers[&me].addr;
+    let listener = TcpListener::bind(peer_addr)
+        .await
+        .expect("bind peer address");
+    tokio::spawn(serve_peers(raft.clone(), listener));
+
+    // Every node may call this with the same members; only the first takes effect.
+    let init = raft.clone();
+    let members = opts.peers.clone();
+    tokio::spawn(async move {
+        let _ = init.initialize(members).await;
+    });
+
+    // Only the leader proposes ticks. Each is a log entry, so the interval is
+    // coarser than a single node's.
+    let every = Duration::from_millis(opts.tick_ms.max(200));
+    tokio::spawn(async move {
+        let mut iv = tokio::time::interval(every);
+        loop {
+            iv.tick().await;
+            if raft.current_leader().await == Some(me) {
+                let req = Request::new(Command::Tick, now_ms());
+                let _ = propose.send(Proposal { req, reply: None });
+            }
+        }
+    });
+}
+
 #[tokio::main]
 async fn main() {
     let opts = match parse_opts() {
@@ -413,6 +629,14 @@ async fn main() {
             std::process::exit(2);
         }
     };
+    if opts.node_id.is_some() {
+        let hub = Arc::new(Mutex::new(Hub {
+            boot: now_ms(),
+            ..Default::default()
+        }));
+        start_cluster(&hub, &opts).await;
+        return serve(hub, &opts.listen).await;
+    }
     let engine = match &opts.data {
         Some(dir) => {
             std::fs::create_dir_all(dir).expect("create data dir");
@@ -478,7 +702,11 @@ async fn main() {
         });
     }
 
-    let listener = TcpListener::bind(&opts.listen).await.expect("bind");
+    serve(hub, &opts.listen).await
+}
+
+async fn serve(hub: Arc<Mutex<Hub>>, listen: &str) {
+    let listener = TcpListener::bind(listen).await.expect("bind");
     let bound = listener.local_addr().expect("local addr");
     println!("dibsd: listening on {bound}");
     let _ = std::io::Write::flush(&mut std::io::stdout());

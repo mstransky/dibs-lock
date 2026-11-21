@@ -1,0 +1,177 @@
+//! Milestone 3: three `dibsd` processes form a cluster (ADR 0008). Writes go to
+//! the leader, followers redirect, and losing the leader loses no claim.
+
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+fn dibsd() -> PathBuf {
+    if let Some(p) = std::env::var_os("DIBSD_BIN") {
+        return p.into();
+    }
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let st = Command::new(cargo)
+        .args(["build", "-p", "dibsd"])
+        .status()
+        .expect("run cargo build -p dibsd");
+    assert!(st.success(), "cargo build -p dibsd failed");
+    let exe = std::env::current_exe().expect("test exe");
+    let profile_dir = exe.parent().and_then(Path::parent).expect("profile dir");
+    profile_dir.join(format!("dibsd{}", std::env::consts::EXE_SUFFIX))
+}
+
+fn free_addr() -> String {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    l.local_addr().unwrap().to_string()
+}
+
+struct Member {
+    child: Child,
+    client: String,
+}
+
+impl Member {
+    fn call(&self, req: &Value) -> Option<Value> {
+        let mut s = TcpStream::connect(&self.client).ok()?;
+        s.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+        writeln!(s, "{req}").ok()?;
+        let mut line = String::new();
+        BufReader::new(&s).read_line(&mut line).ok()?;
+        serde_json::from_str(&line).ok()
+    }
+}
+
+impl Drop for Member {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+struct Cluster {
+    members: Vec<Option<Member>>,
+}
+
+impl Cluster {
+    fn start(dir: &Path, no_flush: bool) -> Cluster {
+        let addrs: Vec<(String, String)> = (0..3).map(|_| (free_addr(), free_addr())).collect();
+        let peers = addrs
+            .iter()
+            .enumerate()
+            .map(|(i, (p, c))| format!("{}={p}@{c}", i + 1))
+            .collect::<Vec<_>>()
+            .join(",");
+        let members = (0..3)
+            .map(|i| {
+                let mut cmd = Command::new(dibsd());
+                cmd.args([
+                    "--node-id",
+                    &(i + 1).to_string(),
+                    "--peers",
+                    &peers,
+                    "--data",
+                ])
+                .arg(dir.join(format!("n{}", i + 1)))
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+                if no_flush {
+                    cmd.arg("--no-flush");
+                }
+                Some(Member {
+                    child: cmd.spawn().expect("start dibsd"),
+                    client: addrs[i].1.clone(),
+                })
+            })
+            .collect();
+        Cluster { members }
+    }
+
+    /// Send `req` to the live nodes until one takes it (not a redirect, not
+    /// unavailable). Returns the node's index and its reply.
+    fn write(&self, req: Value, within: Duration) -> (usize, Value) {
+        let start = Instant::now();
+        loop {
+            for (i, m) in self.members.iter().enumerate() {
+                let Some(m) = m else { continue };
+                if let Some(r) = m.call(&req) {
+                    let code = r["code"].as_str().unwrap_or("");
+                    if r["result"] != "error" || (code != "not_leader" && code != "unavailable") {
+                        return (i, r);
+                    }
+                }
+            }
+            assert!(start.elapsed() < within, "no node took {req}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+fn run(no_flush: bool) {
+    let dir = std::env::temp_dir().join(format!("dibs-cluster-{}-{no_flush}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut c = Cluster::start(&dir, no_flush);
+    let actor = |id: &str| json!({"id": id, "kind": "human"});
+    let acquire = |id: i64, who: &str| json!({"id": id, "op":"acquire", "key":"k", "actor": actor(who), "window_ms": 600000});
+
+    let (leader, a) = c.write(acquire(1, "alice"), Duration::from_secs(20));
+    assert_eq!(a["result"], "owner", "{a}");
+    assert_eq!(a["id"], 1);
+    let (_, b) = c.write(acquire(2, "bob"), Duration::from_secs(5));
+    assert_eq!(b["result"], "queued", "{b}");
+
+    // A follower names the leader's client address.
+    let follower = (0..3).find(|i| *i != leader).unwrap();
+    let redirect = c.members[follower]
+        .as_ref()
+        .unwrap()
+        .call(&acquire(3, "carol"))
+        .unwrap();
+    assert_eq!(redirect["code"], "not_leader", "{redirect}");
+    assert_eq!(
+        redirect["leader"],
+        c.members[leader].as_ref().unwrap().client
+    );
+
+    // Lose the leader. Writes resume on a new one with the state intact.
+    let lost = Instant::now();
+    c.members[leader] = None;
+    let (new_leader, d) = c.write(acquire(4, "dave"), Duration::from_secs(10));
+    let failover = lost.elapsed();
+    assert_eq!(d["result"], "queued", "{d}");
+    assert_ne!(new_leader, leader);
+    eprintln!("failover took {failover:?}");
+    assert!(
+        failover < Duration::from_secs(5),
+        "failover took {failover:?}"
+    );
+    assert!(d["token"].as_u64() > b["token"].as_u64(), "tokens increase");
+
+    let s = c.members[new_leader]
+        .as_ref()
+        .unwrap()
+        .call(&json!({"id":5,"op":"status","key":"k"}))
+        .unwrap();
+    assert_eq!(s["record"]["owner"]["actor"]["id"], "alice");
+    assert_eq!(s["record"]["owner"]["token"], a["token"]);
+    let queue: Vec<&str> = s["record"]["queue"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|q| q["actor"]["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(queue, ["bob", "dave"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn three_nodes_survive_losing_the_leader() {
+    run(false);
+}
+
+#[test]
+fn three_nodes_survive_losing_the_leader_without_flush() {
+    run(true);
+}

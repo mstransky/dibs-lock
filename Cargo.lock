@@ -256,6 +256,7 @@ name = "dibsd"
 version = "0.1.0"
 dependencies = [
  "dibs-core",
+ "dibs-raft",
  "serde",
  "serde_json",
  "tokio",

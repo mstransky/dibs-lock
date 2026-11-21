@@ -13,9 +13,9 @@ use openraft::network::{RPCOption, RaftNetworkFactory};
 use openraft::raft::{
     AppendEntriesRequest, AppendResult, SnapshotResponse, VoteRequest, VoteResponse,
 };
-use openraft::{BasicNode, OptionalSend};
+use openraft::OptionalSend;
 
-use crate::{NodeId, Raft, TypeConfig};
+use crate::{Node, NodeId, Raft, TypeConfig};
 
 #[derive(Clone, Default)]
 pub struct Router {
@@ -70,7 +70,7 @@ impl NetworkFactory {
 impl RaftNetworkFactory<TypeConfig> for NetworkFactory {
     type Network = Link;
 
-    async fn new_client(&mut self, target: NodeId, _node: &BasicNode) -> Link {
+    async fn new_client(&mut self, target: NodeId, _node: &Node) -> Link {
         Link {
             me: self.me,
             target,

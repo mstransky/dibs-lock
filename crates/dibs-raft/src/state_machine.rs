@@ -4,15 +4,15 @@
 use std::io::{self, Cursor};
 use std::sync::Arc;
 
-use dibs_core::{Config, Engine, Event, Millis};
+use dibs_core::{Config, Engine, Millis};
 use futures::{Stream, TryStreamExt};
 use openraft::alias::{LogIdOf, SnapshotMetaOf, SnapshotOf, StoredMembershipOf};
 use openraft::storage::{EntryResponder, RaftStateMachine};
 use openraft::{EntryPayload, OptionalSend, RaftSnapshotBuilder};
 use serde::{Deserialize, Serialize};
-use tokio::sync::{broadcast, Mutex};
+use std::sync::Mutex;
 
-use crate::{Response, TypeConfig};
+use crate::{Request, Response, TypeConfig};
 
 #[derive(Serialize, Deserialize)]
 struct Snap {
@@ -34,15 +34,18 @@ struct Inner {
     snapshot: Option<Stored>,
 }
 
+/// Called after each applied command, in log order, on every node. It runs with
+/// no state-machine lock held.
+pub type Hook = Arc<dyn Fn(&Request, &Response) + Send + Sync>;
+
 #[derive(Clone)]
 pub struct StateMachine {
     inner: Arc<Mutex<Inner>>,
-    events: broadcast::Sender<Vec<Event>>,
+    hook: Option<Hook>,
 }
 
 impl StateMachine {
     pub fn new(config: Config) -> Self {
-        let (events, _) = broadcast::channel(1024);
         Self {
             inner: Arc::new(Mutex::new(Inner {
                 engine: Engine::new(config),
@@ -51,23 +54,27 @@ impl StateMachine {
                 last_membership: StoredMembershipOf::<TypeConfig>::default(),
                 snapshot: None,
             })),
-            events,
+            hook: None,
         }
+    }
+
+    pub fn with_hook(mut self, hook: Hook) -> Self {
+        self.hook = Some(hook);
+        self
     }
 
     /// Read the engine on this node. Leader reads are current; follower reads
     /// may lag (ADR 0002).
-    pub async fn read<T>(&self, f: impl FnOnce(&Engine) -> T) -> T {
-        f(&self.inner.lock().await.engine)
+    pub fn with_engine<T>(&self, f: impl FnOnce(&Engine) -> T) -> T {
+        f(&self.inner.lock().unwrap().engine)
     }
 
-    /// Events produced by applied commands, on every node, in log order.
-    pub fn subscribe(&self) -> broadcast::Receiver<Vec<Event>> {
-        self.events.subscribe()
+    pub async fn read<T>(&self, f: impl FnOnce(&Engine) -> T) -> T {
+        self.with_engine(f)
     }
 
     pub async fn last_now(&self) -> Millis {
-        self.inner.lock().await.last_now
+        self.inner.lock().unwrap().last_now
     }
 }
 
@@ -77,7 +84,7 @@ impl RaftSnapshotBuilder<TypeConfig> for StateMachine {
     async fn build_snapshot(
         &mut self,
     ) -> Result<SnapshotOf<TypeConfig, Cursor<Vec<u8>>>, io::Error> {
-        let mut inner = self.inner.lock().await;
+        let mut inner = self.inner.lock().unwrap();
         let data = serde_json::to_vec(&Snap {
             engine: inner.engine.clone(),
             last_now: inner.last_now,
@@ -105,7 +112,7 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
     async fn applied_state(
         &mut self,
     ) -> Result<(Option<LogIdOf<TypeConfig>>, StoredMembershipOf<TypeConfig>), io::Error> {
-        let inner = self.inner.lock().await;
+        let inner = self.inner.lock().unwrap();
         Ok((inner.last_applied, inner.last_membership.clone()))
     }
 
@@ -113,28 +120,32 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
     where
         Strm: Stream<Item = Result<EntryResponder<TypeConfig>, io::Error>> + Unpin + OptionalSend,
     {
-        let mut inner = self.inner.lock().await;
         while let Some((entry, responder)) = entries.try_next().await? {
-            inner.last_applied = Some(entry.log_id);
-            let response = match entry.payload {
-                EntryPayload::Blank => None,
-                EntryPayload::Membership(m) => {
-                    inner.last_membership =
-                        StoredMembershipOf::<TypeConfig>::new(Some(entry.log_id), m);
-                    None
-                }
-                EntryPayload::Normal(req) => {
-                    let now = req.now.max(inner.last_now);
-                    inner.last_now = now;
-                    let (reply, events) = inner.engine.apply(req.cmd, now);
-                    if !events.is_empty() {
-                        let _ = self.events.send(events.clone());
+            let applied = {
+                let mut inner = self.inner.lock().unwrap();
+                inner.last_applied = Some(entry.log_id);
+                match entry.payload {
+                    EntryPayload::Blank => None,
+                    EntryPayload::Membership(m) => {
+                        inner.last_membership =
+                            StoredMembershipOf::<TypeConfig>::new(Some(entry.log_id), m);
+                        None
                     }
-                    Some(Response { reply, events })
+                    EntryPayload::Normal(req) => {
+                        let now = req.now.max(inner.last_now);
+                        inner.last_now = now;
+                        let (reply, events) = inner.engine.apply(req.cmd.clone(), now);
+                        Some((req, Response { reply, events }))
+                    }
                 }
             };
-            if let (Some(responder), Some(r)) = (responder, response) {
-                responder.send(r);
+            if let Some((req, resp)) = applied {
+                if let Some(hook) = &self.hook {
+                    hook(&req, &resp);
+                }
+                if let Some(responder) = responder {
+                    responder.send(resp);
+                }
             }
         }
         Ok(())
@@ -152,7 +163,7 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
         let data = snapshot.into_inner();
         let snap: Snap = serde_json::from_slice(&data)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        let mut inner = self.inner.lock().await;
+        let mut inner = self.inner.lock().unwrap();
         inner.engine = snap.engine;
         inner.last_now = snap.last_now;
         inner.last_applied = meta.last_log_id;
@@ -167,7 +178,7 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
     async fn get_current_snapshot(
         &mut self,
     ) -> Result<Option<SnapshotOf<TypeConfig, Self::SnapshotData>>, io::Error> {
-        let inner = self.inner.lock().await;
+        let inner = self.inner.lock().unwrap();
         Ok(inner
             .snapshot
             .as_ref()

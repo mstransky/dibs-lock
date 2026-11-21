@@ -19,11 +19,62 @@ pub use network::{NetworkFactory, Router};
 pub use state_machine::StateMachine;
 pub use tcp::{serve_peers, TcpLink, TcpNetwork};
 
+pub use openraft;
+
+/// A cluster member: where peers reach it and where clients reach it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Node {
+    /// Raft peer address.
+    pub addr: String,
+    /// Client (NDJSON) address, handed out in `not_leader` redirects.
+    #[serde(default)]
+    pub client: String,
+}
+
+impl Node {
+    pub fn new(addr: impl Into<String>, client: impl Into<String>) -> Self {
+        Self {
+            addr: addr.into(),
+            client: client.into(),
+        }
+    }
+}
+
+impl fmt::Display for Node {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{} (clients {})", self.addr, self.client)
+    }
+}
+
+/// Who proposed an entry, so the node holding the client connection can send
+/// the reply in log order, before the events it caused.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Origin {
+    pub node: NodeId,
+    /// Process start time of the proposing node: a replayed entry from an earlier
+    /// run must not reach a new connection that reuses its number.
+    pub boot: Millis,
+    pub conn: u64,
+    pub id: serde_json::Value,
+}
+
 /// One replicated log entry: the command and the leader's clock reading.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Request {
     pub cmd: Command,
     pub now: Millis,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
+}
+
+impl Request {
+    pub fn new(cmd: Command, now: Millis) -> Self {
+        Self {
+            cmd,
+            now,
+            origin: None,
+        }
+    }
 }
 
 impl fmt::Display for Request {
@@ -44,7 +95,7 @@ openraft::declare_raft_types!(
     pub TypeConfig:
         D = Request,
         R = Response,
-        Node = openraft::BasicNode,
+        Node = Node,
 );
 
 pub type NodeId = u64;

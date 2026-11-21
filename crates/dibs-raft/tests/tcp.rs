@@ -5,8 +5,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dibs_core::{Actor, ActorKind, Command, Config, Reply, Urgency, WorkClass};
-use dibs_raft::{serve_peers, LogStore, NodeId, Raft, Request, StateMachine, TcpNetwork};
-use openraft::BasicNode;
+use dibs_raft::{
+    serve_peers, LogStore, Node as Member, NodeId, Raft, Request, StateMachine, TcpNetwork,
+};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
@@ -36,7 +37,7 @@ async fn start() -> BTreeMap<NodeId, Node> {
     let mut members = BTreeMap::new();
     for id in 1..=3u64 {
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        members.insert(id, BasicNode::new(l.local_addr().unwrap().to_string()));
+        members.insert(id, Member::new(l.local_addr().unwrap().to_string(), ""));
         listeners.insert(id, l);
     }
     let cfg = Arc::new(
@@ -80,10 +81,7 @@ async fn replicates_over_tcp_and_survives_losing_the_leader() {
     let old = leader(&nodes, None).await;
     let Reply::Owner { token: t1, .. } = nodes[&old]
         .raft
-        .client_write(Request {
-            cmd: acquire("k", "alice"),
-            now: 1_000,
-        })
+        .client_write(Request::new(acquire("k", "alice"), 1_000))
         .await
         .unwrap()
         .data
@@ -100,10 +98,7 @@ async fn replicates_over_tcp_and_survives_losing_the_leader() {
     assert_ne!(new, old);
     let Reply::Queued { token: t2, .. } = nodes[&new]
         .raft
-        .client_write(Request {
-            cmd: acquire("k", "bob"),
-            now: 1_005,
-        })
+        .client_write(Request::new(acquire("k", "bob"), 1_005))
         .await
         .unwrap()
         .data
