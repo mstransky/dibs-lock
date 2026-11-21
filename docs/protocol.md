@@ -108,6 +108,11 @@ protocol to every node; the differences:
   quorum the reply is `unavailable`. Costs one quorum round trip. Ignored on a
   single node. Use it before acting on a read (e.g. after `unavailable` to
   learn whether a write took effect); use the default for dashboards.
+- **No quorum (fail closed):** a node that cannot reach a majority refuses
+  writes and consistent reads with `not_leader` (`leader: null`) or
+  `unavailable`, and never hangs. Plain reads and `watch` keep answering from
+  the node's own state, so a client can still show who owns what. When a quorum
+  returns, writes resume without re-acquiring.
 - Claims and tokens are server state: they survive a leader change, and tokens
   only increase across it. A renew or release made to the new leader with the
   old token works.

@@ -32,7 +32,7 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(50);
 
 const USAGE: &str = "\
-dibs [--addr HOST:PORT] [--json] <command> [args]
+dibs [--addr HOST:PORT[,HOST:PORT...]] [--json] <command> [args]
 
   status <key>                       who owns it, who waits, who views
   status-many <key>...               records for many keys (idle keys omitted)
@@ -199,7 +199,64 @@ struct Conn {
 }
 
 impl Conn {
-    fn connect(addr: &str) -> std::io::Result<Conn> {
+    /// `spec` is one address or a comma-separated list (a cluster's client
+    /// addresses). On a cluster this connects to the leader: it asks each node
+    /// who leads (`ping`), follows the hint, and waits up to 10 s for an
+    /// election. A single `dibsd` has no role and is used as it is.
+    fn connect(spec: &str) -> std::io::Result<Conn> {
+        Conn::connect_with(spec, Duration::from_secs(10), false)
+    }
+
+    /// For reads, which need no leader (rule 10: reads never depend on Dibs
+    /// being fully up): prefer the leader for a moment, then take any node
+    /// that answers, possibly a follower with slightly stale state.
+    fn connect_for_read(spec: &str) -> std::io::Result<Conn> {
+        Conn::connect_with(spec, Duration::from_millis(1500), true)
+    }
+
+    fn connect_with(spec: &str, wait: Duration, any_node: bool) -> std::io::Result<Conn> {
+        let addrs: Vec<&str> = spec
+            .split(',')
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+            .collect();
+        let deadline = Instant::now() + wait;
+        let mut last = std::io::Error::other("no address given");
+        let mut fallback: Option<Conn> = None;
+        loop {
+            for a in &addrs {
+                let mut c = match Conn::open(a) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        last = e;
+                        continue;
+                    }
+                };
+                let Ok(p) = c.call(json!({"op": "ping"})) else {
+                    continue;
+                };
+                if any_node && fallback.is_none() {
+                    if let Ok(f) = Conn::open(a) {
+                        fallback = Some(f);
+                    }
+                }
+                match (p["role"].as_str(), p["leader"].as_str()) {
+                    (None | Some("leader"), _) => return Ok(c),
+                    (_, Some(l)) => match Conn::open(l) {
+                        Ok(c) => return Ok(c),
+                        Err(e) => last = e,
+                    },
+                    _ => last = std::io::Error::other("no leader elected yet"),
+                }
+            }
+            if Instant::now() >= deadline {
+                return fallback.ok_or(last);
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    fn open(addr: &str) -> std::io::Result<Conn> {
         let s = TcpStream::connect(addr)?;
         s.set_nodelay(true)?;
         let rd = s.try_clone()?;
@@ -223,12 +280,7 @@ impl Conn {
     }
 
     fn connect_or_die(addr: &str) -> Conn {
-        Conn::connect(addr).unwrap_or_else(|e| {
-            fail(
-                EXIT_UNAVAILABLE,
-                format!("cannot reach dibsd at {addr}: {e} (start one, or try `dibs dev`)"),
-            )
-        })
+        Conn::connect(addr).unwrap_or_else(|e| unreachable(addr, &e))
     }
 
     fn call(&mut self, mut req: Value) -> Result<Value, String> {
@@ -254,9 +306,24 @@ impl Conn {
         }
     }
 
-    /// Like `call`, but a failure ends the program (fail closed).
+    /// Like `call`, but a failure ends the program (fail closed). So does a
+    /// cluster that cannot take the request: `not_leader` (the leader changed
+    /// under us) or `unavailable` (no quorum; the outcome is unknown).
     fn call_or_die(&mut self, req: Value) -> Value {
-        self.call(req).unwrap_or_else(|e| fail(EXIT_UNAVAILABLE, e))
+        let r = self.call(req).unwrap_or_else(|e| fail(EXIT_UNAVAILABLE, e));
+        refuse_if_unavailable(&r);
+        r
+    }
+
+    /// `call_or_die`, but `None` on `not_leader` so the caller can reconnect.
+    fn call_or_die_unless_not_leader(&mut self, req: Value) -> Option<Value> {
+        let r = self.call(req).unwrap_or_else(|e| fail(EXIT_UNAVAILABLE, e));
+        if r["code"] == "not_leader" {
+            std::thread::sleep(Duration::from_millis(300));
+            return None;
+        }
+        refuse_if_unavailable(&r);
+        Some(r)
     }
 
     fn next(&mut self, wait: Duration) -> Msg {
@@ -269,6 +336,13 @@ impl Conn {
             Err(RecvTimeoutError::Disconnected) => Msg::Closed,
         }
     }
+}
+
+fn unreachable(addr: &str, e: &std::io::Error) -> ! {
+    fail(
+        EXIT_UNAVAILABLE,
+        format!("cannot reach dibsd at {addr}: {e} (start one, or try `dibs dev`)"),
+    )
 }
 
 // ------------------------------------------------------------------- output
@@ -418,10 +492,42 @@ fn fmt_status(key: &str, v: &Value, now: Option<u64>) -> String {
 
 // ----------------------------------------------------------------- commands
 
-/// Send one request, print the reply, return the exit code.
+/// Exit `EXIT_UNAVAILABLE` if the reply says the cluster cannot take the request.
+fn refuse_if_unavailable(r: &Value) {
+    if r["result"] == "error" && matches!(r["code"].as_str(), Some("not_leader" | "unavailable")) {
+        let why = if r["code"] == "unavailable" {
+            "no quorum; the command may or may not have been applied (check `dibs status`)"
+        } else {
+            "the leader changed; retry"
+        };
+        fail(
+            EXIT_UNAVAILABLE,
+            format!("dibsd cannot take this now: {why}"),
+        );
+    }
+}
+
+/// Send one request, print the reply, return the exit code. A `not_leader`
+/// (an election between connecting and sending) is retried on the new leader.
 fn one_shot(addr: &str, out: Out, key: &str, req: Value) -> i32 {
-    let mut conn = Conn::connect_or_die(addr);
-    let reply = conn.call_or_die(req);
+    let read = matches!(
+        req["op"].as_str(),
+        Some("status" | "status_many" | "outcome")
+    );
+    let mut tries = 0;
+    let (mut conn, reply) = loop {
+        let mut conn = if read {
+            Conn::connect_for_read(addr).unwrap_or_else(|e| unreachable(addr, &e))
+        } else {
+            Conn::connect_or_die(addr)
+        };
+        let reply = conn.call_or_die_unless_not_leader(req.clone());
+        match reply {
+            Some(r) => break (conn, r),
+            None if tries < 3 => tries += 1,
+            None => fail(EXIT_UNAVAILABLE, "dibsd has no stable leader"),
+        }
+    };
     let now = if reply["result"] == "status" && !out.json {
         conn.call(json!({"op": "ping"}))
             .ok()

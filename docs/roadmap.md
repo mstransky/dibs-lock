@@ -118,9 +118,15 @@ Goal: an agent can wire Dibs into an unfamiliar codebase from the docs alone.
    Clients following the hint is open (CLI and SDKs, M4); "a granted token is
    never granted again" is checked by the 20-way load test in
    `crates/dibs-conformance/tests/cluster.rs`, not by a fixture.
-5. **Fail closed during failover** — with no leader, governed writes are
-   refused with `DibsUnavailable` and reads keep working (rule 10), then
-   resume on the new leader without re-acquiring (claims are server state).
+5. **Fail closed during failover** ✅ (server and CLI) — with no quorum a node
+   refuses writes and consistent reads promptly (`not_leader` or `unavailable`)
+   while plain `status` keeps answering from its own state; when a quorum
+   returns, claims and tokens are intact and writes resume without
+   re-acquiring (`no_quorum_refuses_writes_keeps_reads_then_resumes` in
+   `crates/dibs-conformance/tests/cluster.rs`). The `dibs` CLI takes a
+   comma-separated `--addr`, connects to the leader, retries `not_leader`, reads
+   from any node, and exits 3 on `unavailable`. The SDKs mapping this to
+   `DibsUnavailable` and following `not_leader` is M4.
 6. **Jepsen-style test** — randomized partitions + clock skew, checker asserts
    single owner per key at every committed index.
 

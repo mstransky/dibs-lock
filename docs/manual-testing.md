@@ -115,7 +115,8 @@ Rule exercised: leases end on their own; a dead holder never blocks the queue.
 ## 11. Fail closed
 
 1. Stop dibsd. B: `dibs ping`. Expect: exit code 3 and a clear message, never a hang.
-2. Run the demo ([examples/hello-dibs](../examples/hello-dibs/README.md)) with dibsd down. Expect: writes are refused, not silently allowed.
+2. Against a three-node cluster, stop two nodes. Expect: `dibs --addr A,B,C acquire k` exits 3 within seconds, while `dibs --addr A,B,C status k` still answers. Restart them; the earlier claim is still held.
+3. Run the demo ([examples/hello-dibs](../examples/hello-dibs/README.md)) with dibsd down. Expect: writes are refused, not silently allowed.
 
 ## 12. End-to-end demo
 

@@ -53,6 +53,10 @@ impl Drop for Member {
 
 struct Cluster {
     members: Vec<Option<Member>>,
+    clients: Vec<String>,
+    peers: String,
+    dir: PathBuf,
+    no_flush: bool,
 }
 
 impl Cluster {
@@ -64,29 +68,39 @@ impl Cluster {
             .map(|(i, (p, c))| format!("{}={p}@{c}", i + 1))
             .collect::<Vec<_>>()
             .join(",");
-        let members = (0..3)
-            .map(|i| {
-                let mut cmd = Command::new(dibsd());
-                cmd.args([
-                    "--node-id",
-                    &(i + 1).to_string(),
-                    "--peers",
-                    &peers,
-                    "--data",
-                ])
-                .arg(dir.join(format!("n{}", i + 1)))
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-                if no_flush {
-                    cmd.arg("--no-flush");
-                }
-                Some(Member {
-                    child: cmd.spawn().expect("start dibsd"),
-                    client: addrs[i].1.clone(),
-                })
-            })
-            .collect();
-        Cluster { members }
+        let mut c = Cluster {
+            members: vec![None, None, None],
+            clients: addrs.into_iter().map(|(_, c)| c).collect(),
+            peers,
+            dir: dir.to_owned(),
+            no_flush,
+        };
+        for i in 0..3 {
+            c.spawn(i);
+        }
+        c
+    }
+
+    /// (Re)start node `i` on its own ports and data directory.
+    fn spawn(&mut self, i: usize) {
+        let mut cmd = Command::new(dibsd());
+        cmd.args([
+            "--node-id",
+            &(i + 1).to_string(),
+            "--peers",
+            &self.peers,
+            "--data",
+        ])
+        .arg(self.dir.join(format!("n{}", i + 1)))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+        if self.no_flush {
+            cmd.arg("--no-flush");
+        }
+        self.members[i] = Some(Member {
+            child: cmd.spawn().expect("start dibsd"),
+            client: self.clients[i].clone(),
+        });
     }
 
     /// Send `req` to the live nodes until one takes it (not a redirect, not
@@ -319,5 +333,71 @@ fn twenty_way_load_across_a_leader_kill() {
     }
     let lost = lost.lock().unwrap();
     assert!(lost.is_empty(), "acknowledged grants lost: {lost:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// With no quorum, writes and consistent reads are refused quickly (fail
+/// closed, rule 10) while plain reads keep working. When a quorum returns,
+/// claims are intact and writes resume without re-acquiring.
+#[test]
+fn no_quorum_refuses_writes_keeps_reads_then_resumes() {
+    let dir = std::env::temp_dir().join(format!("dibs-quorum-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut c = Cluster::start(&dir, false);
+    let actor = |id: &str| json!({"id": id, "kind": "human"});
+    let acquire = |id: i64, who: &str| json!({"id": id, "op":"acquire", "key":"k", "actor": actor(who), "window_ms": 600000});
+    let (leader, a) = c.write(acquire(1, "alice"), Duration::from_secs(20));
+    assert_eq!(a["result"], "owner", "{a}");
+
+    // Leave one survivor, with no quorum.
+    let survivor = (0..3).find(|i| *i != leader).unwrap();
+    for i in 0..3 {
+        if i != survivor {
+            c.members[i] = None;
+        }
+    }
+    let s = c.members[survivor].as_ref().unwrap();
+
+    // Reads keep working from the survivor's own state.
+    let start = Instant::now();
+    let status = loop {
+        let r = s.call(&json!({"id":2,"op":"status","key":"k"})).unwrap();
+        if r["record"]["owner"]["token"] == a["token"] || start.elapsed() > Duration::from_secs(5) {
+            break r;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(
+        status["record"]["owner"]["actor"]["id"], "alice",
+        "{status}"
+    );
+
+    // Writes and consistent reads are refused, and promptly.
+    for req in [
+        acquire(3, "bob"),
+        json!({"id":4,"op":"status","key":"k","consistent":true}),
+    ] {
+        let t = Instant::now();
+        let r = s.call(&req).expect("an answer, not a hang");
+        assert_eq!(r["result"], "error", "{r}");
+        let code = r["code"].as_str().unwrap();
+        assert!(code == "not_leader" || code == "unavailable", "{r}");
+        assert!(t.elapsed() < Duration::from_secs(4), "slow refusal: {r}");
+    }
+
+    // The quorum returns. Alice still owns k with the same token.
+    for i in 0..3 {
+        if c.members[i].is_none() {
+            c.spawn(i);
+        }
+    }
+    let (_, r) = c.write(
+        json!({"id":5,"op":"renew","key":"k","token":a["token"]}),
+        Duration::from_secs(20),
+    );
+    assert_eq!(r["result"], "owner", "{r}");
+    assert_eq!(r["token"], a["token"]);
+    let (_, b) = c.write(acquire(6, "bob"), Duration::from_secs(5));
+    assert_eq!(b["result"], "queued", "{b}");
     let _ = std::fs::remove_dir_all(&dir);
 }
