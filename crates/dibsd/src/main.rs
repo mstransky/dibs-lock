@@ -926,10 +926,14 @@ async fn main() {
         let every = Duration::from_millis(opts.tick_ms.max(1));
         tokio::spawn(async move {
             let mut iv = tokio::time::interval(every);
+            let mut last = std::time::Instant::now();
             loop {
                 iv.tick().await;
                 let mut h = hub.lock().unwrap();
                 let now = now_ms();
+                let lag = last.elapsed().saturating_sub(every);
+                last = std::time::Instant::now();
+                h.metrics.tick_lag(lag.as_millis() as u64);
                 let (_, events) = h.engine.apply(Command::Tick, now);
                 if !events.is_empty() {
                     h.audit(now, None, None, &events);
@@ -956,8 +960,15 @@ async fn main() {
                     h.engine.clone()
                 };
                 let dir = dir.clone();
+                let started = std::time::Instant::now();
                 let res = tokio::task::spawn_blocking(move || save(&dir, &snap)).await;
-                if !matches!(res, Ok(Ok(()))) {
+                let ok = matches!(res, Ok(Ok(())));
+                let took = started.elapsed().as_millis() as u64;
+                hub.lock()
+                    .unwrap()
+                    .metrics
+                    .snapshot_done(now_ms(), took, ok);
+                if !ok {
                     eprintln!("dibsd: snapshot failed: {res:?}");
                     hub.lock().unwrap().dirty = true;
                 }

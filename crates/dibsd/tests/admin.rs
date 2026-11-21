@@ -246,3 +246,60 @@ fn audit_log_records_grants_and_expiries() {
     assert!(rows.iter().all(|r| r["ts"].is_u64() && r["key"] == "k"));
     let _ = std::fs::remove_file(&path);
 }
+
+/// A node with a data directory reports when it last snapshotted, how long that
+/// took, and how late its ticker runs.
+#[test]
+fn metrics_report_snapshots_and_tick_lag() {
+    let dir = std::env::temp_dir().join(format!("dibs-admin-snap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dibsd"))
+        .args(["--listen", "127.0.0.1:0", "--snapshot-ms", "50", "--data"])
+        .arg(&dir)
+        .args(["--admin-listen", "127.0.0.1:0"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("start dibsd");
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    out.read_line(&mut line).unwrap();
+    let client = line
+        .trim()
+        .strip_prefix("dibsd: listening on ")
+        .unwrap()
+        .to_string();
+    line.clear();
+    out.read_line(&mut line).unwrap();
+    let admin = line
+        .trim()
+        .strip_prefix("dibsd: admin listening on ")
+        .unwrap()
+        .to_string();
+    let s = Server {
+        child,
+        client: client.clone(),
+        admin,
+    };
+    let (_, m) = http(&s.admin, "GET", "/metrics");
+    assert!(!m.contains("dibs_snapshot_age_seconds"), "no snapshot yet");
+    assert_eq!(sample(&m, "dibs_snapshot_failures_total"), 0);
+
+    // A change marks the state dirty; the next snapshot tick writes it.
+    let mut a = Client::new(&client);
+    assert_eq!(a.call(&acquire(1, "alice"))["result"], "owner");
+    let start = std::time::Instant::now();
+    let m = loop {
+        let (_, m) = http(&s.admin, "GET", "/metrics");
+        if m.contains("dibs_snapshot_age_seconds") {
+            break m;
+        }
+        assert!(start.elapsed().as_secs() < 10, "no snapshot:\n{m}");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    assert!(sample(&m, "dibs_snapshot_age_seconds") < 5);
+    sample(&m, "dibs_snapshot_duration_ms");
+    sample(&m, "dibs_tick_lag_ms");
+    assert!(sample(&m, "dibs_tick_lag_max_ms") >= sample(&m, "dibs_tick_lag_ms"));
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}

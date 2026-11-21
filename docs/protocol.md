@@ -144,10 +144,14 @@ With `--dev --admin-listen 127.0.0.1:0` the second stdout line is
 
 Metrics, all prefixed `dibs_`: gauges `active_keys`, `owned_keys`,
 `unacknowledged_owners`, `queue_depth`, `queue_depth_max`, `viewers`,
-`connections`, `uptime_seconds`; counters `requests_total`, `grants_total`,
+`connections`, `uptime_seconds`, `tick_lag_ms` (how late the last expiry tick ran),
+`tick_lag_max_ms`, and with `--data` `snapshot_age_seconds` and
+`snapshot_duration_ms` (after the first successful snapshot); counters `requests_total`, `grants_total`,
 `cut_in_grants_total`, `reverts_total`, `claims_ended_total{reason}`
 (`released`/`left`/`expired`/`not_acked`), `changes_total`,
-`queue_changes_total`, `reprioritizations_total`, `viewers_joined_total`.
+`queue_changes_total`, `reprioritizations_total`, `viewers_joined_total`,
+`snapshot_failures_total`. The tick and snapshot metrics are for a single
+node; a cluster node snapshots through Raft.
 On a cluster node also `raft_is_leader` (leads with a recent quorum),
 `raft_has_leader`, `raft_term`, `raft_last_log_index`,
 `raft_last_applied_index`, `raft_apply_lag`. Counters count events published on

@@ -30,6 +30,11 @@ pub struct Metrics {
     reprioritized: AtomicU64,
     viewers_joined: AtomicU64,
     requests: AtomicU64,
+    tick_lag_ms: AtomicU64,
+    tick_lag_max_ms: AtomicU64,
+    snapshot_ok_at: AtomicU64,
+    snapshot_ms: AtomicU64,
+    snapshot_failures: AtomicU64,
 }
 
 impl Metrics {
@@ -55,6 +60,21 @@ impl Metrics {
             Event::ViewerLeft { .. } => return,
         };
         c.fetch_add(1, Relaxed);
+    }
+
+    /// How late the ticker ran against its interval.
+    pub fn tick_lag(&self, ms: u64) {
+        self.tick_lag_ms.store(ms, Relaxed);
+        self.tick_lag_max_ms.fetch_max(ms, Relaxed);
+    }
+
+    pub fn snapshot_done(&self, at: u64, took_ms: u64, ok: bool) {
+        if ok {
+            self.snapshot_ok_at.store(at, Relaxed);
+            self.snapshot_ms.store(took_ms, Relaxed);
+        } else {
+            self.snapshot_failures.fetch_add(1, Relaxed);
+        }
     }
 
     pub fn request(&self) {
@@ -124,6 +144,39 @@ fn render_metrics(hub: &Hub) -> String {
         "uptime_seconds",
         "Seconds since the process started.",
         now_ms().saturating_sub(hub.boot) / 1000,
+    );
+    gauge(
+        &mut o,
+        "tick_lag_ms",
+        "How late the last expiry tick ran against its interval.",
+        hub.metrics.tick_lag_ms.load(Relaxed),
+    );
+    gauge(
+        &mut o,
+        "tick_lag_max_ms",
+        "Worst tick lag since start.",
+        hub.metrics.tick_lag_max_ms.load(Relaxed),
+    );
+    let ok_at = hub.metrics.snapshot_ok_at.load(Relaxed);
+    if ok_at > 0 {
+        gauge(
+            &mut o,
+            "snapshot_age_seconds",
+            "Seconds since the last successful snapshot.",
+            now_ms().saturating_sub(ok_at) / 1000,
+        );
+        gauge(
+            &mut o,
+            "snapshot_duration_ms",
+            "Time the last successful snapshot took to write.",
+            hub.metrics.snapshot_ms.load(Relaxed),
+        );
+    }
+    counter(
+        &mut o,
+        "snapshot_failures_total",
+        "Snapshot writes that failed.",
+        hub.metrics.snapshot_failures.load(Relaxed),
     );
     counter(
         &mut o,
@@ -263,9 +316,17 @@ fn route(hub: &Hub, path: &str) -> (u16, &'static str, String) {
 }
 
 async fn handle(hub: Arc<Mutex<Hub>>, mut s: TcpStream) {
-    let mut buf = [0u8; 2048];
-    let n = s.read(&mut buf).await.unwrap_or(0);
-    let head = String::from_utf8_lossy(&buf[..n]);
+    // Read to the end of the headers, so closing never leaves unread bytes
+    // behind (which would reset the connection under the client).
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 1024];
+    while buf.len() < 8192 && !buf.windows(4).any(|w| w == [13, 10, 13, 10]) {
+        match s.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+        }
+    }
+    let head = String::from_utf8_lossy(&buf);
     let mut parts = head.split_whitespace();
     let (method, path) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
     let path = path.split('?').next().unwrap_or("");
@@ -290,6 +351,7 @@ async fn handle(hub: Arc<Mutex<Hub>>, mut s: TcpStream) {
         body.len(),
     );
     let _ = s.write_all(out.as_bytes()).await;
+    let _ = s.shutdown().await;
 }
 
 pub async fn serve(hub: Arc<Mutex<Hub>>, listen: String) {

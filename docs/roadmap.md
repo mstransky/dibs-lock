@@ -112,8 +112,7 @@ static membership, one tick log entry per 200 ms, and no snapshot streaming
    `snapshot_and_purge_bound_the_journal` (`dibs-raft`) and
    `compacted_cluster_restarts_with_its_claims` (three `dibsd` processes).
    Before this, a node that had purged its log lost state on restart.
-   JSON audit log: `--audit-log`, see protocol.md "Audit log" (tests in
-  `admin.rs` and `cluster.rs`). *Still open:* a follower that is far behind gets the snapshot over the peer
+   *Still open:* a follower that is far behind gets the snapshot over the peer
    link as one message, with no streaming or size limit tested.
    *Done when:* 3-node cluster on one machine; kill leader during 20-way
    acquire/release load → new leader within 2 s, no token granted to two
@@ -359,8 +358,10 @@ Items 9-12 are the agent-specific work; 1-8 also count towards it.
   `/readyz`, `/metrics` (queue depth, grants, ends by reason, connections,
   Raft role/term/lag) and `/debug/keys`, see protocol.md "Admin listener";
   tests in `crates/dibsd/tests/admin.rs` (queue depth rises and falls;
-  `/readyz` is 503 on a node with no leader). *Still open:* cut-in time per
-  key, fail-closed time, tick lag, snapshot age/duration, version-conflict
+  `/readyz` is 503 on a node with no leader). Tick lag and snapshot
+  age/duration (single node) are done. JSON audit log: `--audit-log`, see
+  protocol.md "Audit log" (tests in `admin.rs` and `cluster.rs`). *Still open:*
+  cut-in time per key, fail-closed time, cluster snapshot age, version-conflict
   rate from SDKs, Grafana dashboard and alert rules. Original
   scope: an HTTP listener (`--admin-listen`, off by default,
   separate from the client port) with:
