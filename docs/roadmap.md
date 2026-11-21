@@ -239,6 +239,120 @@ Per language:
 *Done when:* each SDK passes a shared conformance suite (scripted scenarios
 from `docs/design.md` rules 1–9) against a live `dibsd`.
 
+## M4.5 — Easy adoption: simpler than a soft lock
+
+Goal: a team that would otherwise add `locked_by` / `locked_until` columns picks
+Dibs instead, because it is no harder. A soft lock is two columns and an `if`;
+Dibs must cost about the same to adopt and give more back (queue, presence,
+agents, reasons). Items are in priority order. Items 1 and 2 are the core; 3
+needs an ADR; 2 changes the protocol, so `docs/protocol.md` and the
+conformance fixtures change in the same commit.
+
+**Design rule for this milestone: it must be easier for an AI coding agent to
+add Dibs than to add any other kind of lock.** Agents do most integration
+work, so every item is judged by whether an agent gets it right on the first
+try: one obvious way to do each thing, defaults that need no config, errors that
+say what to do next, and a check that fails loudly when a step is missing.
+Items 9-12 are the agent-specific work; 1-8 also count towards it.
+
+1. **Web middleware is the product** (the M4 item, pulled forward and built
+   before the other SDKs). One `AddDibs(...)` at startup and one
+   `.WithDibs(key: "note/{id}")` per governed endpoint, nothing else.
+   *Done when:* a sample API gains locking, `423` responses and `dibs` read
+   blocks with at most one changed line per endpoint plus one startup line,
+   and a reader can do it from `integrate.md` in under 15 minutes.
+2. **Non-queueing "try" mode** — `acquire {wait:false}` replies `owner` if the
+   key is free, otherwise `busy{owner, expires_in_ms, queue_depth}` and does
+   *not* enqueue (no claim, no token). The middleware uses it by default for UI
+   saves and returns it as the `423` body; queueing is opt-in
+   (`wait: true` or `.WithDibs(queue: true)`). CLI: `dibs acquire --no-wait`.
+   *Done when:* a conformance fixture shows `busy` without a queue entry and
+   no change to a later FIFO order; an agent given `busy` can pick another job;
+   `status` after a `busy` shows no new waiter.
+3. **Fail-open is an explicit, per-route choice** — new ADR amending rule 10.
+   Because the version check still guards every write (ADR 0003), a human edit
+   screen may continue without Dibs, with a banner. Middleware option
+   `onUnavailable: refuse | allow`; default `refuse` for agents and jobs,
+   `allow` for UI routes. `allow` writes still carry the version check and are
+   counted (`dibs_unavailable_allowed_total`).
+   *Done when:* with `dibsd` stopped, a UI route saves (a stale write still
+   gets `409`) and an agent route returns `503`; the choice is one setting per
+   route and is tested in the sample API.
+4. **Progressive disclosure in the SDKs and docs.** The default surface is
+   `hold(key)` and `status(key)`. Token, ack, renew, window, class, urgency,
+   delegate and observe are an "advanced" layer. Sensible defaults need no
+   config: window 30 s, class `long`, urgency `normal`.
+   *Done when:* the .NET README's first example uses only `hold`; a new reader
+   can lock an endpoint without meeting the words *token*, *ack* or *urgency*;
+   `integrate.md` introduces the queue only after the first working hold.
+5. **Shadow mode** — the middleware runs acquire and release but never blocks;
+   it logs and counts "would have been refused (owner alice)" and "would have
+   queued behind 2". `AddDibs(o => o.Mode = Shadow)`.
+   *Done when:* in the sample API, two concurrent edits to one record both
+   succeed under shadow mode and the log and metrics show one would-have-blocked
+   event; switching to enforcing mode needs no other code change.
+6. **Make the version-check prerequisite smaller.**
+   - Ship the EF Core `SaveChangesInterceptor` and the JPA listener (M4) early,
+     since a child-row change that does not bump the root version is the usual
+     trap. *Done when:* a test edits only a child row and still gets a `409` on
+     a stale write.
+   - **Advisory level** (needs an ADR; today ADR 0003 says the check is
+     mandatory): a hold without a version check, which behaves like a soft lock
+     with queue and presence and is labelled "does not protect data".
+     *Done when:* the ADR is accepted, the middleware has an explicit
+     `Level = Advisory`, and its responses and docs carry the warning.
+7. **One-command server.** `dibsd` with no flags runs single-node with sane
+   defaults; a container image and prebuilt binaries (M5) put it one command
+   away; cluster mode is an upgrade step, not the entry point.
+   *Done when:* `docker run` of the image plus `dibs ping` works from a clean
+   machine in under a minute, and `integrate.md` starts with that.
+8. **"Dibs or a lock column?" page** — `docs/vs-soft-lock.md`: when a
+   `locked_by` column is enough (one user per record, rare contention) and when
+   Dibs earns its keep (agents, long edits, queues, presence, visible reasons),
+   with a migration path from one to the other.
+   *Done when:* it is linked from the README and `integrate.md`, and a fresh
+   reader can decide in five minutes.
+9. **Agent integration kit.** `dibs init` and `dibs scan` for a repo an agent
+   has just opened.
+   - `dibs scan` lists write paths (HTTP handlers, ORM saves, job entry points)
+     that look like governed records and proposes the key map from
+     `integrate.md` as a file (`dibs-keys.md`), marking paths with no version
+     check.
+   - `dibs init` writes a short `AGENTS.md` / `CLAUDE.md` snippet and the
+     `skills/dibs-integrate` skill into the user's repo, so every later agent
+     session already knows the rules (key = aggregate root, keep the version
+     check, use `hold`).
+   - Copy-paste snippets for each supported framework are compiled and tested
+     in CI, so an agent never copies code that does not build.
+   *Done when:* in a fresh clone of the sample app, an agent that runs only
+   `dibs init` and `dibs scan` and reads their output can add locking correctly
+   without opening any other Dibs doc.
+10. **Feedback inside the agent's own loop.** A Roslyn analyzer (and, later, an
+    ESLint rule and an IDE-neutral `dibs lint`) that fails the build when a
+    governed write endpoint has no `hold` or `WithDibs`, or writes without a
+    version check, or ignores `lease.Lost`. Messages name the fix and link the
+    doc line.
+    *Done when:* removing the `WithDibs` line or the version check from the
+    sample API fails `dotnet build` with a message an agent can act on, and
+    restoring it passes.
+11. **Errors an agent can act on.** Every `error` reply and every SDK exception
+    carries a stable `code`, a one-line `hint` ("another actor owns it; retry
+    after `retry_after_ms` or use `wait:true`"), and the doc anchor. `423`/`409`
+    bodies from the middleware include the same fields. CLI messages use the
+    same text.
+    *Done when:* each code in `conformance/errors*.ndjson` has a `hint`, a test
+    fails if a new code is added without one, and the `integrate.md` error table
+    is generated from the same source.
+12. **Agent adoption eval** — a repeatable benchmark: give a fresh agent the
+    same small CRUD app and the same task ("make concurrent edits safe") three
+    times, once each with Dibs, an advisory lock column and a database
+    `SELECT ... FOR UPDATE` approach. It records success rate, steps, tokens and
+    whether the result passes a hidden concurrency test. Run against each
+    release; a drop is a regression.
+    *Done when:* the Dibs path is at least as likely to pass first try as the
+    other two and uses no more steps; results are checked in under
+    `docs/agent-eval.md` with the prompt and app so anyone can rerun it.
+
 ## M5 — operate
 
 - **Monitoring interface.** *Started ✅:* `--admin-listen` with `/healthz`,

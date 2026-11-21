@@ -72,6 +72,8 @@
   .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
   .tile h4 { margin: 0 0 4px; font-size: 1rem; }
   .tile p { margin: 0; color: var(--muted); font-size: 0.95rem; }
+  .tile ul { margin: 6px 0 0; padding-left: 18px; font-size: 0.95rem; }
+  .tile li { margin: 6px 0; }
   .pill {
     display: inline-block; padding: 1px 10px; border-radius: 999px; font-size: 0.8rem;
     font-weight: 600; border: 1px solid currentColor;
@@ -112,19 +114,21 @@
 
 <header class="hero">
   <h1>How Dibs works</h1>
-  <p class="lead">Dibs is a small service that answers one question: <b>"who is working on this record right now, and who is next?"</b> It keeps people, AI agents and background jobs from trampling each other's edits, without ever blocking anyone who doesn't need to wait.</p>
+  <p class="lead">Dibs is a small service that helps people, AI agents and jobs cooperate on a shared record: <b>who is working on it right now, who is next, and can I jump the queue?</b> It keeps people, AI agents and background jobs from trampling each other's edits, without ever blocking anyone who doesn't need to wait.</p>
   <nav class="toc" aria-label="Contents">
     <a href="#idea">1 The idea</a>
     <a href="#architecture">2 Architecture</a>
-    <a href="#logical">3 Logical model</a>
-    <a href="#data">4 Data model</a>
-    <a href="#lifecycle">5 A claim's life</a>
-    <a href="#queue">6 Who goes next</a>
+    <a href="#lifecycle">3 A claim's life</a>
+    <a href="#logical">4 Logical model</a>
+    <a href="#data">5 Data model</a>
+    <a href="#queue">6 Who is working, who is next, can I jump the queue?</a>
     <a href="#write">7 A safe write</a>
     <a href="#time">8 Time and leases</a>
     <a href="#events">9 Events and presence</a>
     <a href="#ha">10 High availability</a>
     <a href="#cli">11 The dibs CLI</a>
+    <a href="#proscons">12 Pros and cons</a>
+    <a href="#state">13 Where the work stands</a>
   </nav>
 </header>
 
@@ -176,24 +180,41 @@
     <div class="tile"><h4>It is only a guide</h4><p>A program that ignores Dibs can't corrupt data. The database's own version check still rejects stale writes.</p></div>
   </div>
 
-  <h3>Two layers of safety</h3>
+  <h3>Two layers of safety: what it really means</h3>
+  <p>Dibs and your database's version check do different jobs. <b>Dibs prevents wasted work. The version check prevents wrong data.</b> You need both, but only one of them gets the last word.</p>
   <div class="card">
     <figure>
-      <svg viewBox="0 0 900 200" role="img" aria-label="Two tiers: Dibs for ordering and the version check for correctness">
-        <rect x="20" y="15" width="410" height="170" rx="14" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="2"/>
-        <text x="225" y="48" text-anchor="middle" font-weight="700" font-size="17">Layer 1: Dibs</text>
-        <text x="225" y="76" text-anchor="middle" font-size="14">Who goes next, and who is told.</text>
-        <text x="225" y="100" text-anchor="middle" font-size="14" class="muted">Smooth, fair, friendly.</text>
-        <text x="225" y="150" text-anchor="middle" font-size="13" class="muted">Skip it and you only risk your own retry.</text>
-        <rect x="470" y="15" width="410" height="170" rx="14" fill="var(--owner-soft)" stroke="var(--owner)" stroke-width="2"/>
-        <text x="675" y="48" text-anchor="middle" font-weight="700" font-size="17">Layer 2: the version check</text>
+      <svg viewBox="0 0 900 230" role="img" aria-label="Two layers: Dibs prevents collisions and wasted work, the version check makes any collision harmless">
+        <rect x="20" y="15" width="410" height="200" rx="14" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="2"/>
+        <text x="225" y="46" text-anchor="middle" font-weight="700" font-size="17">Layer 1: Dibs, coordination</text>
+        <text x="225" y="76" text-anchor="middle" font-size="14">"Alice is editing this. You are next."</text>
+        <text x="225" y="100" text-anchor="middle" font-size="13" class="muted">Stops two people spending 20 minutes on the same edit,</text>
+        <text x="225" y="118" text-anchor="middle" font-size="13" class="muted">and only one of them finding out at save time.</text>
+        <text x="225" y="152" text-anchor="middle" font-size="13" font-weight="700">Kept in memory, can be wrong.</text>
+        <text x="225" y="172" text-anchor="middle" font-size="13" class="muted">A lease can lapse, a message can be late,</text>
+        <text x="225" y="190" text-anchor="middle" font-size="13" class="muted">a program can ignore it. It never claims otherwise.</text>
+        <rect x="470" y="15" width="410" height="200" rx="14" fill="var(--owner-soft)" stroke="var(--owner)" stroke-width="2"/>
+        <text x="675" y="46" text-anchor="middle" font-weight="700" font-size="17">Layer 2: the version check, correctness</text>
         <text x="675" y="76" text-anchor="middle" font-size="14" class="mono">UPDATE ... WHERE id=? AND row_version=?</text>
-        <text x="675" y="100" text-anchor="middle" font-size="14" class="muted">Correctness lives here, in your database.</text>
-        <text x="675" y="150" text-anchor="middle" font-size="13" class="muted">A stale write fails. It never overwrites.</text>
+        <text x="675" y="100" text-anchor="middle" font-size="13" class="muted">"Only write if the record is still the one I read."</text>
+        <text x="675" y="118" text-anchor="middle" font-size="13" class="muted">Done atomically by your database.</text>
+        <text x="675" y="152" text-anchor="middle" font-size="13" font-weight="700">The only thing that can say no to a write.</text>
+        <text x="675" y="172" text-anchor="middle" font-size="13" class="muted">0 rows changed means stale: nothing is overwritten,</text>
+        <text x="675" y="190" text-anchor="middle" font-size="13" class="muted">the caller re-reads and retries.</text>
       </svg>
-      <figcaption>Dibs is about experience and order. Correctness always stays in the caller's own write path.</figcaption>
+      <figcaption>Dibs makes collisions rare and polite. The version check makes any collision that still happens harmless.</figcaption>
     </figure>
   </div>
+
+  <table>
+    <tr><th>What happens</th><th>Dibs (layer 1)</th><th>Version check (layer 2)</th></tr>
+    <tr><td><b>Normal day.</b> Alice owns the record, Bob waits.</td><td>Bob sees "Alice is editing, you are 1st", so he does not start typing blind.</td><td>Alice's write matches the version and succeeds.</td></tr>
+    <tr><td><b>Alice's laptop sleeps.</b> Her lease lapses, Bob is granted the key, then Alice wakes and saves.</td><td>Alice's client learns the lease ended; her token is older than Bob's.</td><td>Alice's write carries the old version, so it changes 0 rows. Bob's work is safe.</td></tr>
+    <tr><td><b>A script ignores Dibs</b> and writes anyway.</td><td>Nothing. Dibs only orders the callers that ask it.</td><td>A stale script is rejected; if it wins, the owner's next write is rejected and retries. No silent overwrite.</td></tr>
+    <tr><td><b>Dibs is unreachable.</b></td><td>Clients <em>fail closed</em>: they refuse new governed writes rather than guess. Reads continue.</td><td>Still guards every write that does get through.</td></tr>
+  </table>
+
+  <div class="callout"><b>So what is Dibs worth, if it can be bypassed?</b> It is the difference between "the system tells you someone else is editing and queues you" and "you find out after 20 minutes that you lost". Take Dibs away and your data is still correct, but people hit far more "someone else changed this" errors. Take the version check away and Dibs alone is <em>not</em> enough, because a lease can lapse in the middle of a write. That is why the caller's version check is mandatory (ADR 0003) and why every grant carries a fencing token.</div>
 </section>
 
 <!-- ============================================================ 2 -->
@@ -297,15 +318,119 @@
     <tr><th>Part</th><th>Job</th></tr>
     <tr><td><code>crates/dibs-core</code></td><td>All the rules: claims, queue order, leases, events. Fully unit-tested.</td></tr>
     <tr><td><code>crates/dibsd</code></td><td>Network server, ticker, snapshots. Translates lines of JSON to commands and back.</td></tr>
+    <tr><td><code>crates/dibs-raft</code></td><td>Raft replication of the core, the on-disk log and the peer transport, used by <code>dibsd</code> in a cluster.</td></tr>
     <tr><td><code>crates/dibs-cli</code></td><td>The <code>dibs</code> command-line client (version 0.2.1).</td></tr>
     <tr><td><code>crates/dibs-conformance</code> + <code>conformance/</code></td><td>Scenario files that any client or server must pass.</td></tr>
-    <tr><td><code>sdk/</code></td><td>Client libraries (.NET started; TypeScript and Python to come).</td></tr>
+    <tr><td><code>sdk/</code></td><td>Client libraries (.NET done; Java, TypeScript, Python to come).</td></tr>
   </table>
 </section>
 
 <!-- ============================================================ 3 -->
+<section id="lifecycle">
+  <h2><span class="num">3</span>A claim's life</h2>
+  <p class="sub">What can happen to anyone who calls dibs on a key.</p>
+
+  <div class="card">
+    <figure>
+      <svg viewBox="0 0 900 380" role="img" aria-label="State diagram of a claim: queued, granted awaiting ack, owner, ended">
+        <defs>
+          <marker id="a5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0 0L10 5L0 10z" fill="var(--muted)"/>
+          </marker>
+          <marker id="a5r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0 0L10 5L0 10z" fill="var(--bad)"/>
+          </marker>
+        </defs>
+        <circle cx="30" cy="120" r="8" fill="var(--ink)"/>
+        <line x1="40" y1="120" x2="86" y2="120" stroke="var(--muted)" stroke-width="2" marker-end="url(#a5)"/>
+        <text x="30" y="98" font-size="12" class="muted">acquire</text>
+
+        <rect x="90" y="85" width="150" height="70" rx="12" fill="var(--wait-soft)" stroke="var(--wait)" stroke-width="2"/>
+        <text x="165" y="115" text-anchor="middle" font-weight="700" font-size="15">Queued</text>
+        <text x="165" y="136" text-anchor="middle" font-size="12" class="muted">in line</text>
+
+        <rect x="340" y="85" width="170" height="70" rx="12" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="2"/>
+        <text x="425" y="113" text-anchor="middle" font-weight="700" font-size="15">Granted</text>
+        <text x="425" y="134" text-anchor="middle" font-size="12" class="muted">must acknowledge in time</text>
+
+        <rect x="620" y="85" width="170" height="70" rx="12" fill="var(--owner-soft)" stroke="var(--owner)" stroke-width="2"/>
+        <text x="705" y="113" text-anchor="middle" font-weight="700" font-size="15">Owner</text>
+        <text x="705" y="134" text-anchor="middle" font-size="12" class="muted">editing; keeps renewing</text>
+
+        <line x1="240" y1="120" x2="338" y2="120" stroke="var(--muted)" stroke-width="2" marker-end="url(#a5)"/>
+        <text x="289" y="110" text-anchor="middle" font-size="11" class="muted">turn comes</text>
+        <line x1="510" y1="120" x2="618" y2="120" stroke="var(--muted)" stroke-width="2" marker-end="url(#a5)"/>
+        <text x="564" y="110" text-anchor="middle" font-size="11" class="muted">renew = ack</text>
+        <path d="M705 85 C705 50 760 50 760 83" fill="none" stroke="var(--muted)" stroke-width="1.8" marker-end="url(#a5)"/>
+        <text x="745" y="40" text-anchor="middle" font-size="11" class="muted">renew again, again...</text>
+
+        <!-- ended -->
+        <rect x="340" y="270" width="320" height="76" rx="12" fill="var(--bad-soft)" stroke="var(--bad)" stroke-width="2"/>
+        <text x="500" y="298" text-anchor="middle" font-weight="700" font-size="15">Ended</text>
+        <text x="500" y="320" text-anchor="middle" font-size="12" class="muted">released · left · expired · not_acked</text>
+        <line x1="705" y1="155" x2="600" y2="268" stroke="var(--owner)" stroke-width="2" marker-end="url(#a5)"/>
+        <text x="690" y="215" font-size="11" class="muted">release (done)</text>
+        <text x="690" y="230" font-size="11" class="muted">or lease lapses</text>
+        <line x1="425" y1="155" x2="425" y2="268" stroke="var(--bad)" stroke-width="2" marker-end="url(#a5r)"/>
+        <text x="435" y="205" font-size="11" class="muted">no ack in time:</text>
+        <text x="435" y="220" font-size="11" class="muted">skipped (not_acked)</text>
+        <path d="M165 155 C165 250 250 300 338 305" fill="none" stroke="var(--bad)" stroke-width="2" marker-end="url(#a5r)"/>
+        <text x="110" y="250" font-size="11" class="muted">leave the line</text>
+      </svg>
+      <figcaption>The two timeouts are what make Dibs forgiving: a waiter who vanished is skipped, and an owner who stopped renewing is dropped. Both are recorded as events.</figcaption>
+    </figure>
+  </div>
+
+  <h3>One claim, start to finish</h3>
+  <p>Say Bob (an AI agent) wants to edit <code>title/42</code> while Alice is already editing it. Here is everything that happens to Bob's claim, and what Bob's app is expected to do at each step.</p>
+  <table>
+    <tr><th>#</th><th>State</th><th>What Dibs does</th><th>What Bob's app does</th></tr>
+    <tr><td>1</td><td><span class="pill wait">Queued</span></td><td><code>acquire</code> finds Alice owning the key, so Bob gets a token (say 8) and a place in line. Asking again as the same actor returns the same token.</td><td>Shows "Alice is editing, you are 1st" and waits. It can leave at any time with <code>leave</code>.</td></tr>
+    <tr><td>2</td><td><span class="pill view">Called</span> (granted)</td><td>Alice releases or her lease lapses. Bob is next by the rules of section 6, so Dibs sends a <code>granted</code> event and starts Bob's <b>ack timer</b>.</td><td>Must answer in time. If Bob's window passes with no answer, Bob is skipped (<code>not_acked</code>) and the next waiter is called, so a dead waiter never stalls the line.</td></tr>
+    <tr><td>3</td><td><span class="pill owner">Owner</span></td><td>Bob's <code>renew</code> counts as the ack. The key is his and the lease runs for one window.</td><td>Starts the edit. The SDK renews automatically about every window ÷ 3, and the app uses the token as a fencing token on its write.</td></tr>
+    <tr><td>4</td><td><span class="pill owner">Owner, working</span></td><td>Every renew pushes the lease forward. Viewers and waiters are told about changes and joins.</td><td>Writes to the database with the version check. If it gets 0 rows, someone else changed the record: re-read and retry.</td></tr>
+    <tr><td>5</td><td><span class="pill bad">Ended</span></td><td>Bob's claim is gone and the next waiter is called. The reason is recorded in an <code>ended</code> event.</td><td>Normally by <code>release</code>, reporting the change (new version, fields touched) and an idempotency key.</td></tr>
+  </table>
+
+  <h3>The four ways a claim ends</h3>
+  <table>
+    <tr><th>Reason</th><th>Who caused it</th><th>What it means</th><th>What happens next</th></tr>
+    <tr><td><code>released</code></td><td>The owner</td><td>Finished normally. The change is recorded even if the lease had just lapsed, because the write really happened.</td><td>The next waiter is called; watchers get <code>changed</code>.</td></tr>
+    <tr><td><code>left</code></td><td>A waiter or viewer</td><td>Gave up waiting, or closed the screen.</td><td>The line closes up behind them.</td></tr>
+    <tr><td><code>expired</code></td><td>Time</td><td>No renew within the window: a person walked away, or a program crashed. Dibs treats both alike.</td><td>The next waiter is called. The away person's draft stays on their own machine; coming back, they join the line again and read the <code>changed</code> events they missed.</td></tr>
+    <tr><td><code>not_acked</code></td><td>Time</td><td>Called, but never answered.</td><td>Skipped; the next waiter is called. Re-acquiring later is a brand new claim at the back, with a new clock.</td></tr>
+  </table>
+
+  <h3>Side paths</h3>
+  <div class="grid">
+    <div class="tile"><h4>Delegation</h4><p>The owner hands the key to a specific waiter ("let this agent go first"). The owner is <em>suspended</em>: the lease does not run out meanwhile. When the delegate releases or expires, the owner gets the key back (a <code>reverted</code> event).</p></div>
+    <div class="tile"><h4>Viewers</h4><p>A viewer's claim is separate: <code>observe</code> gives a token and a lease, renewed until <code>leave</code> or expiry. A viewer never queues, never blocks and is never promoted. Ownership behaves as if viewers were not there.</p></div>
+    <div class="tile"><h4>Skipping ahead</h4><p>A queued claim can be moved up by urgency, a short-job cut-in or aging. Only the order changes. Its state is still "Queued". See section 6.</p></div>
+    <div class="tile"><h4>Dibs restarts</h4><p>On a single node a crash loses at most one snapshot interval, and actors simply re-acquire. In a cluster, claims, queue and tokens survive a leader change.</p></div>
+  </div>
+
+  <div class="callout"><b>Every state has a timeout, so nothing waits forever.</b> A queued claim is skipped if it won't answer, an owner is dropped if it stops renewing, and a viewer expires too. That is why Dibs can promise the line keeps moving even when people close laptops and programs crash.</div>
+
+  <h3>The twelve rules, short version</h3>
+  <ol class="rules">
+    <li><div><b>Acquire</b><span>Key free: you own it. Otherwise you join the line. Asking twice as the same actor returns the same token, so retries are safe.</span></div></li>
+    <li><div><b>Renew</b><span>Extends your lease. It is also how you acknowledge a grant.</span></div></li>
+    <li><div><b>Release</b><span>Hands the key on. It can report the change you made (new version, fields touched) and an idempotency key. Recorded even if your lease had just lapsed, because the write really happened.</span></div></li>
+    <li><div><b>Promotion</b><span>On release, urgent waiters go first; otherwise one short job may cut in, capped so it can't hog the key; otherwise strict arrival order. Nobody is ever kicked off mid-session.</span></div></li>
+    <li><div><b>Grant needs an ack</b><span>A called waiter must answer within its window or it is skipped. Dead waiters don't stall the line.</span></div></li>
+    <li><div><b>Lapsed lease</b><span>No renew means expired, and the next waiter is called. An away human and a crashed program are treated alike.</span></div></li>
+    <li><div><b>Delegate</b><span>The owner can hand the key to a specific waiter and gets it back when that waiter finishes.</span></div></li>
+    <li><div><b>Subscriptions</b><span>Everyone involved with a key hears about grants, endings, queue changes and committed changes, each numbered per key.</span></div></li>
+    <li><div><b>Outcome lookup</b><span>"Did my write already win?" can be asked later using the idempotency key, so a lost reply never means a double write.</span></div></li>
+    <li><div><b>Fail closed</b><span>If Dibs can't be reached, clients refuse new governed writes and keep reads working.</span></div></li>
+    <li><div><b>Lazy state</b><span>A key exists only while someone holds, waits or watches. Nothing to pre-create.</span></div></li>
+    <li><div><b>Observers</b><span>Viewers show up in the status and in events, but never affect who may edit.</span></div></li>
+  </ol>
+</section>
+
+<!-- ============================================================ 4 -->
 <section id="logical">
-  <h2><span class="num">3</span>Logical model</h2>
+  <h2><span class="num">4</span>Logical model</h2>
   <p class="sub">The handful of ideas everything else is built from.</p>
 
   <div class="card">
@@ -357,9 +482,9 @@
   </div>
 </section>
 
-<!-- ============================================================ 4 -->
+<!-- ============================================================ 5 -->
 <section id="data">
-  <h2><span class="num">4</span>Data model</h2>
+  <h2><span class="num">5</span>Data model</h2>
   <p class="sub">What the server actually stores, all in memory. Fields shown are the main ones.</p>
 
   <div class="card">
@@ -473,83 +598,10 @@
 ← {"event":"granted","seq":3,"key":"title/42","token":8,"expires_at":...}   ← pushed later</pre>
 </section>
 
-<!-- ============================================================ 5 -->
-<section id="lifecycle">
-  <h2><span class="num">5</span>A claim's life</h2>
-  <p class="sub">What can happen to anyone who calls dibs on a key.</p>
-
-  <div class="card">
-    <figure>
-      <svg viewBox="0 0 900 380" role="img" aria-label="State diagram of a claim: queued, granted awaiting ack, owner, ended">
-        <defs>
-          <marker id="a5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-            <path d="M0 0L10 5L0 10z" fill="var(--muted)"/>
-          </marker>
-          <marker id="a5r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-            <path d="M0 0L10 5L0 10z" fill="var(--bad)"/>
-          </marker>
-        </defs>
-        <circle cx="30" cy="120" r="8" fill="var(--ink)"/>
-        <line x1="40" y1="120" x2="86" y2="120" stroke="var(--muted)" stroke-width="2" marker-end="url(#a5)"/>
-        <text x="30" y="98" font-size="12" class="muted">acquire</text>
-
-        <rect x="90" y="85" width="150" height="70" rx="12" fill="var(--wait-soft)" stroke="var(--wait)" stroke-width="2"/>
-        <text x="165" y="115" text-anchor="middle" font-weight="700" font-size="15">Queued</text>
-        <text x="165" y="136" text-anchor="middle" font-size="12" class="muted">in line</text>
-
-        <rect x="340" y="85" width="170" height="70" rx="12" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="2"/>
-        <text x="425" y="113" text-anchor="middle" font-weight="700" font-size="15">Granted</text>
-        <text x="425" y="134" text-anchor="middle" font-size="12" class="muted">must acknowledge in time</text>
-
-        <rect x="620" y="85" width="170" height="70" rx="12" fill="var(--owner-soft)" stroke="var(--owner)" stroke-width="2"/>
-        <text x="705" y="113" text-anchor="middle" font-weight="700" font-size="15">Owner</text>
-        <text x="705" y="134" text-anchor="middle" font-size="12" class="muted">editing; keeps renewing</text>
-
-        <line x1="240" y1="120" x2="338" y2="120" stroke="var(--muted)" stroke-width="2" marker-end="url(#a5)"/>
-        <text x="289" y="110" text-anchor="middle" font-size="11" class="muted">turn comes</text>
-        <line x1="510" y1="120" x2="618" y2="120" stroke="var(--muted)" stroke-width="2" marker-end="url(#a5)"/>
-        <text x="564" y="110" text-anchor="middle" font-size="11" class="muted">renew = ack</text>
-        <path d="M705 85 C705 50 760 50 760 83" fill="none" stroke="var(--muted)" stroke-width="1.8" marker-end="url(#a5)"/>
-        <text x="745" y="40" text-anchor="middle" font-size="11" class="muted">renew again, again...</text>
-
-        <!-- ended -->
-        <rect x="340" y="270" width="320" height="76" rx="12" fill="var(--bad-soft)" stroke="var(--bad)" stroke-width="2"/>
-        <text x="500" y="298" text-anchor="middle" font-weight="700" font-size="15">Ended</text>
-        <text x="500" y="320" text-anchor="middle" font-size="12" class="muted">released · left · expired · not_acked</text>
-        <line x1="705" y1="155" x2="600" y2="268" stroke="var(--owner)" stroke-width="2" marker-end="url(#a5)"/>
-        <text x="690" y="215" font-size="11" class="muted">release (done)</text>
-        <text x="690" y="230" font-size="11" class="muted">or lease lapses</text>
-        <line x1="425" y1="155" x2="425" y2="268" stroke="var(--bad)" stroke-width="2" marker-end="url(#a5r)"/>
-        <text x="435" y="205" font-size="11" class="muted">no ack in time:</text>
-        <text x="435" y="220" font-size="11" class="muted">skipped (not_acked)</text>
-        <path d="M165 155 C165 250 250 300 338 305" fill="none" stroke="var(--bad)" stroke-width="2" marker-end="url(#a5r)"/>
-        <text x="110" y="250" font-size="11" class="muted">leave the line</text>
-      </svg>
-      <figcaption>The two timeouts are what make Dibs forgiving: a waiter who vanished is skipped, and an owner who stopped renewing is dropped. Both are recorded as events.</figcaption>
-    </figure>
-  </div>
-
-  <h3>The twelve rules, short version</h3>
-  <ol class="rules">
-    <li><div><b>Acquire</b><span>Key free: you own it. Otherwise you join the line. Asking twice as the same actor returns the same token, so retries are safe.</span></div></li>
-    <li><div><b>Renew</b><span>Extends your lease. It is also how you acknowledge a grant.</span></div></li>
-    <li><div><b>Release</b><span>Hands the key on. It can report the change you made (new version, fields touched) and an idempotency key. Recorded even if your lease had just lapsed, because the write really happened.</span></div></li>
-    <li><div><b>Promotion</b><span>On release, urgent waiters go first; otherwise one short job may cut in, capped so it can't hog the key; otherwise strict arrival order. Nobody is ever kicked off mid-session.</span></div></li>
-    <li><div><b>Grant needs an ack</b><span>A called waiter must answer within its window or it is skipped. Dead waiters don't stall the line.</span></div></li>
-    <li><div><b>Lapsed lease</b><span>No renew means expired, and the next waiter is called. An away human and a crashed program are treated alike.</span></div></li>
-    <li><div><b>Delegate</b><span>The owner can hand the key to a specific waiter and gets it back when that waiter finishes.</span></div></li>
-    <li><div><b>Subscriptions</b><span>Everyone involved with a key hears about grants, endings, queue changes and committed changes, each numbered per key.</span></div></li>
-    <li><div><b>Outcome lookup</b><span>"Did my write already win?" can be asked later using the idempotency key, so a lost reply never means a double write.</span></div></li>
-    <li><div><b>Fail closed</b><span>If Dibs can't be reached, clients refuse new governed writes and keep reads working.</span></div></li>
-    <li><div><b>Lazy state</b><span>A key exists only while someone holds, waits or watches. Nothing to pre-create.</span></div></li>
-    <li><div><b>Observers</b><span>Viewers show up in the status and in events, but never affect who may edit.</span></div></li>
-  </ol>
-</section>
-
 <!-- ============================================================ 6 -->
 <section id="queue">
-  <h2><span class="num">6</span>Who goes next</h2>
-  <p class="sub">Fair by default, with three honest ways to jump ahead.</p>
+  <h2><span class="num">6</span>Who is working, who is next, and can I jump the queue?</h2>
+  <p class="sub">Fair by default, with a few honest ways to jump ahead. Nobody can push the current owner out.</p>
 
   <div class="card">
     <figure>
@@ -599,6 +651,32 @@
       </svg>
       <figcaption>Aging means a normal waiter can't be starved forever by a stream of urgent ones, and the cut-in cap means quick jobs can't monopolise the key. Every jump is explained in the status and events (<code>why</code>).</figcaption>
     </figure>
+  </div>
+
+  <h3>Right now: who is working, who is next?</h3>
+  <p>One call answers it, from the CLI or an SDK. The list is in the order people will actually be called, and each waiter says <em>why</em> they sit there:</p>
+  <pre>$ dibs status title/42
+title/42: held by alice (human), token 7, lease ends in 24s
+  1. di (autonomous) token 11 [long, high] why=urgent
+  2. cy (code)       token 10 [short, normal] why=cut_in
+  3. ann (human)     token 8  [long, normal] why=fifo
+  viewing: dana (human) token 9
+  last version: v9</pre>
+  <p class="sub">Illustrative; the layout follows <code>dibs status</code>.</p>
+
+  <h3>Can I jump the queue?</h3>
+  <p>Yes, in a few controlled ways. All of them only take effect <b>when the owner releases or expires</b>. None can interrupt someone who is mid-edit.</p>
+  <table>
+    <tr><th>Way</th><th>How</th><th>Limit</th></tr>
+    <tr><td><b>Say it is urgent</b></td><td><code>dibs acquire title/42 --urgency high</code>, or later <code>dibs reprioritize title/42 TOKEN --urgency high</code>. Anyone can send a reprioritize.</td><td>Goes ahead of every normal waiter. Several urgent waiters still go in arrival order. Each change is a <code>reprioritized</code> event naming who asked, so it is auditable.</td></tr>
+    <tr><td><b>Be a quick job</b></td><td>Declare <code>class = short</code> when you acquire.</td><td>May cut in ahead of the head of the line, but only within a cap (<code>cutin_cap_ms</code>) since the head last had a turn, so short jobs cannot hog the key.</td></tr>
+    <tr><td><b>Just wait</b> (aging)</td><td>Nothing to do.</td><td>After <code>age_to_high_ms</code> a normal waiter counts as high, so a stream of urgent callers cannot starve it forever.</td></tr>
+    <tr><td><b>Be handed the key</b></td><td>The owner calls <code>delegate</code> to a chosen waiter.</td><td>Needs the owner's cooperation; the owner gets the key back when the delegate finishes.</td></tr>
+  </table>
+  <div class="grid">
+    <div class="tile"><h4>You can't</h4><p>Kick the owner off, jump in mid-session, or rank by who you are. The actor kind (human, AI, job) is reported but never ranks anyone.</p></div>
+    <div class="tile"><h4>Operators can tune it</h4><p>A per-prefix policy (<code>set_policy</code>) changes the cut-in cap and aging time, for example "<code>title/</code> ages faster than <code>draft/</code>". If humans should go first, that is configuration that sets urgency.</p></div>
+    <div class="tile"><h4>Nothing is hidden</h4><p><code>status</code> shows <code>why</code> for each waiter; <code>queue_changed</code> and <code>bypassed_by</code> say who was moved ahead of whom. The reasoning is in ADR 0006.</p></div>
   </div>
 </section>
 
@@ -752,8 +830,8 @@
 
 <!-- ============================================================ 10 -->
 <section id="ha">
-  <h2><span class="num">10</span>High availability (planned)</h2>
-  <p class="sub">Today: one server that snapshots to disk. Next: three servers that agree.</p>
+  <h2><span class="num">10</span>High availability</h2>
+  <p class="sub">Three servers that agree (Raft). Built and tested; not yet benchmarked or hardened.</p>
 
   <div class="card">
     <figure>
@@ -785,7 +863,8 @@
       <figcaption>A command counts once a majority has it. Three nodes survive one failure; five survive two. The pure core is what makes this simple: each node just applies the same commands in the same order.</figcaption>
     </figure>
   </div>
-  <p>The target: kill the leader during heavy load and a new one is serving within 2 seconds, with no key ever owned by two actors and no committed grant lost.</p>
+  <p>The target: kill the leader during heavy load and a new one is serving within 2 seconds, with no key ever owned by two actors and no committed grant lost. A three-process test kills the leader and sees a new one in about 1.5 s with claims, queue and tokens intact. A 20-way load test and a Jepsen-style test (partitions, crashes, clock skew) check that no token is ever granted twice. Followers answer <code>not_leader</code> and the CLI follows the leader; the SDKs do not yet.</p>
+  <p>Reads can be <b>consistent</b> (<code>"consistent":true</code>, confirmed by the leader) or the default local read, which may be slightly stale.</p>
 </section>
 
 <!-- ============================================================ 11 -->
@@ -830,6 +909,89 @@
     <tr><td><code>dibs --json ...</code></td><td>Machine-readable output for scripts and agents.</td></tr>
   </table>
   <p>Exit codes: <code>0</code> ok · <code>1</code> server error · <code>2</code> usage · <code>3</code> cannot reach Dibs (fails closed) · <code>70</code> lease lost during <code>--hold</code> · <code>75</code> gave up waiting.</p>
+</section>
+
+<!-- ============================================================ 12 -->
+<section id="proscons">
+  <h2><span class="num">12</span>Pros and cons of using Dibs</h2>
+  <p class="sub">Honest trade-offs, so you can decide whether a record is worth governing.</p>
+
+  <div class="grid">
+    <div class="tile" style="border-color: var(--owner)">
+      <h4><span class="pill owner">Pros</span></h4>
+      <ul>
+        <li><b>No wasted edits.</b> People and agents see who is editing and wait their turn instead of finding out at save time.</li>
+        <li><b>Fair and visible.</b> The line is ordered and every jump is explained (<code>why</code>), so nobody wonders why they were passed over.</li>
+        <li><b>One model for everyone.</b> People, AI agents and background jobs use the same rules. Actor kind never ranks anyone.</li>
+        <li><b>Your data stays safe.</b> The version check still guards every write, so a Dibs mistake, outage or bypass costs a retry, never corrupt data.</li>
+        <li><b>Forgiving.</b> Leases, ack timeouts and skipping mean away users and crashed programs never block the line, and drafts are kept.</li>
+        <li><b>Small footprint.</b> No schema in your database, no keys to create. One line per governed endpoint with the middleware planned for the SDKs.</li>
+        <li><b>Highly available.</b> Three nodes survive one failure; the leader can be killed under load and a new one serves in about 1.5 s.</li>
+        <li><b>Easy to inspect.</b> <code>dibs status</code>, <code>dibs watch</code>, resumable events and an outcome lookup for lost replies.</li>
+      </ul>
+    </div>
+    <div class="tile" style="border-color: var(--bad)">
+      <h4><span class="pill bad">Cons</span></h4>
+      <ul>
+        <li><b>One more service to run.</b> HA means three nodes, with disks and monitoring.</li>
+        <li><b>An extra hop on governed writes.</b> Acquire and release add round trips, and waiting itself takes time.</li>
+        <li><b>Fails closed.</b> If Dibs is unreachable, new governed writes are refused. HA makes this rare, not impossible.</li>
+        <li><b>Not a correctness tool.</b> You must keep the version check, and ORMs need the root version bumped when only a child row changes.</li>
+        <li><b>Only guards callers that use it.</b> A script that ignores Dibs is not stopped, only caught by the version check.</li>
+        <li><b>Needs a good key.</b> Too coarse and people queue needlessly; too fine and related edits collide anyway. Pick the aggregate root.</li>
+        <li><b>State is in memory.</b> A lone node can lose up to one snapshot interval on a crash (clients re-acquire). Cluster mode costs fsync latency, or accepts a small risk with <code>--no-flush</code>.</li>
+        <li><b>Young.</b> No authentication or TLS yet, no benchmarks, and only the .NET SDK so far.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h3>Versus a plain "soft lock" column</h3>
+  <p>A soft lock is two columns, <code>locked_by</code> and <code>locked_until</code>, plus an <code>if</code>. It is the honest alternative, so here is the comparison.</p>
+  <table>
+    <tr><th></th><th>Soft lock column</th><th>Dibs</th></tr>
+    <tr><td><b>Setup</b></td><td>None. Lives in your database.</td><td>A server (three nodes for HA) and a client library.</td></tr>
+    <tr><td><b>Code per endpoint</b></td><td>A few lines.</td><td>One line with the planned middleware; today a <code>hold</code> block.</td></tr>
+    <tr><td><b>Waiting in line</b></td><td>No. Callers poll and race, and the loser may starve.</td><td>Fair queue with urgency, aging and short-job cut-in.</td></tr>
+    <tr><td><b>Who is editing, live</b></td><td>Only by polling the row.</td><td>Presence and push events, with catch-up after a dropped connection.</td></tr>
+    <tr><td><b>Crashed or away holder</b></td><td>Stuck until <code>locked_until</code>, and nobody is told.</td><td>Lease and ack timers; the line moves on and says why.</td></tr>
+    <tr><td><b>Humans, agents and jobs</b></td><td>Each invents its own convention.</td><td>One model; every jump is explained.</td></tr>
+    <tr><td><b>If it is down</b></td><td>Fails with your database, so usually open.</td><td>Fails closed today. Choosing "allow" per route is planned.</td></tr>
+    <tr><td><b>Correctness</b></td><td>Still needs a version check.</td><td>Still needs a version check.</td></tr>
+  </table>
+
+  <h3>Making the cons smaller (planned)</h3>
+  <p>Several cons above are being worked on in <code>docs/roadmap.md</code> under "M4.5 Easy adoption". The goal is that Dibs costs about as much to adopt as a soft lock, and that an AI coding agent finds it easier to add than any other lock.</p>
+  <ul>
+    <li><b>Try mode.</b> A no-wait acquire that answers "busy, Alice has it for 40 s" without joining the line, which is the soft-lock experience.</li>
+    <li><b>Fail-open for people.</b> A per-route choice, so an edit screen can keep saving (still version-checked) if Dibs is down, while agents and jobs stay fail-closed.</li>
+    <li><b>One-line middleware</b> and a <b>shadow mode</b> that only logs what it would have blocked.</li>
+    <li><b>Agent-friendly adoption.</b> <code>dibs init</code> and <code>dibs scan</code>, build-time checks for missing locks or version checks, errors that say what to do next, and a repeatable benchmark against other locking approaches.</li>
+  </ul>
+
+  <div class="callout"><b>Rule of thumb.</b> Use Dibs for records that several people, agents or jobs edit for minutes at a time, where losing an edit hurts. Skip it for short, rarely contended writes: the database's version check alone is simpler and enough.</div>
+</section>
+
+<!-- ============================================================ 13 -->
+<section id="state">
+  <h2><span class="num">13</span>Where the work stands</h2>
+  <p class="sub">A snapshot of <code>docs/roadmap.md</code>, which wins if they disagree. Written 2026-11-21.</p>
+
+  <table>
+    <tr><th>Milestone</th><th>Status</th><th>What exists</th></tr>
+    <tr><td>M1 Core + single node</td><td><span class="pill owner">done</span></td><td>State machine, TCP/NDJSON server, snapshots.</td></tr>
+    <tr><td>M1.5 State-machine extensions</td><td><span class="pill owner">done</span></td><td>Resumable <code>watch</code>, observers, urgency and aging (ADR 0006), <code>status_many</code>.</td></tr>
+    <tr><td>M2 Agent-ready adoption</td><td><span class="pill owner">done</span></td><td>Conformance fixtures and Rust runner, <code>dibs</code> CLI 0.2.1, <code>dibsd --dev</code>, <code>integrate.md</code> + skill + <code>llms.txt</code> (checked with a fresh agent), UTCP manual (ADR 0007).</td></tr>
+    <tr><td>M3 High availability (Raft)</td><td><span class="pill owner">mostly done</span></td><td>Raft cluster, fsync'd journal with compaction, leader routing, consistent reads, HA fixtures, fail-closed failover, Jepsen-style test. <b>Open:</b> streaming a large snapshot to a far-behind follower; dynamic membership.</td></tr>
+    <tr><td>M4 SDKs</td><td><span class="pill wait">in progress</span></td><td>.NET client (<code>dibs-lock</code>: hold, observe, reconnect and resume) and the <code>hello-dibs</code> demo. <b>Open:</b> EF Core interceptor, web middleware, test-server package, Java, TypeScript, Python, SDK conformance runners, SDKs following <code>not_leader</code>.</td></tr>
+    <tr><td>M5 Operate</td><td><span class="pill bad">not started</span></td><td>Metrics and health endpoints, benchmarks, release builds and CI, Windows service, container image.</td></tr>
+    <tr><td>M6 Hardening</td><td><span class="pill bad">not started</span></td><td>Performance baselines, stress and chaos, authentication and TLS, threat model.</td></tr>
+  </table>
+
+  <div class="grid">
+    <div class="tile"><h4>Safe to try today</h4><p>A single node or a three-node cluster, from the CLI or the .NET client. <code>docs/manual-testing.md</code> walks through the behaviours on this page by hand.</p></div>
+    <div class="tile"><h4>Not ready for production</h4><p>No authentication or TLS, no metrics, no benchmarks, and the peer port is unauthenticated. Those are M5 and M6.</p></div>
+    <div class="tile"><h4>Before going public</h4><p>Final registry names (<code>dibs</code> is taken), CONTRIBUTING, code of conduct and CI.</p></div>
+  </div>
 </section>
 
 <footer>
