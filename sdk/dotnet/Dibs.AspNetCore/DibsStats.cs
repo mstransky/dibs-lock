@@ -13,8 +13,9 @@ public sealed class DibsStats
     private static readonly Counter<long> HoldsC = M.CreateCounter<long>("dibs.holds");
     private static readonly Counter<long> RefusedC = M.CreateCounter<long>("dibs.refused");
     private static readonly Counter<long> WouldBlockC = M.CreateCounter<long>("dibs.would_block");
+    private static readonly Counter<long> WouldQueueC = M.CreateCounter<long>("dibs.would_queue");
     private static readonly Counter<long> UnavailableC = M.CreateCounter<long>("dibs.unavailable");
-    private long _holds, _refused, _wouldBlock, _unavailable;
+    private long _holds, _refused, _wouldBlock, _wouldQueue, _unavailable;
 
     /// <summary>Requests that held their key and ran.</summary>
     public long Holds => Interlocked.Read(ref _holds);
@@ -22,11 +23,14 @@ public sealed class DibsStats
     public long Refused => Interlocked.Read(ref _refused);
     /// <summary>Shadow mode: requests that enforcing mode would have refused or queued.</summary>
     public long WouldBlock => Interlocked.Read(ref _wouldBlock);
+    /// <summary>Shadow mode: the part of <see cref="WouldBlock"/> on routes that queue (enforcing mode would have waited, not refused).</summary>
+    public long WouldQueue => Interlocked.Read(ref _wouldQueue);
     /// <summary>Requests answered 503, or in shadow mode run, because dibsd was unreachable.</summary>
     public long Unavailable => Interlocked.Read(ref _unavailable);
 
     internal void Hold() { Interlocked.Increment(ref _holds); HoldsC.Add(1); }
     internal void Refuse() { Interlocked.Increment(ref _refused); RefusedC.Add(1); }
     internal void WouldBlockOne() { Interlocked.Increment(ref _wouldBlock); WouldBlockC.Add(1); }
+    internal void WouldQueueOne() { Interlocked.Increment(ref _wouldQueue); WouldQueueC.Add(1); }
     internal void Down() { Interlocked.Increment(ref _unavailable); UnavailableC.Add(1); }
 }

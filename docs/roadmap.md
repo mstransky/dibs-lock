@@ -285,7 +285,7 @@ Items 9-12 are the agent-specific work; 1-8 also count towards it.
    *Done when:* the .NET README's first example uses only `hold`; a new reader
    can lock an endpoint without meeting the words *token*, *ack* or *urgency*;
    `integrate.md` introduces the queue only after the first working hold.
-5. **Shadow mode** — the middleware runs acquire and release but never blocks;
+5. **Shadow mode** ✅ (.NET: `DibsMode.Shadow`, `DibsStats.WouldBlock`/`WouldQueue`, meter `Dibs.AspNetCore`) — the middleware runs acquire and release but never blocks;
    it logs and counts "would have been refused (owner alice)" and "would have
    queued behind 2". `AddDibs(o => o.Mode = Shadow)`.
    *Done when:* in the sample API, two concurrent edits to one record both

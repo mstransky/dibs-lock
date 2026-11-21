@@ -91,5 +91,31 @@ public class NotesApiTests(DibsdFixture dibsd) : IClassFixture<DibsdFixture>
         var res = await app.CreateClient().SendAsync(Put("shadow", "x", 0, "alice"));
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
         Assert.Equal(1, app.Services.GetRequiredService<DibsStats>().WouldBlock);
+        Assert.Equal(0, app.Services.GetRequiredService<DibsStats>().WouldQueue);
+    }
+
+    [Fact]
+    public async Task Shadow_mode_reports_a_queueing_route_as_would_queue_and_does_not_wait()
+    {
+        await using var app = App(mode: DibsMode.Shadow);
+        await using var holder = await Holder("note/q", "bob");
+        var res = await app.CreateClient().PostAsJsonAsync("/notes/q/append", new { text = "x" });
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        var stats = app.Services.GetRequiredService<DibsStats>();
+        Assert.Equal(1, stats.WouldQueue);
+        Assert.Equal(1, stats.WouldBlock);
+    }
+
+    [Fact]
+    public async Task Enforcing_mode_makes_the_queueing_route_wait_for_its_turn()
+    {
+        await using var app = App();
+        await using var bob = await DibsClient.ConnectAsync(new DibsClientOptions { Endpoints = [dibsd.Endpoint], Actor = new DibsActor("bob", "human") });
+        var holder = await bob.HoldAsync("note/w", new HoldOptions { Window = TimeSpan.FromSeconds(20) });
+        var pending = app.CreateClient().PostAsJsonAsync("/notes/w/append", new { text = "x" });
+        await Task.Delay(300);
+        Assert.False(pending.IsCompleted);
+        await holder.DisposeAsync();
+        Assert.Equal(HttpStatusCode.OK, (await pending.WaitAsync(TimeSpan.FromSeconds(5))).StatusCode);
     }
 }

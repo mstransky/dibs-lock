@@ -77,11 +77,11 @@ public static partial class DibsExtensions
         }
         catch (DibsBusyException b)
         {
-            if (Blocked(http, stats, log, shadow, key, actor, b.Owner, b.ExpiresInMs, b.QueueDepth) is { } refused) return refused;
+            if (Blocked(http, stats, log, shadow, route.Queue, key, actor, b.Owner, b.ExpiresInMs, b.QueueDepth) is { } refused) return refused;
         }
         catch (DibsWaitTimeoutException)
         {
-            if (Blocked(http, stats, log, shadow, key, actor, null, 0, 0) is { } refused) return refused;
+            if (Blocked(http, stats, log, shadow, route.Queue, key, actor, null, 0, 0) is { } refused) return refused;
         }
         catch (DibsException e) when (e is DibsUnavailableException or DibsProtocolException)
         {
@@ -106,13 +106,19 @@ public static partial class DibsExtensions
     }
 
     /// <summary>The 423 answer, or null in shadow mode (counted and logged, request goes on).</summary>
-    private static IResult? Blocked(HttpContext http, DibsStats stats, ILogger log, bool shadow, string key, DibsActor actor,
+    private static IResult? Blocked(HttpContext http, DibsStats stats, ILogger log, bool shadow, bool queueing, string key, DibsActor actor,
         DibsActor? owner, long expiresInMs, int depth)
     {
         if (shadow)
         {
             stats.WouldBlockOne();
-            log.LogWarning("shadow: {Actor} would have been refused on {Key} (owner {Owner})", actor.Id, key, owner?.Id);
+            if (queueing)
+            {
+                stats.WouldQueueOne();
+                log.LogWarning("shadow: {Actor} would have queued behind {Ahead} on {Key} (owner {Owner})", actor.Id, depth + 1, key, owner?.Id);
+            }
+            else
+                log.LogWarning("shadow: {Actor} would have been refused on {Key} (owner {Owner})", actor.Id, key, owner?.Id);
             return null;
         }
         stats.Refuse();

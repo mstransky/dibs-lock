@@ -48,8 +48,9 @@ What you get, without touching the handlers:
   `http.ReportDibsChange(version, "field")` to send it with the release.
 
 Try it without risk first: `o.Mode = DibsMode.Shadow` never blocks. It logs
-"would have been refused" and counts it in `DibsStats.WouldBlock` (also meter
-`Dibs.AspNetCore`, counter `dibs.would_block`). Switch to enforce when the
+"would have been refused" and counts it in `DibsStats.WouldBlock` (meter `Dibs.AspNetCore`, counter
+`dibs.would_block`). On a route with `Queue = true` it logs "would have queued
+behind N" and also counts `WouldQueue` (`dibs.would_queue`); it never waits. Switch to enforce when the
 numbers look right.
 
 Check: start `dibsd --dev`, `PUT` a note from two clients while one holds
