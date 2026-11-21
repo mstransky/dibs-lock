@@ -278,7 +278,7 @@ Items 9-12 are the agent-specific work; 1-8 also count towards it.
    *Done when:* with `dibsd` stopped, a UI route saves (a stale write still
    gets `409`) and an agent route returns `503`; the choice is one setting per
    route and is tested in the sample API.
-4. **Progressive disclosure in the SDKs and docs.** The default surface is
+4. **Progressive disclosure in the SDKs and docs** ✅ (.NET README and `integrate.md` sections A, 3 and 3b). The default surface is
    `hold(key)` and `status(key)`. Token, ack, renew, window, class, urgency,
    delegate and observe are an "advanced" layer. Sensible defaults need no
    config: window 30 s, class `long`, urgency `normal`.

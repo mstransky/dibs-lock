@@ -1,35 +1,69 @@
 # Dibs .NET client
 
-`net8.0`, BCL only (`System.Text.Json`). Two calls matter: `HoldAsync` and `ObserveAsync`.
+`net8.0`, BCL only (`System.Text.Json`). Two calls cover almost everything:
+`HoldAsync` (take a record while you edit it) and `StatusAsync` (see who has it).
+
+## Lock a record
 
 ```csharp
 using Dibs;
 
 await using var dibs = await DibsClient.ConnectAsync("127.0.0.1:7878");
 
-// hold: wait in the FIFO queue, auto-renew, release (with the reported change) on dispose
-await using (var lease = await dibs.HoldAsync("order/42",
-    new HoldOptions { Window = TimeSpan.FromSeconds(30), OnQueued = n => Console.WriteLine($"queued #{n}") }, ct))
+await using (var lease = await dibs.HoldAsync($"order/{id}"))
 {
-    // lease.Token is a fencing token; lease.Lost fires if the lease ends or expires.
-    var version = await SaveAsync(lease.Token, lease.Lost);   // your write, with your own version check
-    lease.Report(version.ToString(), "title", "body");
-}
+    var version = await SaveAsync(order, expectedVersion);   // your write, with your own version check
+    lease.Report(version.ToString());
+}   // leaving the block releases the record
+```
 
-// observe: read presence + change events; resumes after a reconnect
+`HoldAsync` waits until the record is free, keeps your hold alive while you work, and
+releases it when the block ends. Your version check stays: Dibs orders people, your
+database decides whether a write is correct.
+
+## See who has it
+
+```csharp
+var rec = await dibs.StatusAsync($"order/{id}");   // JSON null when nobody holds it
+```
+
+If Dibs cannot be reached, `HoldAsync` throws `DibsUnavailableException`: refuse the write
+(HTTP 503) and keep reads working.
+
+## Web apps
+
+`Dibs.AspNetCore` (`dibs-lock-aspnetcore`) wraps all of the above as `AddDibs` plus
+`.WithDibs("note/{id}")` per endpoint; see [docs/integrate.md](../../docs/integrate.md)
+section A and [examples/notes-api](../../examples/notes-api/).
+
+## Going further
+
+Everything below is optional.
+
+**Don't wait.** `new HoldOptions { Queue = false }` throws `DibsBusyException` (owner,
+`ExpiresInMs`, `QueueDepth`) instead of waiting in line.
+
+**Options.** `HoldOptions` has `Window` (how long a silent hold lasts, default 30 s),
+`WaitTimeout`, `OnQueued` (called with your place in line), `Class` (`Short` work may go
+ahead of long waiters), `Urgency`, `Intent` and `Actor`.
+
+**Know if you lost it.** `lease.Lost` is a `CancellationToken` that fires if the hold ended
+(for example the connection stayed down). Dibs never takes a hold away mid-write, so
+normally you stop before writing. `lease.Token` is a fencing token for downstream systems
+that can reject an older holder.
+
+**Watch a record.** Read presence and change events; resumes after a reconnect.
+
+```csharp
 await using var sub = await dibs.ObserveAsync("order/42", ["title"],
     async e => Console.WriteLine($"{e.Name} {e.Change?.Version}"), onGap: () => ReloadAsync());
 ```
 
-Also: `HoldAsync(key, opts, async lease => {...}, ct)`, `StatusAsync`, `StatusManyAsync`,
-`OutcomeAsync`. Errors: `DibsUnavailableException` (fail closed), `DibsWaitTimeoutException`,
-`DibsProtocolException.Code`. `DibsConnection` is the thin wire client underneath.
+**Callback form.** `HoldAsync(key, opts, async lease => {...}, ct)`.
 
-Try mode: `new HoldOptions { Queue = false }` throws `DibsBusyException` (owner, `ExpiresInMs`,
-`QueueDepth`) instead of joining the queue.
-
-**Web apps:** `Dibs.AspNetCore` (`dibs-lock-aspnetcore`) wraps all of this as `AddDibs` plus
-`.WithDibs("note/{id}")` per endpoint; see [docs/integrate.md](../../docs/integrate.md) section A and
-[examples/notes-api](../../examples/notes-api/).
+**More calls.** `StatusManyAsync`, `OutcomeAsync` (did my write win after a lost reply?).
+Errors: `DibsUnavailableException` (fail closed), `DibsWaitTimeoutException`,
+`DibsBusyException`, `DibsProtocolException.Code`. `DibsConnection` is the thin wire
+client underneath.
 
 Tests: `cargo build -p dibsd`, then `dotnet test Dibs.Client.Tests` (starts a private copy of `target/debug/dibsd`).

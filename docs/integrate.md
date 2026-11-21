@@ -35,32 +35,38 @@ app.MapGet("/notes/{id}", Load).WithDibsRead("note/{id}");          // per read 
 
 What you get, without touching the handlers:
 
-- A write whose key is held by someone else answers `423 Locked` with
-  `{error, key, owner, expires_in_ms, queue_depth, retry_after_ms}` and a
-  `Retry-After` header. The request never queues (use
-  `.WithDibs("note/{id}", o => o.Queue = true)` to wait instead).
-- A read returns its JSON object plus `dibs: {available, held, owner, queue, viewers}`.
+- A write whose record is being edited by someone else answers `423 Locked`
+  with `{error, key, owner, retry_after_ms}` and a `Retry-After` header.
+- A read returns its JSON object plus a `dibs` block: who holds the record and
+  who is looking.
 - With dibsd unreachable, writes answer `503` (fail closed); reads still work
   with `dibs.available = false`.
-- The caller is the signed-in user, else the `X-Dibs-Actor` header (kind from
-  `X-Dibs-Actor-Kind`); override with `o.Actor = http => ...`.
-- Your version check stays in the handler. Report what you committed with
-  `http.ReportDibsChange(version, "field")` to send it with the release.
+- Your version check stays in the handler. Dibs never replaces it.
 
-When dibsd is down, writes are refused with `503` by default. To keep chosen
-actors editing anyway (their version check still applies, the write is counted
-and marked `X-Dibs: unavailable`), override it per actor:
-`o.AllowWhenUnavailable(a => a.Kind == "human")`
-([ADR 0009](decisions/0009-fail-open-per-actor.md)).
-
-Try it without risk first: `o.Mode = DibsMode.Shadow` never blocks. It logs
-"would have been refused" and counts it in `DibsStats.WouldBlock` (meter `Dibs.AspNetCore`, counter
-`dibs.would_block`). On a route with `Queue = true` it logs "would have queued
-behind N" and also counts `WouldQueue` (`dibs.would_queue`); it never waits. Switch to enforce when the
-numbers look right.
-
-Check: start `dibsd --dev`, `PUT` a note from two clients while one holds
+Check: start `dibsd --dev`, then `PUT` a note from two clients while one holds
 `dibs acquire note/1 --actor bob --hold`; the second gets `423` naming bob.
+
+### A2. Tune it (all optional)
+
+- **Who is calling.** The signed-in user, else the `X-Dibs-Actor` header (kind
+  from `X-Dibs-Actor-Kind`). Override with `o.Actor = http => ...`.
+- **Wait instead of refusing.** `.WithDibs("note/{id}", o => o.Queue = true)`
+  makes a request wait in line (up to `o.QueueTimeout`) instead of getting
+  `423`. The `dibs` read block then also lists who is waiting.
+- **Report what you saved.** `http.ReportDibsChange(version, "field")` sends the
+  committed version with the release.
+- **Try it without risk.** `o.Mode = DibsMode.Shadow` never blocks. It logs
+  "would have been refused" and counts it in `DibsStats.WouldBlock` (meter
+  `Dibs.AspNetCore`, counter `dibs.would_block`). On a route with `Queue = true`
+  it logs "would have queued behind N" and also counts `WouldQueue`
+  (`dibs.would_queue`); it never waits. Switch to enforce when the numbers look
+  right.
+- **Keep chosen actors editing when dibsd is down.** Writes are refused with
+  `503` by default. Override it per actor:
+  `o.AllowWhenUnavailable(a => a.Kind == "human")`. Their version check still
+  applies, the write is counted (`dibs.unavailable_allowed`) and marked
+  `X-Dibs: unavailable` ([ADR 0009](decisions/0009-fail-open-per-actor.md)).
+
 The rest of this page covers the key choice and the lower-level `hold` API for
 code that is not a web endpoint.
 
@@ -98,10 +104,10 @@ Check: `dibs --addr 127.0.0.1:PORT ping` prints `ok now=...`.
 The shape is the same in every language:
 
 ```
-hold(key, actor, window, class)     # acquire; wait if queued; ack; auto-renew
+hold(key)                           # wait for the record, keep the hold alive
     your write, WITH the version check
-    report change {new version, fields}
-# leaving the block releases with the change and an idempotency key
+    report the new version
+# leaving the block releases the record
 ```
 
 .NET:
@@ -109,24 +115,43 @@ hold(key, actor, window, class)     # acquire; wait if queued; ack; auto-renew
 ```csharp
 await using var dibs = await DibsClient.ConnectAsync(endpoint);
 
-await using var lease = await dibs.HoldAsync($"order/{id}",
-    new HoldOptions { Window = TimeSpan.FromSeconds(30) }, ct);
-var version = await SaveOrderAsync(order, expectedVersion, lease.Lost); // your check
+await using var lease = await dibs.HoldAsync($"order/{id}");
+var version = await SaveOrderAsync(order, expectedVersion);   // your check
+lease.Report(version);
+```
+
+Two rules:
+
+- **Keep the version check.** A stale write must still fail with 409/412.
+- **Fail closed.** If Dibs is unreachable, `HoldAsync` throws; refuse the write
+  (HTTP 503) and keep reads working. Don't fall back to writing without Dibs on
+  interactive paths, unless you deliberately allow chosen actors to
+  ([ADR 0009](decisions/0009-fail-open-per-actor.md)).
+
+Check: two copies of the write run at once against `--dev`; the second waits
+and runs after the first, and neither write is lost.
+
+### 3b. Going further (advanced)
+
+Only when you need it: fencing, lease windows, work classes and the CLI form.
+
+```csharp
+await using var lease = await dibs.HoldAsync($"order/{id}", new HoldOptions
+{
+    Window = TimeSpan.FromSeconds(30),   // how long a silent hold lasts
+    Class = LeaseClass.Short,            // quick agent work may go ahead of long waiters
+    Queue = false,                       // throw DibsBusyException instead of waiting
+}, ct);
+var version = await SaveOrderAsync(order, expectedVersion, lease.Lost); // stop if the hold ended
 lease.Report(version, "total", "status");
 ```
 
-Rules that bite:
-
-- **Keep the version check.** A stale write must still fail with 409/412.
 - **Stop when `lease.Lost` fires.** Dibs never preempts you; you decide, and
   normally you stop before writing.
 - **Pass the fencing token** (`lease.Token`) to anything downstream that can
   reject an older holder.
 - **Retries:** reusing the same actor id on `acquire` returns the same token.
   After a lost reply, ask `outcome(idempotency_key)` before writing again.
-- **Fail closed.** If Dibs is unreachable, refuse new governed writes (HTTP
-  503) and keep reads working. Don't fall back to writing without Dibs on
-  interactive paths.
 - **Window:** how long a claim may stay silent. Use seconds for code and
   agents. For humans use the time you'd wait before assuming they walked away.
 - **Don't hold across user think-time unless it is an editor session.** For
@@ -158,9 +183,6 @@ Things to know about the CLI form:
   `2` usage, `1` server error. Branch on the code, not the message text, which
   is in the OS locale.
 - `--wait` isn't needed with `--hold`: it queues and waits anyway.
-
-Check: two copies of the write run at once against `--dev`; the second one
-waits and runs after the first, and neither write is lost.
 
 ## 4. Show presence on edit screens
 

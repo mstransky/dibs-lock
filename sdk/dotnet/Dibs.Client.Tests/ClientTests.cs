@@ -65,6 +65,19 @@ public class ClientTests : IClassFixture<ServerFixture>
     }
 
     [Fact]
+    public async Task The_readme_quick_start_needs_only_a_key()
+    {
+        var key = Key();
+        await using var a = await NewClient("a");
+        await using (var lease = await a.HoldAsync(key))
+        {
+            lease.Report("2");
+            Assert.Equal(lease.Token, (await a.StatusAsync(key)).GetProperty("owner").GetProperty("token").GetInt64());
+        }
+        Assert.Equal(JsonValueKind.Null, (await a.StatusAsync(key)).ValueKind);
+    }
+
+    [Fact]
     public async Task Try_mode_throws_busy_with_the_owner_and_leaves_no_queue_entry()
     {
         var key = Key();
