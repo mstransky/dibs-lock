@@ -8,6 +8,9 @@ correct: your version check (`WHERE id=? AND row_version=?`, ETag/`If-Match`)
 stays mandatory ([ADR 0003](decisions/0003-report-not-gatekeep.md)). If a
 write path has no version check, add one first.
 
+Unsure whether you need Dibs at all? Read [Dibs or a lock column?](vs-soft-lock.md)
+first (five minutes).
+
 ## Start a server first
 
 ```sh

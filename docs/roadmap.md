@@ -306,7 +306,7 @@ Items 9-12 are the agent-specific work; 1-8 also count towards it.
    away; cluster mode is an upgrade step, not the entry point.
    *Done when:* `docker run` of the image plus `dibs ping` works from a clean
    machine in under a minute, and `integrate.md` starts with that.
-8. **"Dibs or a lock column?" page** — `docs/vs-soft-lock.md`: when a
+8. **"Dibs or a lock column?" page** ✅ — `docs/vs-soft-lock.md`: when a
    `locked_by` column is enough (one user per record, rare contention) and when
    Dibs earns its keep (agents, long edits, queues, presence, visible reasons),
    with a migration path from one to the other.

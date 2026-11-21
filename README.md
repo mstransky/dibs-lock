@@ -29,7 +29,8 @@ Each piece exists elsewhere; the combination does not (survey 2026-10):
 | agenthub, Airlock (MCP) | ✓ | ✓/wait | some | – | agents | – | ✓ |
 | **Dibs** | ✓ | ✓ | ✓ | ✓ | ✓ | planned (Raft) | ✓ |
 
-See [docs/prior-art.md](docs/prior-art.md).
+See [docs/prior-art.md](docs/prior-art.md). Already have a `locked_by` column?
+[Dibs or a lock column?](docs/vs-soft-lock.md) helps you decide.
 
 ## Status
 
