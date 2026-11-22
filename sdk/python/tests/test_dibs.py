@@ -71,6 +71,33 @@ class Tests(Dibsd):
         with b.hold("t/4"):
             pass  # the abandoned claim did not leave a ghost in the queue
 
+    def test_cancel_leaves_the_queue_at_once(self):
+        a, b = self.client("a"), self.client("b")
+        la = a.hold("t/6")
+        stop = threading.Event()
+        errors = []
+
+        def wait():
+            try:
+                b.hold("t/6", cancel=stop)
+            except dibs.DibsCancelled as e:
+                errors.append(e)
+
+        t = threading.Thread(target=wait)
+        t.start()
+        time.sleep(0.4)
+        self.assertEqual(len(a.status("t/6")["queue"]), 1)
+        t0 = time.time()
+        stop.set()
+        t.join(5)
+        self.assertEqual(len(errors), 1)
+        self.assertLess(time.time() - t0, 1.0)
+        self.assertEqual(len(a.status("t/6").get("queue") or []), 0)   # no ghost in the line
+        la.release()
+        self.assertIsNone(a.status("t/6"))                              # free, not granted to the one who left
+        with self.assertRaises(dibs.DibsCancelled):
+            b.hold("t/6", cancel=stop)                                  # already set: does not even queue
+
     def test_lease_outlives_its_window_while_alive_and_frees_when_the_holder_dies(self):
         a, b = self.client("a", window=0.9), self.client("b")
         la = a.hold("t/5")

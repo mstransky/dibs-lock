@@ -2,7 +2,7 @@
 import * as assert from "assert";
 import { spawn } from "child_process";
 import * as path from "path";
-import { Client, connect, DibsBusy, DibsUnavailable, DibsWaitTimeout, Actor } from "../src";
+import { Client, connect, DibsAborted, DibsBusy, DibsUnavailable, DibsWaitTimeout, Actor } from "../src";
 
 const root = path.resolve(__dirname, "..", "..", "..", "..");
 const exe = process.env.DIBSD ?? path.join(root, "target", "debug", process.platform === "win32" ? "dibsd.exe" : "dibsd");
@@ -51,6 +51,22 @@ async function main() {
         assert.ok(Date.now() - t0 < 3000);
         await la.release();
         await b.hold("t/4", async () => undefined);
+      },
+      async "an aborted wait leaves the queue at once and never gets the key"() {
+        const a = await c(as("a")), b = await c(as("b"));
+        const la = await a.hold("t/6");
+        const ac = new AbortController();
+        const waiting = b.hold("t/6", { signal: ac.signal });
+        await sleep(400);
+        assert.equal((await a.status("t/6"))!.queue.length, 1, "b is waiting in line");
+        const t0 = Date.now();
+        ac.abort();
+        await assert.rejects(waiting, DibsAborted);
+        assert.ok(Date.now() - t0 < 1000, "noticed within a second");
+        assert.equal((await a.status("t/6"))!.queue?.length ?? 0, 0, "no ghost left in the line");
+        await la.release();
+        assert.equal(await a.status("t/6"), null, "free, not granted to the one who left");
+        await assert.rejects(b.hold("t/6", { signal: ac.signal }), DibsAborted);   // already aborted: does not even queue
       },
       async "a lease outlives its window while alive and frees when the holder dies"() {
         const a = await c(as("a"), 0.9), b = await c(as("b"));

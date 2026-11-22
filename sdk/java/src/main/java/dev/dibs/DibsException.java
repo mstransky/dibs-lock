@@ -15,6 +15,11 @@ public class DibsException extends RuntimeException {
         public WaitTimeout(String m) { super(m); }
     }
 
+    /** {@link HoldOptions#cancelIf} said stop while waiting in line. The claim has left the queue. */
+    public static final class Cancelled extends DibsException {
+        public Cancelled(String m) { super(m); }
+    }
+
     /** The server refused a request; {@link #code()} is the protocol error code. */
     public static final class Protocol extends DibsException {
         private final String code, hint;

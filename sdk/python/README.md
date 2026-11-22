@@ -32,7 +32,8 @@ async with dibs.ahold(f"order/{order_id}"):     # asyncio
 ```
 
 Options: `queue=False` (raise `DibsBusy` with the owner instead of waiting), `wait_timeout=5`
-(raise `DibsWaitTimeout`), `window=30` (seconds a silent hold lasts), `short=True`, `on_queued=cb`.
+(raise `DibsWaitTimeout`), `window=30` (seconds a silent hold lasts), `short=True`, `on_queued=cb`,
+`cancel=threading.Event()` (set it to leave the line at once; raises `DibsCancelled`; `ahold` sets it when the task is cancelled).
 
 ## See who has it
 

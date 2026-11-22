@@ -53,6 +53,10 @@ class DibsWaitTimeout(DibsError):
     pass
 
 
+class DibsCancelled(DibsError):
+    """The ``cancel`` event was set while waiting in line. The claim has left the queue."""
+
+
 class DibsLeaseLost(DibsError):
     pass
 
@@ -324,10 +328,14 @@ class Client:
 
     def hold(self, key: str, *, queue: bool = True, window: Optional[float] = None, wait_timeout: Optional[float] = None,
              actor: "Actor | str | None" = None, short: bool = False, intent: Iterable[str] = (),
-             on_queued: Optional[Callable[[int], None]] = None) -> Lease:
+             on_queued: Optional[Callable[[int], None]] = None, cancel: Optional[threading.Event] = None) -> Lease:
         """Wait for ``key`` to be free, then hold it. Use as ``with dibs.hold(key) as lease:``.
 
-        ``queue=False`` raises :class:`DibsBusy` at once instead of waiting in line."""
+        ``queue=False`` raises :class:`DibsBusy` at once instead of waiting in line. Set the ``cancel`` event
+        (for example when the caller hangs up) to stop waiting: the claim leaves the queue and
+        :class:`DibsCancelled` is raised."""
+        if cancel is not None and cancel.is_set():
+            raise DibsCancelled(f"cancelled before waiting for '{key}'")
         a = Actor(actor) if isinstance(actor, str) else (actor or self.actor)
         win = window or self.window
         req: dict = {"op": "acquire", "key": key, "actor": a.to_json(), "window_ms": int(win * 1000),
@@ -347,32 +355,47 @@ class Client:
             if res == "queued":
                 if on_queued:
                     on_queued(int(r.get("position", 0)))
-                if not self._wait_turn(lease, wait_timeout):
+                how = self._wait_turn(lease, wait_timeout, cancel)
+                if how != "granted":
                     self._abandon(lease)
+                    if how == "cancelled":
+                        raise DibsCancelled(f"cancelled while waiting for '{key}'")
                     raise DibsWaitTimeout(f"gave up waiting for '{key}' after {wait_timeout}s")
             # the ack after a grant (design rule 5), then keep it alive
             self._request({"op": "renew", "key": key, "token": token})
             lease._ok_at = time.monotonic()
             lease._thread.start()
+            if res == "queued" and cancel is not None and cancel.is_set():  # granted as the caller left: give it back
+                lease.release()
+                raise DibsCancelled(f"cancelled while waiting for '{key}'")
             return lease
         except BaseException:
             self._leases.pop(token, None)
             raise
 
-    def _wait_turn(self, lease: Lease, timeout: Optional[float]) -> bool:
+    def _wait_turn(self, lease: Lease, timeout: Optional[float], cancel: Optional[threading.Event] = None) -> str:
         end = None if timeout is None else time.monotonic() + timeout
+        every = lease._window / 3
+        renewed_at = time.monotonic()
         while True:
-            step = lease._window / 3
+            if cancel is not None and cancel.is_set():
+                return "cancelled"
+            # wake often enough to notice a cancel (0.2 s), but renew the queued claim only every window/3
+            step = min(0.2 if cancel is not None else every, max(renewed_at + every - time.monotonic(), 0))
             if end is not None:
                 step = min(step, max(end - time.monotonic(), 0))
             c = self._connect()
             if c.wait_granted(lease.token, step):
-                return True
+                return "granted"
+            if cancel is not None and cancel.is_set():
+                return "cancelled"
             if end is not None and time.monotonic() >= end:
-                return False
-            r = self._request({"op": "renew", "key": lease.key, "token": lease.token})  # keeps a queued claim alive
-            if r.get("result") == "owner":
-                return True
+                return "timeout"
+            if time.monotonic() - renewed_at >= every:
+                r = self._request({"op": "renew", "key": lease.key, "token": lease.token})  # keeps a queued claim alive
+                renewed_at = time.monotonic()
+                if r.get("result") == "owner":
+                    return "granted"
 
     def _abandon(self, lease: Lease) -> None:
         lease._stop.set()
@@ -429,7 +452,12 @@ def status(key: str) -> Optional[dict]:
 async def ahold(key: str, **kw):
     """``async with dibs.ahold(key) as lease:`` for asyncio code (the wait runs in a worker thread)."""
     import asyncio
-    lease = await asyncio.to_thread(hold, key, **kw)
+    stop = kw.setdefault("cancel", threading.Event())   # cancelling the task also stops the wait in line
+    try:
+        lease = await asyncio.to_thread(hold, key, **kw)
+    except asyncio.CancelledError:
+        stop.set()
+        raise
     try:
         yield lease
     finally:

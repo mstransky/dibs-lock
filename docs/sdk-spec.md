@@ -20,7 +20,7 @@ fixtures disagree, the fixtures win, and the prose gets fixed.
 ## `hold(key, options, body)`
 
 1. `acquire`. If queued, wait for `granted` (honour cancellation and a
-   `waitTimeout`). Report queue position through an optional callback.
+   `waitTimeout`). On cancel send `leave` at once and raise a distinct error, so a caller that hung up never holds the key. Report queue position through an optional callback.
 2. On grant, `renew` immediately (the ack, rule 5), then auto-renew every
    `window / 3`.
 3. Run `body(lease)`. `lease` exposes `token` (usable as a fencing token),

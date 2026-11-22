@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
@@ -106,6 +107,7 @@ public final class Dibs implements AutoCloseable {
 
     /** Waits for {@code key} to be free, then holds it. Close the lease (try-with-resources) to release. */
     public Lease hold(String key, HoldOptions o) {
+        if (o.cancelIf != null && o.cancelIf.getAsBoolean()) throw new DibsException.Cancelled("cancelled before waiting for '" + key + "'");
         Actor a = o.actor != null ? o.actor : actor;
         long windowMs = (o.window != null ? o.window : window).toMillis();
         Map<String, Object> req = map("op", "acquire", "key", key, "window_ms", windowMs,
@@ -122,13 +124,19 @@ public final class Dibs implements AutoCloseable {
         try {
             if ("queued".equals(res)) {
                 if (o.onQueued != null) o.onQueued.accept((int) num(r.get("position")));
-                if (!waitTurn(lease, windowMs, o.waitTimeout)) {
+                String how = waitTurn(lease, windowMs, o.waitTimeout, o.cancelIf);
+                if (!"granted".equals(how)) {
                     try { send(map("op", "leave", "key", key, "token", token)); } catch (DibsException ignored) { /* best effort */ }
+                    if ("cancelled".equals(how)) throw new DibsException.Cancelled("cancelled while waiting for '" + key + "'");
                     throw new DibsException.WaitTimeout("gave up waiting for '" + key + "' after " + o.waitTimeout);
                 }
             }
             send(map("op", "renew", "key", key, "token", token)); // the ack after a grant, then keep it alive
             lease.start();
+            if ("queued".equals(res) && o.cancelIf != null && o.cancelIf.getAsBoolean()) { // granted as the caller left: give it back
+                lease.close();
+                throw new DibsException.Cancelled("cancelled while waiting for '" + key + "'");
+            }
             return lease;
         } catch (RuntimeException e) {
             leases.remove(token);
@@ -136,14 +144,24 @@ public final class Dibs implements AutoCloseable {
         }
     }
 
-    private boolean waitTurn(Lease lease, long windowMs, Duration timeout) {
+    private String waitTurn(Lease lease, long windowMs, Duration timeout, BooleanSupplier cancelIf) {
         long end = timeout == null ? Long.MAX_VALUE : System.nanoTime() + timeout.toNanos();
+        long every = windowMs / 3;
+        long renewedAt = System.nanoTime();
         while (true) {
-            long step = Math.min(windowMs / 3, timeout == null ? Long.MAX_VALUE : Math.max((end - System.nanoTime()) / 1_000_000, 0));
-            if (connection().waitGranted(lease.token(), step)) return true;
-            if (timeout != null && System.nanoTime() >= end) return false;
-            Map<String, Object> r = send(map("op", "renew", "key", lease.key(), "token", lease.token())); // keeps a queued claim alive
-            if ("owner".equals(r.get("result"))) return true;
+            if (cancelIf != null && cancelIf.getAsBoolean()) return "cancelled";
+            // wake often enough to notice a cancel (200 ms), but renew the queued claim only every window/3
+            long untilRenew = Math.max(every - (System.nanoTime() - renewedAt) / 1_000_000, 0);
+            long step = Math.min(cancelIf != null ? 200 : Long.MAX_VALUE, untilRenew);
+            if (timeout != null) step = Math.min(step, Math.max((end - System.nanoTime()) / 1_000_000, 0));
+            if (connection().waitGranted(lease.token(), step)) return "granted";
+            if (cancelIf != null && cancelIf.getAsBoolean()) return "cancelled";
+            if (timeout != null && System.nanoTime() >= end) return "timeout";
+            if ((System.nanoTime() - renewedAt) / 1_000_000 >= every) {
+                Map<String, Object> r = send(map("op", "renew", "key", lease.key(), "token", lease.token())); // keeps a queued claim alive
+                renewedAt = System.nanoTime();
+                if ("owner".equals(r.get("result"))) return "granted";
+            }
         }
     }
 

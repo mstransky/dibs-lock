@@ -51,7 +51,7 @@ check, same frontend. An agent or a job that hits a busy note now waits up to
 
 ```diff
  import express, { NextFunction, Request, Response } from "express";
-+import { connect, Actor, ActorKind, DibsUnavailable, DibsWaitTimeout } from "dibs-lock";
++import { connect, Actor, ActorKind, DibsAborted, DibsUnavailable, DibsWaitTimeout } from "dibs-lock";
  ...
 +let dibs: Awaited<ReturnType<typeof connect>>;
  const app = express();
@@ -65,9 +65,10 @@ check, same frontend. An agent or a job that hits a busy note now waits up to
    const sent = Number(String(req.header("if-match") ?? "").replace(/"/g, ""));
    if (!Number.isInteger(sent)) return res.status(428).json({ error: "send If-Match with the version you read" });
 
++  const gone = new AbortController();                                  // the caller hangs up while queued: leave the line
++  res.on("close", () => gone.abort());
 +  try {
-+    await dibs.hold(`note/${id}`, { actor: (req as any).actor as Actor, waitTimeout: 10 }, () => {
-+      if (req.socket.destroyed) return;     // the caller hung up while queued: do not write for nobody
++    await dibs.hold(`note/${id}`, { actor: (req as any).actor as Actor, waitTimeout: 10, signal: gone.signal }, () => {
        const cur = notes.get(id) ?? { text: "", version: 0 };
        if (cur.version !== sent) return res.status(409).json({ error: "stale", version: cur.version });   // unchanged
        const next = { text: String(req.body.text ?? ""), version: cur.version + 1 };
@@ -75,6 +76,7 @@ check, same frontend. An agent or a job that hits a busy note now waits up to
        res.json(next);
 +    });
 +  } catch (e) {
++    if (e instanceof DibsAborted) return;                                 // the caller is gone: nobody to answer
 +    if (e instanceof DibsWaitTimeout) return res.status(423).json({ error: "locked" });                 // still held after 10 s
 +    if (e instanceof DibsUnavailable) return res.status(503).json({ error: "dibs_unavailable" });       // fail closed
 +    throw e;
@@ -118,7 +120,7 @@ slot, not a thread. What ends the wait:
 | `waitTimeout` (10 s here) | `DibsWaitTimeout`, which the example turns into `423`. The SDK tells Dibs to `leave`, so no ghost stays in the line. |
 | The line is full (`--max-queue`) | An immediate `queue_full` error. |
 | The app server dies or loses its connection to Dibs | The renewals stop and Dibs drops the queued claim (it never grants to someone who is gone). |
-| The browser, nginx or a load balancer gives up (nginx `proxy_read_timeout` is 60 s by default) | The caller hangs up, but the handler is still waiting. The `req.socket.destroyed` check makes it skip the write when its turn comes. Without that check it writes for a caller who left (tested: the "ghost" write happens). |
+| The browser, nginx or a load balancer gives up (nginx `proxy_read_timeout` is 60 s by default) | The `close` event aborts the wait: the SDK leaves the line within 200 ms and throws `DibsAborted`, and the handler sends nothing. Without the `signal` the handler keeps waiting and writes for a caller who left (tested: the "ghost" write happens). |
 
 Dibs itself puts no limit on the wait. The SDK waits forever if you pass no
 `waitTimeout`, so always set one that is shorter than your proxy timeout. For a
@@ -272,7 +274,7 @@ just for the one request. Either way the write goes through your version check.
 ```ts
 // FILE: server/src/index.ts
 import express, { NextFunction, Request, Response } from "express";
-import { connect, Actor, ActorKind, DibsBusy, DibsUnavailable, Lease } from "dibs-lock";
+import { connect, Actor, ActorKind, DibsAborted, DibsBusy, DibsUnavailable, Lease } from "dibs-lock";
 
 type Note = { text: string; version: number };
 const notes = new Map<string, Note>();            // stand-in for your database
@@ -312,6 +314,7 @@ async function main() {
   }, 5_000).unref();
 
   const refuse = (res: Response, e: unknown) => {
+    if (e instanceof DibsAborted) return;                                 // the caller is gone: nobody to answer
     if (e instanceof DibsBusy) {
       res.set("Retry-After", String(Math.max(1, Math.ceil(e.expiresInMs / 1000))));
       return res.status(423).json({ error: "locked", owner: e.owner && { id: e.owner.id, kind: e.owner.kind } });
@@ -372,8 +375,9 @@ async function main() {
         s.lastSeen = Date.now();
         write();
       } else {                                   // an agent or a job: hold it for this one write, wait up to 10 s in line
-        await dibs.hold(`note/${id}`, { actor, window: 10, waitTimeout: 10 }, async (lease) => {
-          if (req.socket.destroyed) return;                    // the caller hung up while queued: do not write for nobody
+        const gone = new AbortController();      // the caller hangs up while queued: leave the line, write nothing
+        res.on("close", () => gone.abort());
+        await dibs.hold(`note/${id}`, { actor, window: 10, waitTimeout: 10, signal: gone.signal }, async (lease) => {
           if (lease.isLost) { res.status(409).json({ error: "hold ended; retry" }); return; }
           write();
           lease.report(notes.get(id)!.version, ["text"]);

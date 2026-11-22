@@ -29,7 +29,8 @@ await dibs.hold(`order/${id}`, async (lease) => {
 ```
 
 Options: `{ queue: false }` (reject with `DibsBusy` and the owner instead of waiting), `waitTimeout`
-(seconds, rejects with `DibsWaitTimeout`), `window` (seconds a silent hold lasts, renewed for you), `short`, `onQueued`.
+(seconds, rejects with `DibsWaitTimeout`), `window` (seconds a silent hold lasts, renewed for you), `short`, `onQueued`,
+`signal` (an `AbortSignal`: abort to leave the line at once, rejects with `DibsAborted`; `guard` with `queue: true` wires it to `res.on("close")`).
 Without a callback `hold` returns the lease and you call `lease.release()`.
 
 ## See who has it

@@ -28,6 +28,8 @@ export class DibsError extends Error {}
 /** Dibs cannot be reached. Fail closed: refuse the write (HTTP 503). */
 export class DibsUnavailable extends DibsError {}
 export class DibsWaitTimeout extends DibsError {}
+/** The caller's AbortSignal fired while waiting in line. The claim has left the queue. */
+export class DibsAborted extends DibsError {}
 export class DibsProtocolError extends DibsError {
   constructor(public code: string, message = "", public hint = "") { super(`${code}: ${message} ${hint}`.trim()); }
 }
@@ -50,6 +52,8 @@ export interface HoldOptions {
   short?: boolean;
   intent?: string[];
   onQueued?: (position: number) => void;
+  /** Abort while waiting in line (for example when the HTTP caller hangs up): the claim leaves the queue and `DibsAborted` is thrown. */
+  signal?: AbortSignal;
 }
 
 export interface ClientOptions {
@@ -268,6 +272,7 @@ export class Client {
   private async acquire(key: string, o: HoldOptions): Promise<Lease> {
     const actor = o.actor ?? this.actor;
     checkKind(actor.kind);
+    if (o.signal?.aborted) throw new DibsAborted(`aborted before waiting for '${key}'`);
     const windowMs = (o.window ?? this.windowMs / 1000) * 1000;
     const req: Msg = { op: "acquire", key, actor, window_ms: Math.round(windowMs), class: o.short ? "short" : "long" };
     if (o.queue === false) req.wait = false;
@@ -279,26 +284,40 @@ export class Client {
     try {
       if (r.result === "queued") {
         o.onQueued?.(r.position ?? 0);
-        if (!(await this.waitTurn(lease, windowMs, o.waitTimeout))) {
+        const how = await this.waitTurn(lease, windowMs, o.waitTimeout, o.signal);
+        if (how !== "granted") {
           await this.send({ op: "leave", key, token: r.token }).catch(() => undefined);
+          if (how === "aborted") throw new DibsAborted(`aborted while waiting for '${key}'`);
           throw new DibsWaitTimeout(`gave up waiting for '${key}' after ${o.waitTimeout}s`);
         }
       }
       await this.send({ op: "renew", key, token: r.token });  // the ack after a grant, then keep it alive
       lease.start();
+      if (r.result === "queued" && o.signal?.aborted) {       // granted at the very moment the caller left: give it back
+        await lease.release();
+        throw new DibsAborted(`aborted while waiting for '${key}'`);
+      }
       return lease;
     } catch (e) { this.leases.delete(r.token); throw e; }
   }
 
-  private async waitTurn(lease: Lease, windowMs: number, timeoutS?: number): Promise<boolean> {
+  private async waitTurn(lease: Lease, windowMs: number, timeoutS?: number, signal?: AbortSignal): Promise<"granted" | "timeout" | "aborted"> {
     const end = timeoutS == null ? Infinity : Date.now() + timeoutS * 1000;
+    const every = windowMs / 3;
+    let renewedAt = Date.now();
     for (;;) {
-      const step = Math.min(windowMs / 3, Math.max(end - Date.now(), 0));
+      if (signal?.aborted) return "aborted";
+      // wake often enough to notice an abort (200 ms), but renew the queued claim only every window/3
+      const step = Math.min(signal ? 200 : Infinity, Math.max(renewedAt + every - Date.now(), 0), Math.max(end - Date.now(), 0));
       const c = await this.connect();
-      if (await c.waitGranted(lease.token, step)) return true;
-      if (Date.now() >= end) return false;
-      const r = await this.send({ op: "renew", key: lease.key, token: lease.token });  // keeps a queued claim alive
-      if (r.result === "owner") return true;
+      if (await c.waitGranted(lease.token, step)) return "granted";
+      if (signal?.aborted) return "aborted";
+      if (Date.now() >= end) return "timeout";
+      if (Date.now() - renewedAt >= every) {
+        const r = await this.send({ op: "renew", key: lease.key, token: lease.token });  // keeps a queued claim alive
+        renewedAt = Date.now();
+        if (r.result === "owner") return "granted";
+      }
     }
   }
 
@@ -323,7 +342,9 @@ export class Client {
       }
       const id = req.user?.name ?? String(req.headers?.["x-dibs-actor"] || "anonymous");
       const actor: Actor = { id, kind: kind as ActorKind };
-      this.acquire(key, { queue: false, ...opts, actor }).then((lease) => {
+      const gone = new AbortController();           // with { queue: true }: stop waiting when the caller hangs up
+      res.on("close", () => gone.abort());
+      this.acquire(key, { queue: false, signal: gone.signal, ...opts, actor }).then((lease) => {
         let done = false;
         const end = () => { if (!done) { done = true; void lease.release(); } };
         res.on("finish", end);
@@ -331,6 +352,7 @@ export class Client {
         res.locals && (res.locals.dibsLease = lease);
         next();
       }, (e) => {
+        if (e instanceof DibsAborted) return;          // the caller is gone: nobody to answer
         if (e instanceof DibsBusy) {
           res.set?.("Retry-After", String(Math.max(1, Math.ceil(e.expiresInMs / 1000))));
           res.status(423).json({ error: "locked", code: "locked", key, owner: e.owner && { id: e.owner.id, kind: e.owner.kind },

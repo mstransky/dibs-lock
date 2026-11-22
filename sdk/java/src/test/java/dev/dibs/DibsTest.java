@@ -118,6 +118,30 @@ public final class DibsTest {
                 b.hold("t/4").close();
             });
 
+            test("a cancelled wait leaves the queue at once and never gets the key", () -> {
+                Dibs a = as("a", "human"), b = as("b", "human");
+                Lease la = a.hold("t/6");
+                java.util.concurrent.atomic.AtomicBoolean stop = new java.util.concurrent.atomic.AtomicBoolean();
+                List<Throwable> errors = new CopyOnWriteArrayList<>();
+                Thread t = new Thread(() -> {
+                    try { b.hold("t/6", HoldOptions.defaults().cancelIf(stop::get)); } catch (Throwable e) { errors.add(e); }
+                });
+                t.start();
+                sleep(400);
+                check(((List<?>) a.status("t/6").get("queue")).size() == 1, "b is waiting in line");
+                long t0 = System.nanoTime();
+                stop.set(true);
+                try { t.join(5000); } catch (InterruptedException e) { throw new RuntimeException(e); }
+                check(errors.size() == 1 && errors.get(0) instanceof DibsException.Cancelled, "cancelled: " + errors);
+                check((System.nanoTime() - t0) / 1_000_000 < 1000, "noticed within a second");
+                Object q = a.status("t/6").get("queue");
+                check(q == null || ((List<?>) q).isEmpty(), "no ghost left in the line");
+                la.close();
+                check(a.status("t/6") == null, "free, not granted to the one who left");
+                try { b.hold("t/6", HoldOptions.defaults().cancelIf(stop::get)); check(false, "should refuse"); }
+                catch (DibsException.Cancelled expected) { /* already cancelled: does not even queue */ }
+            });
+
             test("a lease outlives its window while alive and frees when the holder dies", () -> {
                 Dibs a = Dibs.connect(new String[] {ep}, new Actor("a", "human"), Duration.ofMillis(900), Duration.ofSeconds(2));
                 Dibs b = as("b", "human");

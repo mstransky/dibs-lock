@@ -27,7 +27,8 @@ try (Lease lease = dibs.hold("order/" + id)) {
 
 Options (`HoldOptions.defaults()...`): `queue(false)` (throw `DibsException.Busy` with the owner instead of
 waiting), `waitTimeout(Duration)` (throws `DibsException.WaitTimeout`), `window(Duration)` (how long a silent
-hold lasts, renewed for you), `shortWork(true)`, `onQueued(position -> ...)`, `actor(...)`.
+hold lasts, renewed for you), `shortWork(true)`, `onQueued(position -> ...)`, `actor(...)`,
+`cancelIf(() -> callerGone)` (polled while queued; the claim leaves the line and `DibsException.Cancelled` is thrown).
 
 ## See who has it
 

@@ -2,6 +2,7 @@ package dev.dibs;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 import java.util.function.IntConsumer;
 
 /** Per-call settings for {@link Dibs#hold}. The defaults are right for a UI save. */
@@ -13,6 +14,7 @@ public final class HoldOptions {
     boolean shortWork;
     List<String> intent = List.of();
     IntConsumer onQueued;
+    BooleanSupplier cancelIf;
 
     public static HoldOptions defaults() { return new HoldOptions(); }
     /** false: throw {@link DibsException.Busy} at once instead of waiting in line. */
@@ -25,4 +27,7 @@ public final class HoldOptions {
     public HoldOptions shortWork(boolean v) { shortWork = v; return this; }
     public HoldOptions intent(List<String> v) { intent = v; return this; }
     public HoldOptions onQueued(IntConsumer v) { onQueued = v; return this; }
+    /** Polled while waiting in line (about every 200 ms). When it returns true the claim leaves the queue and
+     *  {@link DibsException.Cancelled} is thrown, e.g. {@code .cancelIf(() -> !request.isActive())}. */
+    public HoldOptions cancelIf(BooleanSupplier v) { cancelIf = v; return this; }
 }
