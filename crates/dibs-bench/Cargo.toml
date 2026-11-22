@@ -1,0 +1,9 @@
+[package]
+name = "dibs-bench"
+description = "Latency and throughput baselines for dibsd: p50/p99/p999 per op, 1/20/200 clients, hot key and many keys."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde_json.workspace = true

@@ -437,6 +437,12 @@ linearizable reads, simultaneous-owner check in the 20-way test (see M3).
   `--no-flush`), loopback and real network. Compare against the 2 s failover
   target and the cut-in budget. *Done when:* a repeatable `cargo run` bench
   prints a table and a regression of more than 20% fails CI.
+  *Started:* `crates/dibs-bench` (single node, loopback, 1/20/200 clients, hot key and many keys) and the
+  baseline in [performance.md](performance.md). *Still open:* 3 nodes, real network, 2000 clients, p999 gate in CI.
+- **Hot key fan-out (decision needed).** Each hand-off sends `ended`, `granted` and `queue_changed` to every
+  waiter and `queue_changed` carries the whole queue, so the cost per hand-off grows with the square of the line:
+  79 cycles/s with 200 waiters against 6,360 with one client. Capping `queue` in the event at 20 entries
+  (`depth` stays the full count) gave about 3x at 200 waiters; see performance.md. It changes the protocol.
 - Profile and fix hotspots (JSON parsing, event fan-out, the hub lock, tick
   cost with many keys, snapshot serialization pausing writes).
 - Scale limits: millions of idle keys, 100k live claims, 10k connections,

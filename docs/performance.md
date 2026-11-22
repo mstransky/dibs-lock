@@ -1,0 +1,51 @@
+# Performance baseline
+
+`cargo run --release -p dibs-bench -- target/release/dibsd` starts a `dibsd --dev` on a free loopback port, runs each
+scenario for 2 s per client count and prints p50/p99/p999 per op (`--clients 1,20,200`, `--secs N`, `--json FILE`;
+`--addr HOST:PORT` benchmarks a server that is already running). The client and the server share one machine, so
+the numbers include the client's own cost; read them as a floor for the client and a ceiling for the server.
+
+Scenarios: `ping` (the round trip of the smallest request), `many-keys` (each client cycles acquire, release on its own
+key) and `hot-key` (all clients cycle on one key; a queued client waits for `granted`, acknowledges it with `renew`
+(rule 5) and releases; `grant wait` is acquire sent until granted received, queueing included).
+
+## Baseline: single node, loopback, release build, Windows laptop (latencies in microseconds)
+
+| scenario | clients | op | ops/s | p50 | p99 | p999 |
+|---|---:|---|---:|---:|---:|---:|
+| ping | 1 | ping | 15,295 | 58 | 214 | 384 |
+| ping | 20 | ping | 56,130 | 322 | 904 | 1,282 |
+| ping | 200 | ping | 49,352 | 3,901 | 8,436 | 10,345 |
+| many-keys | 1 | acquire | 6,931 | 64 | 228 | 366 |
+| many-keys | 1 | release | 6,931 | 59 | 226 | 366 |
+| many-keys | 20 | acquire | 19,761 | 442 | 1,303 | 10,449 |
+| many-keys | 20 | release | 19,761 | 441 | 1,279 | 12,011 |
+| many-keys | 200 | acquire | 17,246 | 5,535 | 12,421 | 15,992 |
+| many-keys | 200 | release | 17,246 | 5,550 | 12,392 | 15,936 |
+| hot-key | 1 | acquire | 6,360 | 70 | 251 | 405 |
+| hot-key | 20 | grant wait | 1,313 | 14,244 | 21,318 | 25,305 |
+| hot-key | 20 | release | 1,313 | 322 | 1,005 | 1,641 |
+| hot-key | 200 | grant wait | 79 | 2,451,709 | 2,813,981 | 2,815,344 |
+| hot-key | 200 | release | 79 | 533 | 58,316 | 95,990 |
+
+What this says:
+
+- **Uncontended is fast.** A single client does an acquire/release cycle in about 125 µs, and many keys scale to about
+  17-20k cycles/s with 20-200 clients.
+- **One hot key does not scale with the number of waiters.** A hand-off is release, grant, acknowledge, so 3 round
+  trips: 6,360 cycles/s with one client, 1,313 with 20 and 79 with 200 (about 12 ms per hand-off).
+- **The cause is event fan-out.** Every hand-off sends `ended`, `granted` and `queue_changed` to every waiter, and a
+  `queue_changed` carries the whole promotion-order queue. With N waiters that is O(N) events of O(N) size per
+  hand-off (the bench counts about 79 events received per cycle at 20 clients and about 410-650 at 200).
+
+## Experiment (not merged): cap `queue` in `queue_changed` at 20 entries
+
+Keeping `depth` as the full count and sending only the first 20 entries of `queue` took the 200-client hot key from
+79-90 to 245 cycles/s, and its release p99 from 58 ms to 6 ms. 20 clients did not change. The remaining cost is the N
+events per hand-off themselves. This changes the protocol (a client that wants the full line would call `status`), so
+it is a decision, not a tune-up; it is listed in the roadmap.
+
+## Not measured yet
+
+3 nodes (flush and `--no-flush`), a real network, 2,000 clients, snapshot pauses, tick cost with many keys, and a
+CI gate that fails on a regression of more than 20%.
