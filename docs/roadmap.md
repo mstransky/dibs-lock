@@ -201,8 +201,8 @@ searching each SDK's source, so a "?" means the search found nothing and I did n
 - [x] **Urgency, `reprioritize`, promotion-order `queue()`**: now in TypeScript, Python and Java
   (each tested against a real `dibsd`); .NET now has `QueueAsync` and `ReprioritizeAsync` on the client too.
 - [x] **`statusMany` and `principal`**: now in all four SDKs (Java added both).
-- [x] **`delegate(toToken)`**: now in TypeScript, Python and Java (tested: the waiter goes first and the key
-  comes back to the delegator). .NET: ? not checked.
+- [x] **`delegate(toToken)`**: now in all four SDKs (tested: the waiter goes first and the key
+  comes back to the delegator).
 - [x] **`retryConflicts(fn, attempts, baseMs, capMs)`**: now in all four SDKs, with `DibsConflict`
   for your failed version check. It does not retry a lost ack by itself; see `docs/sdk-spec.md`.
 - [ ] **`set_policy`** (per-actor fail-open override, ADR 0009): in no SDK.
