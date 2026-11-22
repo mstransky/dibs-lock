@@ -6,6 +6,7 @@ pictures; these are the files:
 
 - [example-react-sidecar.md](../../docs/example-react-sidecar.md): the steps, the pictures, deploy
 - [example-react-sidecar-backend.md](../../docs/example-react-sidecar-backend.md): `server/src/index.ts` in detail
+- [example-react-sidecar-frontend.md](../../docs/example-react-sidecar-frontend.md): `web/src` in detail
 - [example-react-sidecar-advanced.md](../../docs/example-react-sidecar-advanced.md): `advanced.ts`, the live panel, the scripted run
 
 ```
