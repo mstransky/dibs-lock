@@ -1,0 +1,56 @@
+# Not yet run on a real runner: first pipeline will tell. Every job needs a built dibsd for the SDK tests.
+stages: [build, test]
+
+variables:
+  CARGO_HOME: "$CI_PROJECT_DIR/.cargo"
+
+.rust:
+  image: rust:1.85
+  cache:
+    key: cargo
+    paths: [.cargo/registry, target]
+
+rust:
+  extends: .rust
+  stage: build
+  script:
+    - rustup component add rustfmt clippy
+    - cargo fmt --check
+    - cargo clippy --all-targets -- -D warnings
+    - cargo build -p dibsd
+    - cargo test
+  artifacts:
+    paths: [target/debug/dibsd]
+    expire_in: 1 day
+
+.sdk:
+  stage: test
+  needs: [rust]
+  variables:
+    DIBSD: "$CI_PROJECT_DIR/target/debug/dibsd"
+
+python-sdk:
+  extends: .sdk
+  image: python:3.12
+  script:
+    - cd sdk/python && python -m unittest discover -s tests
+
+typescript-sdk:
+  extends: .sdk
+  image: node:20
+  script:
+    - cd sdk/typescript && npm ci && npm test
+
+java-sdk:
+  extends: .sdk
+  image: eclipse-temurin:17
+  script:
+    - cd sdk/java
+    - javac -Xlint:all -d out src/main/java/dev/dibs/*.java src/test/java/dev/dibs/DibsTest.java
+    - java -cp out dev.dibs.DibsTest
+
+dotnet-sdk:
+  extends: .sdk
+  image: mcr.microsoft.com/dotnet/sdk:9.0
+  script:
+    - cd sdk/dotnet && dotnet test Dibs.sln
