@@ -24,11 +24,6 @@ app.use((req: Request, _res: Response, next: NextFunction) => {
 const actorOf = (req: Request) => (req as any).actor as Actor;
 const keyOf = (id: string) => `note/${id}`;
 
-app.get("/api/notes/:id", (req, res) => {
-  const note = notes.get(req.params.id) ?? { text: "", version: 0 };
-  res.json({ id: req.params.id, ...note });
-});
-
 async function main() {
   const dibs = await connect(); // $DIBS_ENDPOINT, else 127.0.0.1:7878; fails at startup if Dibs is not there
 
@@ -45,12 +40,25 @@ async function main() {
     if (e instanceof DibsAborted) return;                                 // the caller is gone: nobody to answer
     if (e instanceof DibsBusy) {
       res.set("Retry-After", String(Math.max(1, Math.ceil(e.expiresInMs / 1000))));
-      return res.status(423).json({ error: "locked", owner: e.owner && { id: e.owner.id, kind: e.owner.kind } });
+      return res.status(423).json({ error: "locked", owner: e.owner && { id: e.owner.id, kind: e.owner.kind }, queue_depth: e.queueDepth });
     }
-    if (e instanceof DibsWaitTimeout) return res.status(408).json({ error: "waited too long in line" });
+    if (e instanceof DibsWaitTimeout) return res.status(423).json({ error: "locked" });                 // still held after the whole wait;
     if (e instanceof DibsUnavailable) return res.status(503).json({ error: "dibs_unavailable" }); // fail closed
     throw e;
   };
+
+  // ---- NEW: a read carries a `dibs` block (owner, viewers, queue). Reads keep working if Dibs is away. ----
+  app.get("/api/notes/:id", async (req, res) => {
+    const note = notes.get(req.params.id) ?? { text: "", version: 0 };
+    try {
+      const rec = await dibs.status(keyOf(req.params.id));
+      const queue = await dibs.queue(keyOf(req.params.id));
+      res.json({ id: req.params.id, ...note, dibs: { owner: rec?.owner?.actor ?? null, viewers: rec?.viewers ?? [], queue } });
+    } catch (e) {
+      if (e instanceof DibsUnavailable) return res.json({ id: req.params.id, ...note, dibs: null });
+      throw e;
+    }
+  });
 
   app.get("/api/notes/:id/claim", async (req, res) => {
     try {

@@ -7,9 +7,10 @@ code below was type-checked and run against a real `dibsd` (claim, who-has-it,
 423 for another actor, write, stale version 409, release, write by an agent). The
 React code was type-checked only, and the deploy files were not run.
 
-The same files are in [examples/notes-sidecar-react-ts](../examples/notes-sidecar-react-ts/), together with an
-**advanced** server (live view of who is looking and waiting, urgency, promoting a
-waiting agent) and a scripted run of a person, two agents and a job.
+The same files are in [examples/notes-sidecar-react-ts](../examples/notes-sidecar-react-ts/). The full
+backend has its own page, [example-react-sidecar-backend.md](example-react-sidecar-backend.md), and the
+**advanced** version (live view of who is looking and waiting, urgency, promoting a waiting agent, a scripted run
+of a person, two agents and a job) is [example-react-sidecar-advanced.md](example-react-sidecar-advanced.md).
 
 What you get:
 
@@ -258,155 +259,16 @@ in them changes):
 Without the wrapper those props are simply not passed: `canEdit` defaults to
 `true` and the two callbacks do not exist, so the screen works as before.
 
-The full files follow.
+The full files are linked below.
 
 ## 1. Backend (full version, with edit sessions)
 
-```sh
-mkdir server && cd server
-npm init -y
-npm i express ./path/to/dibs/sdk/typescript   # the client (package dibs-lock; run `npm run build` there first; not on npm yet)
-npm i -D typescript @types/express @types/node tsx
-```
+The full backend has its own page, with the code, a walkthrough of the edit session and the write path, and the
+table of failures: **[example-react-sidecar-backend.md](example-react-sidecar-backend.md)**. The same file
+runs from [examples/notes-sidecar-react-ts/server](../examples/notes-sidecar-react-ts/server/src/index.ts).
 
-The design in one paragraph: the note's key is `note/<id>`. An **edit session**
-is a Dibs hold that the backend keeps for the person while their tab pings
-`/claim` every 10 seconds. If the pings stop for 30 seconds the backend lets the
-hold go. A **plain write** (an agent or a job that never claimed) takes the hold
-just for the one request. Either way the write goes through your version check.
-
-```ts
-// FILE: server/src/index.ts
-import express, { NextFunction, Request, Response } from "express";
-import { connect, Actor, ActorKind, DibsAborted, DibsBusy, DibsUnavailable, Lease } from "dibs-lock";
-
-type Note = { text: string; version: number };
-const notes = new Map<string, Note>();            // stand-in for your database
-
-const app = express();
-app.use(express.json());
-
-// Stand-in for your real authentication. Take the actor from the session, never from a header you do not trust.
-app.use((req: Request, _res: Response, next: NextFunction) => {
-  const id = String(req.header("x-user") ?? "anonymous");
-  const kind = String(req.header("x-user-kind") ?? "human") as ActorKind;
-  (req as any).actor = { id, kind } as Actor;
-  next();
-});
-const actorOf = (req: Request) => (req as any).actor as Actor;
-
-app.get("/api/notes/:id", (req, res) => {
-  const note = notes.get(req.params.id) ?? { text: "", version: 0 };
-  res.json({ id: req.params.id, ...note });
-});
-
-async function main() {
-  const dibs = await connect(); // $DIBS_ENDPOINT, else 127.0.0.1:7878; fails at startup if Dibs is not there
-
-  // ---- edit sessions: one Dibs hold per (person, note), kept alive by the tab's pings ----
-  const sessions = new Map<string, { lease: Lease; lastSeen: number }>();
-  const sk = (a: Actor, id: string) => `${a.id}|${id}`;
-  const SESSION_IDLE_MS = 30_000;
-
-  setInterval(() => {
-    for (const [k, s] of sessions) {
-      if (s.lease.isLost || Date.now() - s.lastSeen > SESSION_IDLE_MS) {
-        sessions.delete(k);
-        void s.lease.release();
-      }
-    }
-  }, 5_000).unref();
-
-  const refuse = (res: Response, e: unknown) => {
-    if (e instanceof DibsAborted) return;                                 // the caller is gone: nobody to answer
-    if (e instanceof DibsBusy) {
-      res.set("Retry-After", String(Math.max(1, Math.ceil(e.expiresInMs / 1000))));
-      return res.status(423).json({ error: "locked", owner: e.owner && { id: e.owner.id, kind: e.owner.kind } });
-    }
-    if (e instanceof DibsUnavailable) return res.status(503).json({ error: "dibs_unavailable" }); // fail closed
-    throw e;
-  };
-
-  // ---- who is editing right now. Separate from the note, so reading a note never needs Dibs. ----
-  app.get("/api/notes/:id/claim", async (req, res) => {
-    try {
-      const rec = await dibs.status(`note/${req.params.id}`);
-      res.json({ claim: rec?.owner ? { by: rec.owner.actor.id, kind: rec.owner.actor.kind } : null });
-    } catch (e) { refuse(res, e); }
-  });
-
-  // ---- start (or keep alive) an edit session ----
-  app.post("/api/notes/:id/claim", async (req, res) => {
-    const actor = actorOf(req);
-    const k = sk(actor, req.params.id);
-    const s = sessions.get(k);
-    if (s && !s.lease.isLost) { s.lastSeen = Date.now(); return res.json({ claim: { by: actor.id, kind: actor.kind } }); }
-    try {
-      // queue: false, so the person is told at once who has it. The hold lasts 15 s without the backend and is renewed for you.
-      const lease = await dibs.hold(`note/${req.params.id}`, { queue: false, window: 15, actor });
-      sessions.set(k, { lease, lastSeen: Date.now() });
-      res.json({ claim: { by: actor.id, kind: actor.kind } });
-    } catch (e) { refuse(res, e); }
-  });
-
-  app.post("/api/notes/:id/release", async (req, res) => {
-    const k = sk(actorOf(req), req.params.id);
-    const s = sessions.get(k);
-    sessions.delete(k);
-    await s?.lease.release();
-    res.json({ ok: true });
-  });
-
-  // ---- write. Your version check stays: Dibs orders writers, it does not make a write correct. ----
-  app.put("/api/notes/:id", async (req, res) => {
-    const actor = actorOf(req);
-    const id = req.params.id;
-    const sent = Number(String(req.header("if-match") ?? "").replace(/"/g, ""));
-    if (!Number.isInteger(sent)) return res.status(428).json({ error: "send If-Match with the version you read" });
-
-    const write = (): Response => {
-      const cur = notes.get(id) ?? { text: "", version: 0 };
-      if (cur.version !== sent) return res.status(409).json({ error: "stale", version: cur.version });
-      const next = { text: String(req.body.text ?? ""), version: cur.version + 1 };
-      notes.set(id, next);
-      return res.json(next);
-    };
-
-    try {
-      const s = sessions.get(sk(actor, id));
-      if (s) {                                   // the person is in an edit session: they already hold the note
-        if (s.lease.isLost) return res.status(409).json({ error: "your edit session ended; reload" });
-        s.lastSeen = Date.now();
-        write();
-      } else {                                   // an agent or a job: hold it for this one write, wait up to 10 s in line
-        const gone = new AbortController();      // the caller hangs up while queued: leave the line, write nothing
-        res.on("close", () => gone.abort());
-        await dibs.hold(`note/${id}`, { actor, window: 10, waitTimeout: 10, signal: gone.signal }, async (lease) => {
-          if (lease.isLost) { res.status(409).json({ error: "hold ended; retry" }); return; }
-          write();
-          lease.report(notes.get(id)!.version, ["text"]);
-        });
-      }
-    } catch (e) { refuse(res, e); }
-  });
-
-  app.listen(3000, "127.0.0.1", () => console.log("notes api on 127.0.0.1:3000"));
-}
-main();
-```
-
-Notes on the choices:
-
-- A person's save does **not** use `dibs.guard(...)`: the claim already is the
-  hold, and asking again as the same person would hand back the same hold and
-  end it at the end of the request. Agents and jobs have no session, so for them
-  `dibs.hold(key, opts, body)` (or `dibs.guard` on a route) is exactly right.
-- `If-Match` is the version check from [integrate.md](integrate.md). A person
-  who claimed, thought for a minute and saved with the version they read gets
-  `200`, because nobody else could write in between.
-- Give agents and jobs their own actor names and kinds (`autonomous`, `code`):
-  callers that all look like `anonymous` are one actor, so Dibs never makes
-  them wait for each other.
+For live view, urgency, promotion and the queue panel, see
+**[example-react-sidecar-advanced.md](example-react-sidecar-advanced.md)**.
 
 ## 2. Frontend (React, full version)
 

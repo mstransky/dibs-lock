@@ -1,14 +1,19 @@
 # Notes with Dibs as a sidecar (Node, React)
 
 The runnable version of [docs/example-react-sidecar.md](../../docs/example-react-sidecar.md): a notes API in
-Express, a React screen, and `dibsd` next to the API on the same server. The doc explains the steps and the
-pictures; these are the files.
+Express, a React screen, and `dibsd` next to the API on the same server. The docs explain the steps and the
+pictures; these are the files:
+
+- [example-react-sidecar.md](../../docs/example-react-sidecar.md): the steps, the pictures, deploy
+- [example-react-sidecar-backend.md](../../docs/example-react-sidecar-backend.md): `server/src/index.ts` in detail
+- [example-react-sidecar-advanced.md](../../docs/example-react-sidecar-advanced.md): `advanced.ts`, the live panel, the scripted run
 
 ```
 server/src/index.ts      the API from the doc: edit sessions for people, a wait in line for agents and jobs
 server/src/advanced.ts   the same API plus live view, urgency and promotion (below)
 server/src/scenario.ts   a scripted run: a person, two agents and a job write one note at once
 web/src/                 React: Note.tsx is a plain screen, withDibs.tsx adds Dibs to it
+web/src/advanced/        the live panel: who is looking, the queue in order, a "Go first" button
 ```
 
 ## Run it
@@ -22,8 +27,15 @@ npm run start:advanced &                  # or: npm start  (the plain version of
 npm run scenario
 ```
 
-Node 18 or newer for Express 5 (the scenario itself runs on any Node). The `web/src` files are the doc's
-frontend; create a Vite React-TS app and drop them in (see the doc, section 2).
+For the screen, in a second terminal:
+
+```sh
+cd examples/notes-sidecar-react-ts/web
+npm install && npm run dev        # http://localhost:5173 (basic) and http://localhost:5173/#advanced (live panel)
+```
+
+Node 18 or newer is what Express 5 asks for (it ran here on Node 16 with a warning). The screens were
+type-checked and built with Vite; they have not been driven in a browser.
 
 ## What the advanced server adds
 
@@ -66,5 +78,4 @@ write correct; it only makes sure they take turns.
 
 - No authentication. The actor comes from `X-User` headers; take it from your session.
 - `dibsd` is a single node (a sidecar gives no Dibs high availability). See [docs/deploy.md](../../docs/deploy.md).
-- The React screen does not draw the queue yet. The stream carries everything it needs: subscribe with
-  `new EventSource("/api/notes/1/events")` and listen for `queue`, `changed` and `presence`.
+- The advanced screen is not covered by a browser test.

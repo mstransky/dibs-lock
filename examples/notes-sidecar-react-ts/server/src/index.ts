@@ -1,5 +1,5 @@
 import express, { NextFunction, Request, Response } from "express";
-import { connect, Actor, ActorKind, DibsAborted, DibsBusy, DibsUnavailable, Lease } from "dibs-lock";
+import { connect, Actor, ActorKind, DibsAborted, DibsBusy, DibsUnavailable, DibsWaitTimeout, Lease } from "dibs-lock";
 
 type Note = { text: string; version: number };
 const notes = new Map<string, Note>();            // stand-in for your database
@@ -44,6 +44,7 @@ async function main() {
       res.set("Retry-After", String(Math.max(1, Math.ceil(e.expiresInMs / 1000))));
       return res.status(423).json({ error: "locked", owner: e.owner && { id: e.owner.id, kind: e.owner.kind } });
     }
+    if (e instanceof DibsWaitTimeout) return res.status(423).json({ error: "locked" });                 // still held after the whole wait;
     if (e instanceof DibsUnavailable) return res.status(503).json({ error: "dibs_unavailable" }); // fail closed
     throw e;
   };
