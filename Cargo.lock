@@ -221,6 +221,7 @@ dependencies = [
 name = "dibs-bench"
 version = "0.1.0"
 dependencies = [
+ "dibs-core",
  "serde_json",
 ]
 
