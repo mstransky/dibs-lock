@@ -405,7 +405,7 @@ pub fn run_file(dibsd: &Path, file: &Path) -> Result<(), Failure> {
             if who != "leader" {
                 return Err(err(format!("can only kill the `leader`, got {who}")));
             }
-            let l = c.leader().map_err(&err)?;
+            let l = c.leader().map_err(err)?;
             c.kill(l);
             continue;
         }
@@ -418,11 +418,11 @@ pub fn run_file(dibsd: &Path, file: &Path) -> Result<(), Failure> {
                 return Err(err(format!("`clock` must be an integer, got {to}")));
             };
             if control.is_none() {
-                control = Some(Conn::open(&server.addr).map_err(&err)?);
+                control = Some(Conn::open(&server.addr).map_err(err)?);
             }
             let c = control.as_mut().expect("just opened");
             c.send(&serde_json::json!({"id": 0, "op": "advance", "to": to}))
-                .map_err(&err)?;
+                .map_err(err)?;
             let reply = c.next(EXPECT_WAIT);
             let want = serde_json::json!({"id": 0, "result": "ok", "now": to});
             if reply.as_ref() != Some(&want) {
@@ -456,10 +456,10 @@ pub fn run_file(dibsd: &Path, file: &Path) -> Result<(), Failure> {
             let addr = match &backend {
                 Backend::Single(server) => server.addr.clone(),
                 Backend::Cluster(c) => {
-                    let l = c.leader().map_err(&err)?;
+                    let l = c.leader().map_err(err)?;
                     binds.insert("$leader".into(), c.clients[l].clone().into());
                     match want {
-                        Some("follower") => c.clients[c.follower().map_err(&err)?].clone(),
+                        Some("follower") => c.clients[c.follower().map_err(err)?].clone(),
                         Some("leader") | None => c.clients[l].clone(),
                         Some(other) => {
                             return Err(err(format!("connect: leader or follower, got {other}")))
@@ -467,7 +467,7 @@ pub fn run_file(dibsd: &Path, file: &Path) -> Result<(), Failure> {
                     }
                 }
             };
-            conns.insert(cname.to_owned(), Conn::open(&addr).map_err(&err)?);
+            conns.insert(cname.to_owned(), Conn::open(&addr).map_err(err)?);
             if want.is_some() {
                 continue;
             }
@@ -475,7 +475,7 @@ pub fn run_file(dibsd: &Path, file: &Path) -> Result<(), Failure> {
         let c = conns.get_mut(cname).expect("just opened");
 
         if let Some(req) = s.get("send") {
-            let req = substitute(req, &binds).map_err(&err)?;
+            let req = substitute(req, &binds).map_err(err)?;
             let give_up = Instant::now() + Duration::from_secs(15);
             loop {
                 let c = conns.get_mut(cname).expect("opened above");
@@ -487,7 +487,7 @@ pub fn run_file(dibsd: &Path, file: &Path) -> Result<(), Failure> {
                     c.peek(EXPECT_WAIT);
                 }
                 let Backend::Cluster(cl) = &backend else {
-                    sent.map_err(&err)?;
+                    sent.map_err(err)?;
                     break;
                 };
                 // A connection meant for the leader follows it, as a client
@@ -503,16 +503,16 @@ pub fn run_file(dibsd: &Path, file: &Path) -> Result<(), Failure> {
                         && (m["code"] == "not_leader" || (m["code"] == "unavailable" && is_read))
                 });
                 if (sent.is_ok() && !refused) || to_follower.contains(cname) {
-                    sent.map_err(&err)?;
+                    sent.map_err(err)?;
                     break;
                 }
                 if Instant::now() > give_up {
                     return Err(err(format!("conn `{cname}`: no leader took the request")));
                 }
                 std::thread::sleep(Duration::from_millis(100));
-                let l = cl.leader().map_err(&err)?;
+                let l = cl.leader().map_err(err)?;
                 binds.insert("$leader".into(), cl.clients[l].clone().into());
-                conns.insert(cname.to_owned(), Conn::open(&cl.clients[l]).map_err(&err)?);
+                conns.insert(cname.to_owned(), Conn::open(&cl.clients[l]).map_err(err)?);
             }
         } else if let Some(exp) = s.get("expect") {
             match c.next(EXPECT_WAIT) {

@@ -1,27 +1,55 @@
-# Not yet run on a real runner: first pipeline will tell. Every job needs a built dibsd for the SDK tests.
-stages: [build, test]
+# Not yet run on a real runner: the first pipeline will tell. Checked locally: the YAML parses, the pinned Rust version
+# (1.88, what openraft needs) passes `cargo check --locked`, `clippy -D warnings` and `fmt --check`. Every SDK job needs
+# the built dibsd from the `rust` job.
+stages: [build, test, release]
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_BRANCH
+    - if: $CI_COMMIT_TAG
 
 variables:
   CARGO_HOME: "$CI_PROJECT_DIR/.cargo"
+  CARGO_TERM_COLOR: never
 
 .rust:
-  image: rust:1.85
+  image: rust:1.88
   cache:
-    key: cargo
+    key: cargo-$CI_JOB_IMAGE
     paths: [.cargo/registry, target]
 
+# fmt, clippy, the unit and property tests of dibs-core, the dibsd integration tests (limits, admin, cluster) and
+# the shared conformance scenarios (crates/dibs-conformance) all run under `cargo test`.
 rust:
   extends: .rust
   stage: build
   script:
     - rustup component add rustfmt clippy
     - cargo fmt --check
-    - cargo clippy --all-targets -- -D warnings
-    - cargo build -p dibsd
-    - cargo test
+    - cargo clippy --locked --all-targets -- -D warnings
+    - cargo build --locked -p dibsd
+    - cargo test --locked
   artifacts:
     paths: [target/debug/dibsd]
     expire_in: 1 day
+
+# The same tests on Windows (roadmap M5). The shared Windows runners have no Rust, so this installs it; if that setup
+# fails on the first pipeline the job says why without blocking the rest.
+rust-windows:
+  stage: test
+  needs: []
+  tags: [saas-windows-medium-amd64]
+  allow_failure: true
+  variables:
+    CARGO_HOME: "$CI_PROJECT_DIR\\.cargo"
+  script:
+    - Invoke-WebRequest https://win.rustup.rs/x86_64 -OutFile rustup-init.exe
+    - .\rustup-init.exe -y --default-toolchain 1.88 --profile minimal
+    - $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+    - cargo test --locked
 
 .sdk:
   stage: test
@@ -54,3 +82,48 @@ dotnet-sdk:
   image: mcr.microsoft.com/dotnet/sdk:9.0
   script:
     - cd sdk/dotnet && dotnet test Dibs.sln
+
+# Scheduled (CI/CD > Schedules): the benchmark and the dependency audit. Shared runners are too noisy to gate on, so
+# the bench only records its numbers; once a baseline taken on a fixed runner is committed, add
+# `--check bench/baseline.json` to fail on a regression of more than 20%.
+bench:
+  extends: .rust
+  stage: test
+  needs: []
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+  allow_failure: true
+  script:
+    - cargo build --release --locked -p dibsd -p dibs-bench
+    - target/release/dibs-bench target/release/dibsd --json bench.json
+    - target/release/dibs-bench target/release/dibsd --cluster 3 --json bench-cluster.json
+  artifacts:
+    paths: [bench.json, bench-cluster.json]
+    expire_in: 30 days
+
+audit:
+  extends: .rust
+  stage: test
+  needs: []
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+  allow_failure: true
+  script:
+    - cargo install cargo-audit --locked
+    - cargo audit
+
+# Static Linux binaries on tags (the image in the Dockerfile builds the same way). aarch64 and the Windows MSVC
+# build are not here yet: see docs/deploy.md.
+release-linux-musl:
+  image: rust:1.88-alpine
+  stage: release
+  needs: [rust]
+  rules:
+    - if: $CI_COMMIT_TAG
+  before_script:
+    - apk add --no-cache musl-dev
+  script:
+    - cargo build --release --locked -p dibsd -p dibs-cli
+    - mkdir -p dist && cp target/release/dibsd target/release/dibs dist/
+  artifacts:
+    paths: [dist/]

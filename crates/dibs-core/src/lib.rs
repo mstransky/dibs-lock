@@ -1089,7 +1089,7 @@ impl Engine {
                 code: ErrorCode::NotOwner,
             };
         };
-        if !rec.owner.as_ref().is_some_and(|o| o.token == token) {
+        if rec.owner.as_ref().is_none_or(|o| o.token != token) {
             return Reply::Error {
                 code: ErrorCode::NotOwner,
             };

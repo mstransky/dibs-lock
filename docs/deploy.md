@@ -12,8 +12,12 @@ container.
 | `aarch64-unknown-linux-musl` | ARM servers |
 | `x86_64-pc-windows-msvc` | Windows Server 2019+ |
 
-CI builds all three on every tag and runs the conformance suite on Linux and
-Windows runners.
+`.gitlab-ci.yml` builds the Linux x86_64 musl binary on every tag. aarch64 and
+the Windows build are not in CI yet. Every push runs fmt, clippy (`-D warnings`),
+the tests and the conformance scenarios on Linux (Rust 1.88, the minimum
+`openraft` needs) and the same tests on Windows (allowed to fail until the first
+pipeline shows the runner setup works). A schedule adds the benchmark and
+`cargo audit`. The pipeline has not run on a real runner yet.
 
 ## Container
 

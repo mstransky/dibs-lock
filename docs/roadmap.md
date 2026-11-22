@@ -439,7 +439,7 @@ linearizable reads, simultaneous-owner check in the 20-way test (see M3).
   prints a table and a regression of more than 20% fails CI.
   *Started:* `crates/dibs-bench` (single node, loopback, 1/20/200 clients, hot key and many keys) and the
   baseline in [performance.md](performance.md), 3 nodes with and without `--no-flush`, and `--check` (a run fails on a
-  regression of more than 20%). *Still open:* the CI job that runs it, a real network, 2000 clients, snapshot pauses,
+  regression of more than 20%). *CI:* `.gitlab-ci.yml` has a scheduled bench job that records its numbers (no gate until a baseline from a fixed runner exists; it has not run yet). *Still open:* a real network, 2000 clients, snapshot pauses,
   tick cost with many keys (the tick is fixed: it was 20 ms of every 50 at 100k claims, now 0; the snapshot
   `clone` of 35 ms at 100k claims and the once-a-second sweep of 17 ms remain, see performance.md).
 - **Hot key fan-out (decision needed).** Each hand-off sends `ended`, `granted` and `queue_changed` to every

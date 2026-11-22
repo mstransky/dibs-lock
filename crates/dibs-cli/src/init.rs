@@ -11,7 +11,7 @@ const END: &str = "<!-- dibs:end -->";
 
 /// Insert or replace the managed block, leaving the rest of `text` alone.
 pub fn with_block(text: &str) -> String {
-    let block = format!("{BEGIN}\n{}{END}\n", SNIPPET);
+    let block = format!("{BEGIN}\n{SNIPPET}{END}\n");
     if let (Some(a), Some(b)) = (text.find(BEGIN), text.find(END)) {
         if a < b {
             let after = text[b + END.len()..].trim_start_matches(['\r', '\n']);
