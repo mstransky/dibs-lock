@@ -142,6 +142,37 @@ public final class DibsTest {
                 catch (DibsException.Cancelled expected) { /* already cancelled: does not even queue */ }
             });
 
+            test("observe filters by field, shows presence and leaves on close", () -> {
+                Dibs a = as("a", "human"), v = as("viewer", "assisted");
+                List<String> seen = new CopyOnWriteArrayList<>();
+                Observation ob = v.observe("t/7", ObserveOptions.defaults().fields("title"), e -> seen.add((String) e.get("event")));
+                check(((List<?>) a.status("t/7").get("viewers")).size() == 1, "the viewer shows in status");
+                try (Lease l = a.hold("t/7")) { l.report(2, "body"); }      // a change to another field
+                try (Lease l = a.hold("t/7")) { l.report(3, "title"); }     // a change the viewer cares about
+                sleep(300);
+                check(seen.stream().filter("changed"::equals).count() == 1, "only the title change: " + seen);
+                check(seen.contains("viewer_joined"), "presence events arrive: " + seen);
+                ob.close();
+                check(a.status("t/7") == null, "the viewer left");
+            });
+
+            test("observe resumes after a dropped connection and replays what it missed", () -> {
+                Dibs a = as("a", "human"), v = as("viewer", "assisted");
+                List<String> versions = new CopyOnWriteArrayList<>();
+                Observation ob = v.observe("t/8", ObserveOptions.defaults().window(Duration.ofMillis(1500)),
+                        e -> { if ("changed".equals(e.get("event"))) versions.add(String.valueOf(((Map<?, ?>) e.get("change")).get("version"))); });
+                try (Lease l = a.hold("t/8")) { l.report(1, "x"); }
+                sleep(200);
+                ob.dropConnectionForTest();                                  // the viewer's connection drops
+                try (Lease l = a.hold("t/8")) { l.report(2, "x"); }          // missed while away
+                sleep(2500);
+                try (Lease l = a.hold("t/8")) { l.report(3, "x"); }
+                sleep(300);
+                check(versions.equals(List.of("1", "2", "3")), "nothing lost, nothing twice: " + versions);
+                check(((List<?>) a.status("t/8").get("viewers")).size() == 1, "the viewer re-took its claim");
+                ob.close();
+            });
+
             test("a lease outlives its window while alive and frees when the holder dies", () -> {
                 Dibs a = Dibs.connect(new String[] {ep}, new Actor("a", "human"), Duration.ofMillis(900), Duration.ofSeconds(2));
                 Dibs b = as("b", "human");

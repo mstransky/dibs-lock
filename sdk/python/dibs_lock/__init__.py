@@ -35,7 +35,8 @@ from typing import Any, Callable, Iterable, Optional
 
 __all__ = [
     "Client", "Lease", "Actor", "connect", "hold", "ahold", "held", "status", "default_client",
-    "DibsError", "DibsUnavailable", "DibsBusy", "DibsWaitTimeout", "DibsProtocolError", "DibsLeaseLost",
+    "DibsError", "DibsUnavailable", "DibsBusy", "DibsWaitTimeout", "DibsCancelled", "DibsProtocolError", "DibsLeaseLost",
+    "Observation", "observe",
 ]
 
 KINDS = ("human", "assisted", "autonomous", "code")
@@ -274,6 +275,110 @@ class Lease:
         self.release()
 
 
+class Observation:
+    """A viewer claim: renewed, deduplicated by ``seq``, resumed after a reconnect. Created by :meth:`Client.observe`.
+
+    ``on_event`` runs on the observation's own reader thread, one event at a time; keep it short.
+    """
+
+    def __init__(self, client: "Client", key: str, on_event: Callable[[dict], None], on_gap: Optional[Callable[[], None]],
+                 fields: Iterable[str], window: float, actor: Actor):
+        self.key, self._client, self._on_event, self._on_gap = key, client, on_event, on_gap
+        self._fields, self._window, self._actor = list(fields), window, actor
+        self._conn: Optional[_Conn] = None
+        self._token = 0
+        self._last = -1
+        self._renewed = 0.0
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._thread = threading.Thread(target=self._run, daemon=True, name=f"dibs-observe-{key}")
+
+    def _start(self) -> None:
+        self._attach(first=True)
+        self._thread.start()
+
+    def _claim(self, c: _Conn) -> None:
+        v = c.request({"op": "observe", "key": self.key, "actor": self._actor.to_json(),
+                       "window_ms": int(self._window * 1000), "fields": self._fields})
+        self._token = v["token"]
+        self._renewed = time.monotonic()
+
+    def _attach(self, first: bool) -> None:
+        c = self._client._dial()
+        c.on_event = self._deliver
+        try:
+            # First time: a since far past the head makes the server answer gap{seq: head}, which is our baseline.
+            since = 2 ** 53 if first else (self._last if self._last >= 0 else None)
+            w = c.request({"op": "watch", "key": self.key, "since": since})
+            if w.get("result") == "gap":
+                self._last = max(self._last, int(w.get("seq", -1)))
+                if not first and self._on_gap:
+                    self._safely(self._on_gap)
+            self._claim(c)
+        except Exception:
+            c.close()
+            raise
+        self._conn = c
+
+    def _deliver(self, m: dict) -> None:
+        if self._stop.is_set() or m.get("key") != self.key:
+            return
+        with self._lock:
+            seq = m.get("seq")
+            if isinstance(seq, int):
+                if seq <= self._last:
+                    return
+                self._last = seq
+        change = m.get("change") or {}
+        # watch turns the server-side field filter off, so filter here
+        if m.get("event") == "changed" and self._fields and change.get("fields") and not set(change["fields"]) & set(self._fields):
+            return
+        self._safely(lambda: self._on_event(m))
+
+    @staticmethod
+    def _safely(f: Callable[[], None]) -> None:
+        try:
+            f()
+        except Exception:
+            pass  # a bad handler must not stop the stream
+
+    def _run(self) -> None:
+        tick = min(self._window / 3, 1.0)
+        while not self._stop.wait(tick):
+            try:
+                if self._conn is None or self._conn.dead:
+                    self._attach(first=False)
+                elif time.monotonic() - self._renewed >= self._window / 3:
+                    try:
+                        self._conn.request({"op": "renew", "key": self.key, "token": self._token})
+                        self._renewed = time.monotonic()
+                    except DibsProtocolError:   # the claim expired while we were away: take a new one
+                        self._claim(self._conn)
+            except DibsError:
+                pass  # Dibs is away: try again next tick; the server expires the claim by itself
+
+    def close(self) -> None:
+        """Stop observing: sends ``leave`` and closes the connection."""
+        if self._stop.is_set():
+            return
+        self._stop.set()
+        self._client._observers.discard(self)
+        c = self._conn
+        if c is not None and not c.dead and self._token:
+            try:
+                c.request({"op": "leave", "key": self.key, "token": self._token}, 2.0)
+            except DibsError:
+                pass
+        if c is not None:
+            c.close()
+
+    def __enter__(self) -> "Observation":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+
 class Client:
     """One multiplexed connection with lazy reconnect. Thread-safe."""
 
@@ -288,6 +393,7 @@ class Client:
         self._conn: Optional[_Conn] = None
         self._lock = threading.Lock()
         self._leases: dict[int, Lease] = {}
+        self._observers: "set[Observation]" = set()
         self._ep = 0
         self._request({"op": "ping"})  # fail early if nobody is there
 
@@ -317,6 +423,34 @@ class Client:
                 self._conn = c
                 return c
             raise last or DibsUnavailable("no dibs endpoint")
+
+    def _dial(self) -> _Conn:
+        """A fresh connection of its own (observers keep theirs), trying each endpoint in turn."""
+        last: Optional[Exception] = None
+        for _ in range(len(self.endpoints)):
+            with self._lock:
+                ep = self.endpoints[self._ep % len(self.endpoints)]
+                self._ep += 1
+            try:
+                return _Conn(ep, self.connect_timeout)
+            except DibsUnavailable as e:
+                last = e
+        raise last or DibsUnavailable("no dibs endpoint")
+
+    def observe(self, key: str, on_event: Callable[[dict], None], *, fields: Iterable[str] = (),
+                window: Optional[float] = None, actor: "Actor | str | None" = None,
+                on_gap: Optional[Callable[[], None]] = None) -> Observation:
+        """Say you are looking at ``key`` (read presence) and get its events: ``changed``, ``granted``, ``ended``,
+        ``queue_changed``, ``viewer_joined``, ``viewer_left``. Viewers never queue or block anyone.
+
+        The claim is renewed for you and re-taken after a reconnect; missed changes are replayed, and ``on_gap``
+        is called when they cannot be (re-read the record from your database then). Only ``changed`` events that
+        touch one of ``fields`` are delivered (none given: all). Call ``close()`` or use ``with`` to leave."""
+        who = Actor(actor) if isinstance(actor, str) else (actor or self.actor)
+        ob = Observation(self, key, on_event, on_gap, fields, window or self.window, who)
+        ob._start()
+        self._observers.add(ob)
+        return ob
 
     def _request(self, req: dict, reconnect: bool = True, timeout: float = 10.0) -> dict:
         c = self._connect() if reconnect else self._conn
@@ -415,6 +549,8 @@ class Client:
         return self._request({"op": "outcome", "idempotency_key": idempotency_key}).get("outcome")
 
     def close(self) -> None:
+        for ob in list(self._observers):
+            ob.close()
         for lease in list(self._leases.values()):
             lease._stop.set()
         if self._conn:
@@ -446,6 +582,10 @@ def hold(key: str, **kw) -> Lease:
 
 def status(key: str) -> Optional[dict]:
     return default_client().status(key)
+
+
+def observe(key: str, on_event: Callable[[dict], None], **kw) -> Observation:
+    return default_client().observe(key, on_event, **kw)
 
 
 @asynccontextmanager

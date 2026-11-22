@@ -35,6 +35,17 @@ Options: `queue=False` (raise `DibsBusy` with the owner instead of waiting), `wa
 (raise `DibsWaitTimeout`), `window=30` (seconds a silent hold lasts), `short=True`, `on_queued=cb`,
 `cancel=threading.Event()` (set it to leave the line at once; raises `DibsCancelled`; `ahold` sets it when the task is cancelled).
 
+## Watch a record (read presence)
+
+```python
+with dibs.observe(f"note/{note_id}", on_event, fields=["title"], on_gap=reload_from_database):
+    ...   # on_event(e): e["event"] is changed, granted, ended, queue_changed, viewer_joined or viewer_left
+```
+
+A viewer never queues or blocks anyone. The claim is renewed for you; after a dropped connection it is
+re-taken and the missed `changed` events are replayed (each event once, by `seq`). `on_event` runs on its
+own thread, so keep it short. `close()` leaves.
+
 ## See who has it
 
 ```python

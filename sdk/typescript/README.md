@@ -33,6 +33,20 @@ Options: `{ queue: false }` (reject with `DibsBusy` and the owner instead of wai
 `signal` (an `AbortSignal`: abort to leave the line at once, rejects with `DibsAborted`; `guard` with `queue: true` wires it to `res.on("close")`).
 Without a callback `hold` returns the lease and you call `lease.release()`.
 
+## Watch a record (read presence)
+
+```ts
+const ob = await dibs.observe(`note/${id}`, {
+  fields: ["title"],                       // optional: only changes that touch these fields
+  onEvent: (e) => console.log(e.event, e.change),   // changed, granted, ended, queue_changed, viewer_joined, viewer_left
+  onGap: () => reloadFromDatabase(),       // changes were missed and cannot be replayed
+});
+await ob.close();                          // leaves
+```
+
+A viewer never queues or blocks anyone. The claim is renewed for you; after a dropped connection it is
+re-taken and the missed `changed` events are replayed (each event once, by `seq`).
+
 ## See who has it
 
 ```ts

@@ -98,6 +98,39 @@ class Tests(Dibsd):
         with self.assertRaises(dibs.DibsCancelled):
             b.hold("t/6", cancel=stop)                                  # already set: does not even queue
 
+    def test_observe_filters_by_field_shows_presence_and_leaves_on_close(self):
+        a, v = self.client("a"), self.client("viewer", kind="assisted")
+        seen = []
+        ob = v.observe("t/7", lambda e: seen.append(e["event"]), fields=["title"])
+        self.assertEqual(len(a.status("t/7")["viewers"]), 1)         # presence shows in status
+        with a.hold("t/7") as l:
+            l.report(2, ["body"])                                    # a change to another field
+        with a.hold("t/7") as l:
+            l.report(3, ["title"])                                   # a change the viewer cares about
+        time.sleep(0.3)
+        self.assertEqual(seen.count("changed"), 1, seen)
+        self.assertIn("viewer_joined", seen)
+        ob.close()
+        self.assertIsNone(a.status("t/7"))                           # the viewer left
+
+    def test_observe_resumes_after_a_dropped_connection_and_replays_what_it_missed(self):
+        a, v = self.client("a"), self.client("viewer", kind="assisted")
+        versions = []
+        ob = v.observe("t/8", lambda e: versions.append(e["change"]["version"]) if e["event"] == "changed" else None, window=1.5)
+        with a.hold("t/8") as l:
+            l.report(1, ["x"])
+        time.sleep(0.2)
+        ob._conn.close()                                             # the viewer's connection drops
+        with a.hold("t/8") as l:
+            l.report(2, ["x"])                                       # missed while away
+        time.sleep(2.5)
+        with a.hold("t/8") as l:
+            l.report(3, ["x"])
+        time.sleep(0.3)
+        self.assertEqual(versions, ["1", "2", "3"])                  # nothing lost, nothing twice
+        self.assertEqual(len(a.status("t/8")["viewers"]), 1)         # the viewer re-took its claim
+        ob.close()
+
     def test_lease_outlives_its_window_while_alive_and_frees_when_the_holder_dies(self):
         a, b = self.client("a", window=0.9), self.client("b")
         la = a.hold("t/5")

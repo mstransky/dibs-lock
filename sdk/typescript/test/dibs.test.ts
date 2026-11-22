@@ -68,6 +68,35 @@ async function main() {
         assert.equal(await a.status("t/6"), null, "free, not granted to the one who left");
         await assert.rejects(b.hold("t/6", { signal: ac.signal }), DibsAborted);   // already aborted: does not even queue
       },
+      async "observe sees changes, filters by field, shows presence and leaves on close"() {
+        const a = await c(as("a")), v = await c(as("viewer", "assisted"));
+        const seen: string[] = [];
+        const ob = await v.observe("t/7", { fields: ["title"], onEvent: (e) => seen.push(e.event) });
+        const rec = await a.status("t/7");
+        assert.equal(rec?.viewers?.length, 1, "the viewer shows in status");
+        await a.hold("t/7", async (l) => l.report(2, ["body"]));    // a change to another field
+        await a.hold("t/7", async (l) => l.report(3, ["title"]));    // a change the viewer cares about
+        await sleep(300);
+        assert.equal(seen.filter((x) => x === "changed").length, 1, `only the title change: ${seen}`);
+        assert.ok(seen.includes("viewer_joined") && seen.includes("ended"), `presence and owner events arrive: ${seen}`);
+        await ob.close();
+        assert.equal((await a.status("t/7")), null, "viewer left");
+      },
+      async "observe resumes after a dropped connection and replays what it missed"() {
+        const a = await c(as("a")), v = await c(as("viewer", "assisted"));
+        const versions: string[] = [];
+        const ob = await v.observe("t/8", { window: 1.5, onEvent: (e) => { if (e.event === "changed") versions.push(e.change!.version); } });
+        await a.hold("t/8", async (l) => l.report(1, ["x"]));
+        await sleep(200);
+        (ob as any).conn.close();                                  // the viewer's connection drops
+        await a.hold("t/8", async (l) => l.report(2, ["x"]));      // missed while away
+        await sleep(2500);
+        await a.hold("t/8", async (l) => l.report(3, ["x"]));
+        await sleep(300);
+        assert.deepEqual(versions, ["1", "2", "3"], "nothing lost, nothing twice");
+        assert.equal((await a.status("t/8"))?.viewers?.length, 1, "viewer re-took its claim");
+        await ob.close();
+      },
       async "a lease outlives its window while alive and frees when the holder dies"() {
         const a = await c(as("a"), 0.9), b = await c(as("b"));
         const la = await a.hold("t/5");

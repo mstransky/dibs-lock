@@ -30,6 +30,20 @@ waiting), `waitTimeout(Duration)` (throws `DibsException.WaitTimeout`), `window(
 hold lasts, renewed for you), `shortWork(true)`, `onQueued(position -> ...)`, `actor(...)`,
 `cancelIf(() -> callerGone)` (polled while queued; the claim leaves the line and `DibsException.Cancelled` is thrown).
 
+## Watch a record (read presence)
+
+```java
+try (Observation ob = dibs.observe("note/" + id,
+        ObserveOptions.defaults().fields("title").onGap(() -> reloadFromDatabase()),
+        e -> System.out.println(e.get("event") + " " + e.get("change")))) {
+    // changed, granted, ended, queue_changed, viewer_joined, viewer_left arrive as parsed JSON maps
+}
+```
+
+A viewer never queues or blocks anyone. The claim is renewed for you; after a dropped connection it is
+re-taken and the missed `changed` events are replayed (each event once, by `seq`). The handler runs on the
+connection's reader thread, so keep it short. `close()` leaves.
+
 ## See who has it
 
 ```java

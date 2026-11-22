@@ -73,6 +73,8 @@ class Conn {
   ended = new Map<number, string>();
   private waiters = new Map<number, () => void>();
   dead = false;
+  /** Every pushed event, for observers. */
+  onEvent?: (m: Msg) => void;
 
   private constructor(private sock: net.Socket) {
     sock.setNoDelay(true);
@@ -105,6 +107,7 @@ class Conn {
       let m: Msg;
       try { m = JSON.parse(line); } catch { continue; }
       if (m.event) {
+        this.onEvent?.(m);
         if (m.event === "granted" && m.token != null) { this.grants.set(m.token, m); this.waiters.get(m.token)?.(); }
         else if (m.event === "ended" && m.token != null) this.ended.set(m.token, m.reason ?? "ended");
       } else if (typeof m.id === "number") {
@@ -202,10 +205,108 @@ export class Lease {
   }
 }
 
+export interface DibsEvent { event: string; seq?: number; key: string; token?: number; change?: { version: string; fields: string[] }; [k: string]: any }
+
+export interface ObserveOptions {
+  /** Only `changed` events that touch one of these fields are delivered (empty or absent: all). */
+  fields?: string[];
+  /** Seconds a silent viewer claim lasts; renewed for you. Default 30. */
+  window?: number;
+  actor?: Actor;
+  onEvent: (e: DibsEvent) => void;
+  /** Changes were missed and cannot be replayed: re-read the record. */
+  onGap?: () => void;
+}
+
+/** A viewer claim: renewed, deduplicated by seq, resumed after a reconnect. Created by `client.observe`. */
+export class Observation {
+  private conn?: Conn;
+  private token = 0;
+  private last = -1;
+  private timer?: NodeJS.Timeout;
+  private renewedAt = 0;
+  private stopped = false;
+  private busy = false;
+  private fields: string[];
+
+  /** @internal */
+  constructor(private client: Client, readonly key: string, private o: ObserveOptions, private actor: Actor, private windowMs: number) {
+    this.fields = o.fields ?? [];
+  }
+
+  /** @internal */
+  async start() {
+    await this.attach(true);
+    const every = Math.min(this.windowMs / 3, 1000);
+    this.timer = setInterval(() => void this.tick(), every);
+    this.timer.unref?.();
+  }
+
+  private async attach(first: boolean) {
+    const c = await this.client.dial();
+    c.onEvent = (m) => this.deliver(m);
+    try {
+      // First time: a `since` far past the head makes the server answer gap{seq: head}, which is our baseline.
+      const w = await c.request({ op: "watch", key: this.key, since: first ? Number.MAX_SAFE_INTEGER : this.last < 0 ? undefined : this.last });
+      if (w.result === "gap") {
+        if (typeof w.seq === "number" && w.seq > this.last) this.last = w.seq;
+        if (!first) this.safely(() => this.o.onGap?.());
+      }
+      const v = await c.request({ op: "observe", key: this.key, actor: this.actor, window_ms: this.windowMs, fields: this.fields });
+      this.token = v.token;
+      this.renewedAt = Date.now();
+    } catch (e) { c.close(); throw e; }
+    this.conn = c;
+  }
+
+  private deliver(m: Msg) {
+    if (this.stopped || m.key !== this.key) return;
+    if (typeof m.seq === "number") {
+      if (m.seq <= this.last) return;
+      this.last = m.seq;
+    }
+    // `watch` turns the server-side field filter off, so filter here
+    if (m.event === "changed" && this.fields.length && m.change?.fields?.length && !m.change.fields.some((f: string) => this.fields.includes(f))) return;
+    this.safely(() => this.o.onEvent(m as DibsEvent));
+  }
+
+  private safely(f: () => void) { try { f(); } catch { /* a bad handler must not stop the stream */ } }
+
+  private async tick() {
+    if (this.stopped || this.busy) return;
+    this.busy = true;
+    try {
+      if (!this.conn || this.conn.dead) { await this.attach(false); return; }
+      if (Date.now() - this.renewedAt < this.windowMs / 3) return;
+      try {
+        await this.conn.request({ op: "renew", key: this.key, token: this.token });
+      } catch (e) {
+        if (!(e instanceof DibsProtocolError)) throw e;
+        const v = await this.conn.request({ op: "observe", key: this.key, actor: this.actor, window_ms: this.windowMs, fields: this.fields });
+        this.token = v.token;   // the claim had expired while we were away: take a new one
+      }
+      this.renewedAt = Date.now();
+    } catch { /* Dibs is away: the next tick tries again; the server expires the claim by itself */ }
+    finally { this.busy = false; }
+  }
+
+  /** Stop observing: sends `leave` and closes the connection. */
+  async close() {
+    if (this.stopped) return;
+    this.stopped = true;
+    if (this.timer) clearInterval(this.timer);
+    this.client.dropObserver(this);
+    const c = this.conn;
+    if (c && !c.dead && this.token) { try { await c.request({ op: "leave", key: this.key, token: this.token }, 2000); } catch { /* best effort */ } }
+    c?.close();
+  }
+}
+
 export class Client {
   private conn?: Conn;
   private connecting?: Promise<Conn>;
   private leases = new Map<number, Lease>();
+  private observers = new Set<Observation>();
   private ep = 0;
   readonly actor: Actor;
   private windowMs: number;
@@ -227,6 +328,15 @@ export class Client {
   async send(req: Msg): Promise<Msg> { return (await this.connect()).request(req); }
   /** @internal */ forget(token: number) { this.leases.delete(token); }
   /** @internal */ endedReason(token: number) { const r = this.conn?.ended.get(token); this.conn?.ended.delete(token); return r; }
+
+  /** @internal a fresh connection of its own (observers keep theirs), trying each endpoint in turn. */
+  async dial(): Promise<Conn> {
+    let last: unknown;
+    for (let i = 0; i < this.endpoints.length; i++) {
+      try { return await Conn.connect(this.endpoints[this.ep++ % this.endpoints.length], this.connectTimeoutMs); } catch (e) { last = e; }
+    }
+    throw last instanceof Error ? last : new DibsUnavailable("no dibs endpoint");
+  }
 
   private connect(): Promise<Conn> {
     if (this.conn && !this.conn.dead) return Promise.resolve(this.conn);
@@ -321,6 +431,20 @@ export class Client {
     }
   }
 
+  /**
+   * Say you are looking at `key` (read presence) and get its events: `changed`, `granted`, `ended`,
+   * `queue_changed`, `viewer_joined`, `viewer_left`. Viewers never queue or block anyone. The viewer claim is
+   * renewed for you and re-taken after a reconnect; missed changes are replayed, and `onGap` fires when they
+   * cannot be (re-read the record from your database then). `close()` leaves.
+   */
+  async observe(key: string, o: ObserveOptions): Promise<Observation> {
+    const ob = new Observation(this, key, o, o.actor ?? this.actor, (o.window ?? 30) * 1000);
+    await ob.start();
+    this.observers.add(ob);
+    return ob;
+  }
+  /** @internal */ dropObserver(o: Observation) { this.observers.delete(o); }
+
   /** The key's record (`owner`, `queue`, `viewers`), or null when nobody holds it. */
   async status(key: string): Promise<Msg | null> { return (await this.send({ op: "status", key })).record ?? null; }
   async statusMany(keys: string[]): Promise<Record<string, Msg>> { return (await this.send({ op: "status_many", keys })).records ?? {}; }
@@ -369,6 +493,7 @@ export class Client {
 
   close() {
     for (const l of this.leases.values()) l.stop();
+    for (const o of [...this.observers]) void o.close();
     this.conn?.close();
   }
 }

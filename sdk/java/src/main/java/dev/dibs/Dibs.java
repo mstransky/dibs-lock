@@ -11,6 +11,7 @@ import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
@@ -47,6 +48,7 @@ public final class Dibs implements AutoCloseable {
         return t;
     });
     private final ConcurrentHashMap<Long, Lease> leases = new ConcurrentHashMap<>();
+    private final java.util.Set<Observation> observers = ConcurrentHashMap.newKeySet();
     private volatile Conn conn;
     private int next;
 
@@ -178,6 +180,33 @@ public final class Dibs implements AutoCloseable {
 
     // ---- plumbing -----------------------------------------------------------------
 
+    /**
+     * Say you are looking at {@code key} (read presence) and get its events: {@code changed}, {@code granted},
+     * {@code ended}, {@code queue_changed}, {@code viewer_joined}, {@code viewer_left}, as parsed JSON maps.
+     * Viewers never queue or block anyone. The claim is renewed for you and re-taken after a reconnect; missed
+     * changes are replayed, and {@code onGap} fires when they cannot be. Close the result to leave.
+     */
+    public Observation observe(String key, Consumer<Map<String, Object>> onEvent) { return observe(key, ObserveOptions.defaults(), onEvent); }
+
+    public Observation observe(String key, ObserveOptions o, Consumer<Map<String, Object>> onEvent) {
+        Observation ob = new Observation(this, key, o, o.actor != null ? o.actor : actor,
+                (o.window != null ? o.window : window).toMillis(), onEvent);
+        ob.start();
+        observers.add(ob);
+        return ob;
+    }
+
+    void dropObserver(Observation o) { observers.remove(o); }
+
+    /** A fresh connection of its own (observers keep theirs), trying each endpoint in turn. */
+    synchronized Conn dial() {
+        DibsException last = null;
+        for (int i = 0; i < endpoints.length; i++) {
+            try { return new Conn(endpoints[next++ % endpoints.length], connectTimeout); } catch (DibsException e) { last = e; }
+        }
+        throw last != null ? last : new DibsException.Unavailable("no dibs endpoint");
+    }
+
     ScheduledExecutorService scheduler() { return scheduler; }
     void forget(long token) { leases.remove(token); }
 
@@ -217,6 +246,7 @@ public final class Dibs implements AutoCloseable {
     }
 
     @Override public void close() {
+        for (Observation o : observers.toArray(new Observation[0])) o.close();
         for (Lease l : leases.values()) l.stop();
         scheduler.shutdownNow();
         Conn c = conn;
@@ -243,7 +273,7 @@ public final class Dibs implements AutoCloseable {
     }
 
     /** One TCP connection, newline-delimited JSON, requests multiplexed by id, one reader thread. */
-    private static final class Conn {
+    static final class Conn {
         private final Socket sock;
         private final OutputStream out;
         private long ids;
@@ -251,6 +281,8 @@ public final class Dibs implements AutoCloseable {
         private final ConcurrentHashMap<Long, CompletableFuture<Map<String, Object>>> grants = new ConcurrentHashMap<>();
         final ConcurrentHashMap<Long, String> ended = new ConcurrentHashMap<>();
         volatile boolean dead;
+        /** Every pushed event, for observers. */
+        volatile Consumer<Map<String, Object>> onEvent;
 
         Conn(String endpoint, Duration timeout) {
             int i = endpoint.lastIndexOf(':');
@@ -281,6 +313,8 @@ public final class Dibs implements AutoCloseable {
                     try { m = Json.parseObject(line); } catch (RuntimeException e) { continue; }
                     Object ev = m.get("event");
                     if (ev != null) {
+                        Consumer<Map<String, Object>> h = onEvent;
+                        if (h != null) { try { h.accept(m); } catch (RuntimeException ignored) { /* observers guard themselves */ } }
                         Object tok = m.get("token");
                         if (tok instanceof Number) {
                             long t = ((Number) tok).longValue();
