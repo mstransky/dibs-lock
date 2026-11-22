@@ -1,0 +1,20 @@
+{
+  "name": "notes-sidecar-server",
+  "private": true,
+  "version": "0.0.0",
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "start:advanced": "node dist/advanced.js",
+    "scenario": "node dist/scenario.js"
+  },
+  "dependencies": {
+    "dibs-lock": "file:../../../sdk/typescript",
+    "express": "^5.0.0"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.0",
+    "@types/node": "^18.0.0",
+    "typescript": "^5.4.0"
+  }
+}

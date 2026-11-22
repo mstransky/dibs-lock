@@ -30,6 +30,7 @@ Without Docker: `cargo run --release -p dibsd` (in memory, `127.0.0.1:7878`).
 | `dibs` CLI (`status`, `watch`, `acquire --hold`, ...) | ready |
 | .NET client `dibs-lock` (`HoldAsync`, `ObserveAsync`, `StatusAsync`, `StatusManyAsync`, `OutcomeAsync`) | ready, see [sdk/dotnet/README.md](../sdk/dotnet/README.md) |
 | ASP.NET web middleware `dibs-lock-aspnetcore` (`AddDibs`, `.WithDibs`, `.WithDibsRead`, shadow mode), sample in [examples/notes-api](../examples/notes-api/) | ready, see section A |
+| Node/TypeScript, Python and Java clients (`hold`, `observe`, one-line guards), sample with React and a sidecar in [examples/notes-sidecar](../examples/notes-sidecar/) | ready, see `sdk/*/README.md` |
 | EF Core version helper `dibs-lock-efcore` (child-row edits bump the root version), see section 3c | ready |
 | `DibsTestServer`, JPA listener | planned ([roadmap](roadmap.md) M4) |
 | UTCP manual for agents (`utcp/dibs-manual.json`, tools over the `dibs` CLI, [ADR 0007](decisions/0007-utcp-manual-over-cli.md)) | ready, checked with the Python `utcp` client. Allow the `cli` protocol and set `<manual name>_DIBS_ADDR` |

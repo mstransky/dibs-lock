@@ -1,0 +1,9 @@
+/* web/src/dibs.css: all Dibs styling in one place */
+.dibs-frame { border: 2px solid transparent; border-radius: 10px; padding: 12px; transition: border-color .2s, background .2s; }
+.dibs-frame.dibs-mine { border-color: #15803d; background: #f0fdf4; }
+.dibs-frame.dibs-locked { border-color: #b91c1c; background: #fef2f2; }
+.dibs-banner { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
+.dibs-locked .dibs-banner { color: #991b1b; }
+.dibs-mine .dibs-banner { color: #166534; }
+.dibs-notice { margin: 0 0 8px; color: #92400e; font-size: 14px; }
+.dibs-frame button:disabled { opacity: .5; cursor: not-allowed; }
