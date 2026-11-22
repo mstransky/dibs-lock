@@ -118,6 +118,21 @@ async function main() {
         await Promise.all([wb, wj, wp]);
         assert.deepEqual(order, ["job", "p", "b"]);
       },
+      async "a policy for a prefix changes how long a waiter takes to age"() {
+        const a = await c(as("a")), b = await c(as("b"));
+        const la = await a.hold("t/11");
+        const wb = b.hold("t/11", async () => {});
+        await sleep(150);
+        assert.equal((await a.queue("t/11"))[0].why, "fifo");                              // the server's default: 5 minutes
+        await a.setPolicy("t/", { ageToHighMs: 100 });                                     // 0 would switch aging off
+        await sleep(250);
+        const e = (await a.queue("t/11"))[0];
+        assert.equal(e.why, "aged");                                                       // it has waited longer than that
+        assert.equal(e.effective, "high");
+        await a.setPolicy("t/", null);                                                     // removing it is accepted (a waiter that already aged stays aged)
+        await la.release();
+        await wb;
+      },
       async "a delegated key goes to the chosen waiter and comes back to the delegator"() {
         const a = await c(as("a")), b = await c(as("b")), x = await c(as("x"));
         const la = await a.hold("t/10");

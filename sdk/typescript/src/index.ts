@@ -463,6 +463,21 @@ export class Client {
     await this.send({ op: "reprioritize", key, token, urgency, actor: by ?? this.actor });
   }
 
+  /**
+   * Override the cut-in cap and the aging time for every key under `prefix` (the longest matching prefix wins; fields
+   * you leave out use the server's value). `null` removes the override. This is an operator action: in your app, check
+   * who may call it.
+   */
+  async setPolicy(prefix: string, policy: { cutinCapMs?: number; ageToHighMs?: number } | null): Promise<void> {
+    const req: Msg = { op: "set_policy", prefix };
+    if (policy) {
+      req.policy = {};
+      if (policy.cutinCapMs !== undefined) req.policy.cutin_cap_ms = policy.cutinCapMs;
+      if (policy.ageToHighMs !== undefined) req.policy.age_to_high_ms = policy.ageToHighMs;
+    }
+    await this.send(req);
+  }
+
   /** Hand the key you hold (`token`) to the waiter `to` until it releases. Prefer `lease.delegate(to)`. */
   async delegate(key: string, token: number, to: number): Promise<void> {
     await this.send({ op: "delegate", key, token, to });

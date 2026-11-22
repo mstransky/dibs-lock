@@ -67,6 +67,15 @@ def save():
 dibs.retry_conflicts(save)                             # full-jitter backoff, 5 tries by default
 ```
 
+## Tune the order for a group of keys
+
+```python
+dibs.set_policy("title/", age_to_high_ms=60_000, cutin_cap_ms=5_000)   # longest matching prefix wins
+dibs.set_policy("title/", remove=True)
+```
+
+Per-prefix ordering policy (an operator action; check who may call it in your app). An aging time of 0 switches aging off.
+
 ## See who has it
 
 ```python

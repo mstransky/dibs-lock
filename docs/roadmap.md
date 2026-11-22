@@ -205,7 +205,8 @@ searching each SDK's source, so a "?" means the search found nothing and I did n
   comes back to the delegator).
 - [x] **`retryConflicts(fn, attempts, baseMs, capMs)`**: now in all four SDKs, with `DibsConflict`
   for your failed version check. It does not retry a lost ack by itself; see `docs/sdk-spec.md`.
-- [ ] **`set_policy`** (per-actor fail-open override, ADR 0009): in no SDK.
+- [x] **`set_policy`** (per-prefix cut-in cap and aging time, ADR 0006): now in all four SDKs. A waiter that
+  has already aged stays aged when the policy is removed.
 - [ ] **Web middleware** for the other stacks: Express (TypeScript), Spring filter (Java), ASGI/WSGI
   (Python). Only ASP.NET exists.
 - [ ] **Browser presence helper** (TypeScript, via the app backend's stream; see the advanced

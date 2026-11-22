@@ -233,6 +233,27 @@ public class ClientTests : IClassFixture<ServerFixture>
     }
 
     [Fact]
+    public async Task A_policy_for_a_prefix_changes_how_long_a_waiter_takes_to_age()
+    {
+        var key = Key();
+        var prefix = key[..^1];
+        await using var a = await NewClient("a");
+        await using var b = await NewClient("b");
+        await using var first = await a.HoldAsync(key, Opts());
+        var tb = b.HoldAsync(key, Opts());
+        await Wait.Until(() => QueueLength(a.StatusAsync(key).Result) == 1);
+        Assert.Equal("fifo", (await a.QueueAsync(key))[0].GetProperty("why").GetString());   // the default: 5 minutes
+        await a.SetPolicyAsync(prefix, ageToHigh: TimeSpan.FromMilliseconds(100));           // 0 would switch aging off
+        await Task.Delay(300);
+        var e = (await a.QueueAsync(key))[0];
+        Assert.Equal("aged", e.GetProperty("why").GetString());
+        Assert.Equal("high", e.GetProperty("effective").GetString());
+        await a.RemovePolicyAsync(prefix);                                                   // accepted (a waiter that already aged stays aged)
+        await first.DisposeAsync();
+        await using var l = await tb.WaitAsync(TimeSpan.FromSeconds(3));
+    }
+
+    [Fact]
     public async Task A_delegated_key_goes_to_the_chosen_waiter_and_comes_back_to_the_delegator()
     {
         var key = Key();

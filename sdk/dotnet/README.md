@@ -46,6 +46,15 @@ await DibsRetry.RetryConflictsAsync(async () =>              // full-jitter back
 });
 ```
 
+## Tune the order for a group of keys
+
+```csharp
+await dibs.SetPolicyAsync("title/", cutinCap: TimeSpan.FromSeconds(5), ageToHigh: TimeSpan.FromMinutes(1));
+await dibs.RemovePolicyAsync("title/");
+```
+
+Per-prefix ordering policy (an operator action; check who may call it in your app). An aging time of 0 switches aging off.
+
 ## Web apps
 
 `Dibs.AspNetCore` (`dibs-lock-aspnetcore`) wraps all of the above as `AddDibs` plus

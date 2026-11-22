@@ -206,6 +206,19 @@ public sealed class DibsConnection : IAsyncDisposable
     public Task ReprioritizeAsync(string key, long token, string urgency, DibsActor by, CancellationToken ct = default) =>
         RequestAsync(new JsonObject { ["op"] = "reprioritize", ["key"] = key, ["token"] = token, ["urgency"] = urgency, ["actor"] = ActorJson(by) }, ct);
 
+    public Task SetPolicyAsync(string prefix, long? cutinCapMs, long? ageToHighMs, bool remove, CancellationToken ct = default)
+    {
+        var req = new JsonObject { ["op"] = "set_policy", ["prefix"] = prefix };
+        if (!remove)
+        {
+            var p = new JsonObject();
+            if (cutinCapMs is { } c) p["cutin_cap_ms"] = c;
+            if (ageToHighMs is { } a) p["age_to_high_ms"] = a;
+            req["policy"] = p;
+        }
+        return RequestAsync(req, ct);
+    }
+
     public Task UnwatchAsync(string key, CancellationToken ct = default) =>
         RequestAsync(new JsonObject { ["op"] = "unwatch", ["key"] = key }, ct);
 

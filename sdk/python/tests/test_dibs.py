@@ -159,6 +159,21 @@ class Tests(Dibsd):
             t.join(10)
         self.assertEqual(order, ["job", "p", "b"])
 
+    def test_a_policy_for_a_prefix_changes_how_long_a_waiter_takes_to_age(self):
+        a, b = self.client("a"), self.client("b")
+        la = a.hold("t/11")
+        t = threading.Thread(target=lambda: b.hold("t/11").release())
+        t.start()
+        time.sleep(0.15)
+        self.assertEqual(a.queue("t/11")[0]["why"], "fifo")        # the default: 5 minutes
+        a.set_policy("t/", age_to_high_ms=100)                     # 0 would switch aging off
+        time.sleep(0.25)
+        e = a.queue("t/11")[0]
+        self.assertEqual((e["why"], e["effective"]), ("aged", "high"))
+        a.set_policy("t/", remove=True)                            # accepted (a waiter that already aged stays aged)
+        la.release()
+        t.join(10)
+
     def test_a_delegated_key_goes_to_the_chosen_waiter_and_comes_back_to_the_delegator(self):
         a, b, x = self.client("a"), self.client("b"), self.client("x")
         la = a.hold("t/10")

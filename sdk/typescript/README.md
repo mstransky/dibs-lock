@@ -67,6 +67,15 @@ await retryConflicts(async () => {                    // full-jitter backoff, 5 
 });
 ```
 
+## Tune the order for a group of keys
+
+```ts
+await dibs.setPolicy("title/", { ageToHighMs: 60_000, cutinCapMs: 5_000 });   // longest matching prefix wins
+await dibs.setPolicy("title/", null);                                          // remove it
+```
+
+Per-prefix ordering policy (an operator action; check who may call it in your app). An aging time of 0 switches aging off.
+
 ## See who has it
 
 ```ts

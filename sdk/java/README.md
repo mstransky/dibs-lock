@@ -67,6 +67,15 @@ Dibs.retryConflicts(() -> {      // full-jitter backoff, 5 tries by default
 });
 ```
 
+## Tune the order for a group of keys
+
+```java
+dibs.setPolicy("title/", 5_000L, 60_000L);   // cut-in cap, aging time; null leaves a field at the server value
+dibs.removePolicy("title/");
+```
+
+Per-prefix ordering policy (an operator action; check who may call it in your app). An aging time of 0 switches aging off.
+
 ## See who has it
 
 ```java

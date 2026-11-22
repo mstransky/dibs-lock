@@ -22,6 +22,12 @@ public interface IDibsClient : IAsyncDisposable
     /// <summary>The waiters in promotion order (who gets the key next): <c>{token, actor, class, urgency, effective, why}</c>,
     /// <c>why</c> being urgent, aged, cut_in or fifo. <c>StatusAsync(key)</c>'s queue is the same people in arrival order.</summary>
     Task<JsonElement> QueueAsync(string key, CancellationToken ct = default);
+    /// <summary>Override the cut-in cap and the aging time for every key under <paramref name="prefix"/> (the longest matching
+    /// prefix wins; null fields use the server value; an aging time of 0 switches aging off). An operator action: in your
+    /// app, check who may call it.</summary>
+    Task SetPolicyAsync(string prefix, TimeSpan? cutinCap = null, TimeSpan? ageToHigh = null, CancellationToken ct = default);
+    /// <summary>Remove the override for <paramref name="prefix"/>.</summary>
+    Task RemovePolicyAsync(string prefix, CancellationToken ct = default);
     /// <summary>Change a waiter's urgency (any caller may; <paramref name="token"/> comes from <see cref="QueueAsync"/>).
     /// Only queued claims can be changed: anything else is a <see cref="DibsProtocolException"/> with code not_queued.</summary>
     Task ReprioritizeAsync(string key, long token, Urgency urgency, DibsActor? by = null, CancellationToken ct = default);
@@ -343,6 +349,12 @@ public sealed class DibsClient : IDibsClient
 
     public Task ReprioritizeAsync(string key, long token, Urgency urgency, DibsActor? by = null, CancellationToken ct = default) =>
         CallAsync(c => c.ReprioritizeAsync(key, token, urgency == Urgency.High ? "high" : "normal", by ?? Actor, ct), _opt.ConnectTimeout, ct);
+
+    public Task SetPolicyAsync(string prefix, TimeSpan? cutinCap = null, TimeSpan? ageToHigh = null, CancellationToken ct = default) =>
+        CallAsync(c => c.SetPolicyAsync(prefix, (long?)cutinCap?.TotalMilliseconds, (long?)ageToHigh?.TotalMilliseconds, false, ct), _opt.ConnectTimeout, ct);
+
+    public Task RemovePolicyAsync(string prefix, CancellationToken ct = default) =>
+        CallAsync(c => c.SetPolicyAsync(prefix, null, null, true, ct), _opt.ConnectTimeout, ct);
 
     internal Task DelegateAsync(string key, long token, long to, CancellationToken ct) =>
         CallAsync(c => c.DelegateAsync(key, token, to, ct), _opt.ConnectTimeout, ct);

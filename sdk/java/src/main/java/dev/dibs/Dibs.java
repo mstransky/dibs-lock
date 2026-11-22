@@ -181,6 +181,21 @@ public final class Dibs implements AutoCloseable {
         return r instanceof Map ? (Map<String, Object>) r : new java.util.HashMap<>();
     }
 
+    /**
+     * Override the cut-in cap and the aging time for every key under {@code prefix} (the longest matching prefix wins;
+     * {@code null} fields use the server value; an aging time of 0 switches aging off). An operator action: in your
+     * app, check who may call it.
+     */
+    public void setPolicy(String prefix, Long cutinCapMs, Long ageToHighMs) {
+        Map<String, Object> policy = new java.util.LinkedHashMap<>();
+        if (cutinCapMs != null) policy.put("cutin_cap_ms", cutinCapMs);
+        if (ageToHighMs != null) policy.put("age_to_high_ms", ageToHighMs);
+        send(map("op", "set_policy", "prefix", prefix, "policy", policy));
+    }
+
+    /** Remove the override for {@code prefix}. */
+    public void removePolicy(String prefix) { send(map("op", "set_policy", "prefix", prefix)); }
+
     /** Hand the key you hold ({@code token}) to the waiter {@code to} until it releases. Prefer {@link Lease#delegate}. */
     public void delegate(String key, long token, long to) {
         send(map("op", "delegate", "key", key, "token", token, "to", to));

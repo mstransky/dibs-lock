@@ -553,6 +553,16 @@ class Client:
         """The key's record (``owner``, ``queue``, ``viewers``), or ``None`` when nobody holds it."""
         return self._request({"op": "status", "key": key}).get("record")
 
+    def set_policy(self, prefix: str, cutin_cap_ms: "int | None" = None, age_to_high_ms: "int | None" = None,
+                   remove: bool = False) -> None:
+        """Override the cut-in cap and the aging time for every key under ``prefix`` (the longest matching prefix wins;
+        fields you leave out use the server value; ``age_to_high_ms=0`` switches aging off). ``remove=True`` removes
+        the override. An operator action: in your app, check who may call it."""
+        req: dict = {"op": "set_policy", "prefix": prefix}
+        if not remove:
+            req["policy"] = {k: v for k, v in (("cutin_cap_ms", cutin_cap_ms), ("age_to_high_ms", age_to_high_ms)) if v is not None}
+        self._request(req)
+
     def delegate(self, key: str, token: int, to: int) -> None:
         """Hand the key you hold (``token``) to the waiter ``to`` until it releases. Prefer ``lease.delegate(to)``."""
         self._request({"op": "delegate", "key": key, "token": token, "to": to})

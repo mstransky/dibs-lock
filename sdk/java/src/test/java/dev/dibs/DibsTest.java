@@ -210,6 +210,22 @@ public final class DibsTest {
                 }
             });
 
+            test("a policy for a prefix changes how long a waiter takes to age", () -> {
+                Dibs a = as("a", "human"), b = as("b", "human");
+                Lease la = a.hold("t/11");
+                Thread t = new Thread(() -> { try (Lease l = b.hold("t/11")) { } });
+                t.start();
+                sleep(250);
+                check("fifo".equals(a.queue("t/11").get(0).get("why")), "the default: 5 minutes");
+                a.setPolicy("t/", null, 100L);                                                // 0 would switch aging off
+                sleep(300);
+                Map<String, Object> e = a.queue("t/11").get(0);
+                check("aged".equals(e.get("why")) && "high".equals(e.get("effective")), "aged now: " + e);
+                a.removePolicy("t/");                                                         // accepted (a waiter that already aged stays aged)
+                la.close();
+                try { t.join(10000); } catch (InterruptedException ie) { throw new RuntimeException(ie); }
+            });
+
             test("a delegated key goes to the chosen waiter and comes back to the delegator", () -> {
                 Dibs a = as("a", "human"), b = as("b", "human"), x = as("x", "human");
                 Lease la = a.hold("t/10");
