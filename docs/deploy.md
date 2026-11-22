@@ -36,7 +36,7 @@ Pass flags after the image name to change anything, e.g.
 `docker run ... dibs --listen 0.0.0.0:7878 --data /data --audit-log - --max-queue 50`
 (the arguments replace the defaults, so repeat `--listen` and `--data`).
 A cluster node needs `--node-id`, `--peers` and its own volume; see HA below.
-Port 7878 is open unless you pass `--auth-file`; see [security.md](security.md).
+Port 7878 is open unless you pass `--auth-file` and the `--tls-*` flags; see [security.md](security.md).
 
 ## Linux: systemd
 

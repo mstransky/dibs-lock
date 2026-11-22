@@ -13,13 +13,31 @@ small and why the limits in [protocol.md](protocol.md#limits) matter as much as 
 
 | Port | Who should reach it | Protection today |
 |---|---|---|
-| Client (`--listen`, 7878) | Your backend, jobs and agents | `--auth-file`: a secret per client, bound to a name and to key prefixes. No encryption yet |
-| Peer (cluster node address in `--peers`) | The other Dibs nodes only | `--peer-secret-file`: a shared secret as the first line of every connection. No encryption yet |
+| Client (`--listen`, 7878) | Your backend, jobs and agents | `--tls-cert`/`--tls-key` (and `--tls-client-ca` for client certificates); `--auth-file`: a secret per client, bound to a name and to key prefixes |
+| Peer (cluster node address in `--peers`) | The other Dibs nodes only | `--peer-tls-*`: mutual TLS between nodes; `--peer-secret-file`: a shared secret as the first line of every connection |
 | Admin (`--admin-listen`, 9090) | Your monitoring | None. Plain HTTP, read-only, off unless asked. Bind it to loopback or a management network |
 | Snapshot directory (`--data`) | The `dibsd` user | File permissions. Snapshots hold keys, actor ids and `intent` text, not record data |
 
-Until TLS is in, put the client and peer ports on a private network or behind a tunnel: a secret sent in clear text can
-be read by anyone on the path.
+Without TLS a secret travels in clear text and can be read by anyone on the path, so use TLS on any network you do not
+control, and keep the peer port on a private network either way.
+
+## Setting up TLS
+
+```sh
+dibsd --listen 0.0.0.0:7878 --data /var/lib/dibs --auth-file /etc/dibs/auth.txt \
+      --tls-cert /etc/dibs/server.pem --tls-key /etc/dibs/server.key
+```
+
+- PEM files; the certificate may be a chain, leaf first. Clients check it against their trusted CA and the host name
+  they connect to, as with any TLS server. The key file should be readable only by the `dibsd` user.
+- Certificates are read at startup; renew by restarting a node (one at a time in a cluster).
+- `--tls-client-ca` turns on mutual TLS for clients: a client without a certificate from that CA is refused in the
+  handshake. It can be combined with `--auth-file` (the certificate lets the connection in, the secret says who it
+  is).
+- Cluster: give every node `--peer-tls-cert`, `--peer-tls-key` and `--peer-tls-ca`. Use a private CA for the nodes. The
+  node certificate needs both server and client use and the host or IP from `--peers` as a name; the test suite in
+  `crates/dibsd/tests/tls.rs` shows one. A node whose certificate comes from another CA is not part of the cluster.
+- TLS runs on `rustls` with the `ring` provider; there are no options for older protocol versions or ciphers.
 
 ## Setting up client credentials
 
@@ -35,7 +53,7 @@ dibsd --listen 0.0.0.0:7878 --data /var/lib/dibs --auth-file /etc/dibs/auth.txt
 
 - Secrets are at least 16 characters; generate them (`openssl rand -hex 24`). The file is read at startup, so a change
   needs a restart. Give it mode 0600 and the `dibsd` user as owner.
-- A client sends `{"op":"auth","token":SECRET}` first. The SDKs and the CLI do not send it yet; until they do, use a client that writes the line itself.
+- A client sends `{"op":"auth","token":SECRET}` first. The SDKs and the CLI do not send it, or speak TLS, yet; until they do, use a client that writes the lines itself.
 - The name limits `actor.id`: `etl` may act as `etl` or `etl/job-7`, never as `backend`. This stops one client posing as
   another in the audit log and in `bypassed_by`.
 - Prefixes limit keys: `etl` above can use `import/1` but gets `forbidden` for `orders/1`, in `status_many` too.
@@ -55,8 +73,9 @@ For a cluster, every node needs the same `--auth-file` (a client may reconnect t
 | Client uses another client's token number | Tokens are small increasing integers. Another client with access to the same keys can `release` or `renew` with a guessed token. The version check still protects the data, and the audit log shows who sent it | **Accepted risk** (ADR 0003); bind tokens to the connection's name if this matters to you |
 | `outcome` reads a result by idempotency key | Not limited by prefix. Keys are your choice: make them unguessable (a UUID) | **Accepted risk** |
 | Flooding: huge lines, many keys, a client that stops reading, idle connections | Limits close or refuse them | Tested (`limits.rs`). Open: a cap on connections and a request rate |
-| Rogue peer | Without the secret the connection is closed before any Raft message is read | Tested (`crates/dibs-raft/tests/tcp.rs`) |
-| Someone on the network path | Can read secrets and traffic, and can replay a session | **Open**: TLS |
+| Rogue peer | Without the secret (or, with `--peer-tls-*`, a certificate from the node CA) the connection is closed before any Raft message is read | Tested (`crates/dibs-raft/tests/tcp.rs`, `crates/dibsd/tests/tls.rs`) |
+| Someone on the network path | Without TLS: can read secrets and traffic. With TLS: cannot | Tested (`tls.rs`); on by flag, not by default |
+| A server that is not Dibs | A client that checks the certificate refuses it | Depends on the client doing the check |
 | Stolen disk or snapshot | Shows keys, actor ids and intent text | **Accepted risk**: use disk encryption; Dibs holds no record data |
 | Admin port | Shows keys and who holds them (`/debug/keys`) | Do not expose it; no auth on it |
 | Audit log | Lists actors and keys | Written where you point it; protect that file |

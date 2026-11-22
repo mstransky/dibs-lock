@@ -22,12 +22,13 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 mod admin;
 mod audit;
 mod auth;
+mod tls;
 
 type ConnId = u64;
 
@@ -65,6 +66,11 @@ struct Opts {
     auth: Option<Arc<auth::Auth>>,
     /// Shared secret for the Raft peer port (`--peer-secret-file`).
     peer_secret: Option<String>,
+    /// Mutual TLS on the peer port: certificate, key and the CA all nodes' certificates are signed by.
+    peer_tls: [Option<PathBuf>; 3],
+    tls_cert: Option<PathBuf>,
+    tls_key: Option<PathBuf>,
+    tls_client_ca: Option<PathBuf>,
     listen: String,
     /// Plain-HTTP monitoring listener; off unless given.
     admin_listen: Option<String>,
@@ -107,6 +113,10 @@ fn parse_opts() -> Result<Opts, String> {
         limits: Limits::default(),
         auth: None,
         peer_secret: None,
+        peer_tls: [None, None, None],
+        tls_cert: None,
+        tls_key: None,
+        tls_client_ca: None,
         listen: "127.0.0.1:7878".into(),
         admin_listen: None,
         audit_log: None,
@@ -153,6 +163,12 @@ fn parse_opts() -> Result<Opts, String> {
                 }
                 o.peer_secret = Some(secret);
             }
+            "--peer-tls-cert" => o.peer_tls[0] = Some(val()?.into()),
+            "--peer-tls-key" => o.peer_tls[1] = Some(val()?.into()),
+            "--peer-tls-ca" => o.peer_tls[2] = Some(val()?.into()),
+            "--tls-cert" => o.tls_cert = Some(val()?.into()),
+            "--tls-key" => o.tls_key = Some(val()?.into()),
+            "--tls-client-ca" => o.tls_client_ca = Some(val()?.into()),
             "--dev" => o.dev = true,
             "--manual-clock" => o.manual_clock = true,
             "--data" => o.data = Some(val()?.into()),
@@ -182,7 +198,7 @@ fn parse_opts() -> Result<Opts, String> {
                 println!(
                     "dibsd [--dev [--manual-clock]] [--listen ADDR] [--data DIR] [--tick-ms N] [--snapshot-ms N]\n      \
                      [--cutin-cap-ms N] [--outcome-ttl-ms N] [--max-queue N] [--event-queue-max N]\n      \
-                     [--auth-file FILE] [--peer-secret-file FILE] [--max-window-ms N] [--max-line-bytes N] [--max-status-keys N] [--max-subscriptions N] [--max-outbound-bytes N] [--idle-timeout-ms N]\n      \
+                     [--tls-cert FILE --tls-key FILE [--tls-client-ca FILE]] [--auth-file FILE] [--peer-secret-file FILE] [--peer-tls-cert FILE --peer-tls-key FILE --peer-tls-ca FILE] [--max-window-ms N] [--max-line-bytes N] [--max-status-keys N] [--max-subscriptions N] [--max-outbound-bytes N] [--idle-timeout-ms N]\n      \
                      [--change-log-len N] [--change-log-ttl-ms N]\n      \
                      [--age-to-high-ms N] [--policy FILE] [--admin-listen ADDR] [--audit-log FILE|-]\n      \
                      [--node-id N --peers ID=PEER@CLIENT,... --data DIR [--no-flush]]"
@@ -191,6 +207,19 @@ fn parse_opts() -> Result<Opts, String> {
             }
             other => return Err(format!("unknown flag {other}")),
         }
+    }
+    let given = o.peer_tls.iter().filter(|p| p.is_some()).count();
+    if given != 0 && given != 3 {
+        return Err("--peer-tls-cert, --peer-tls-key and --peer-tls-ca go together".into());
+    }
+    if given == 3 && o.node_id.is_none() {
+        return Err("--peer-tls-* need --node-id".into());
+    }
+    if o.tls_cert.is_some() != o.tls_key.is_some() {
+        return Err("--tls-cert and --tls-key go together".into());
+    }
+    if o.tls_client_ca.is_some() && o.tls_cert.is_none() {
+        return Err("--tls-client-ca needs --tls-cert and --tls-key".into());
     }
     if o.manual_clock && !o.dev {
         return Err("--manual-clock is only allowed together with --dev".into());
@@ -864,9 +893,11 @@ async fn read_line<R: tokio::io::AsyncBufRead + Unpin>(
     }
 }
 
-async fn serve_conn(hub: Arc<Mutex<Hub>>, stream: TcpStream) {
-    let _ = stream.set_nodelay(true);
-    let (rd, mut wr) = stream.into_split();
+async fn serve_conn<S>(hub: Arc<Mutex<Hub>>, stream: S)
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + 'static,
+{
+    let (rd, mut wr) = tokio::io::split(stream);
     let (tx, mut rx) = unbounded_channel::<String>();
     let kick = Arc::new(tokio::sync::Notify::new());
     let queued = Arc::new(AtomicUsize::new(0));
@@ -1098,7 +1129,7 @@ async fn start_cluster(hub: &Arc<Mutex<Hub>>, opts: &Opts) {
     let raft = Raft::new(
         me,
         Arc::new(cfg.validate().expect("raft config")),
-        TcpNetwork::new(opts.peer_secret.clone()),
+        TcpNetwork::new(peer_security(opts)),
         log,
         sm.clone(),
     )
@@ -1125,11 +1156,7 @@ async fn start_cluster(hub: &Arc<Mutex<Hub>>, opts: &Opts) {
     let listener = TcpListener::bind(peer_addr)
         .await
         .expect("bind peer address");
-    tokio::spawn(serve_peers(
-        raft.clone(),
-        listener,
-        opts.peer_secret.clone(),
-    ));
+    tokio::spawn(serve_peers(raft.clone(), listener, peer_security(opts)));
 
     // Every node may call this with the same members; only the first takes effect.
     let init = raft.clone();
@@ -1237,7 +1264,13 @@ async fn main() {
             ..Default::default()
         }));
         start_cluster(&hub, &opts).await;
-        return serve(hub, &opts.listen, opts.admin_listen.clone()).await;
+        return serve(
+            hub,
+            &opts.listen,
+            opts.admin_listen.clone(),
+            tls_acceptor(&opts),
+        )
+        .await;
     }
     let engine = match &opts.data {
         Some(dir) => {
@@ -1320,10 +1353,51 @@ async fn main() {
         });
     }
 
-    serve(hub, &opts.listen, opts.admin_listen.clone()).await
+    serve(
+        hub,
+        &opts.listen,
+        opts.admin_listen.clone(),
+        tls_acceptor(&opts),
+    )
+    .await
 }
 
-async fn serve(hub: Arc<Mutex<Hub>>, listen: &str, admin: Option<String>) {
+/// What the peer port needs from the flags; a bad certificate or key stops startup.
+fn peer_security(opts: &Opts) -> dibs_raft::PeerSecurity {
+    let tls = match &opts.peer_tls {
+        [Some(cert), Some(key), Some(ca)] => match tls::peer_tls(cert, key, ca) {
+            Ok(t) => Some(t),
+            Err(e) => {
+                eprintln!("dibsd: peer TLS: {e}");
+                std::process::exit(2);
+            }
+        },
+        _ => None,
+    };
+    dibs_raft::PeerSecurity {
+        secret: opts.peer_secret.clone(),
+        tls,
+    }
+}
+
+/// The TLS acceptor the flags ask for; a bad certificate or key stops startup.
+fn tls_acceptor(opts: &Opts) -> Option<tokio_rustls::TlsAcceptor> {
+    let (cert, key) = (opts.tls_cert.as_ref()?, opts.tls_key.as_ref()?);
+    match tls::server_config(cert, key, opts.tls_client_ca.as_deref()) {
+        Ok(c) => Some(tokio_rustls::TlsAcceptor::from(c)),
+        Err(e) => {
+            eprintln!("dibsd: TLS: {e}");
+            std::process::exit(2);
+        }
+    }
+}
+
+async fn serve(
+    hub: Arc<Mutex<Hub>>,
+    listen: &str,
+    admin: Option<String>,
+    tls: Option<tokio_rustls::TlsAcceptor>,
+) {
     let listener = TcpListener::bind(listen).await.expect("bind");
     let bound = listener.local_addr().expect("local addr");
     println!("dibsd: listening on {bound}");
@@ -1334,7 +1408,28 @@ async fn serve(hub: Arc<Mutex<Hub>>, listen: &str, admin: Option<String>) {
     loop {
         match listener.accept().await {
             Ok((stream, _)) => {
-                tokio::spawn(serve_conn(hub.clone(), stream));
+                let _ = stream.set_nodelay(true);
+                let hub = hub.clone();
+                match tls.clone() {
+                    None => {
+                        tokio::spawn(serve_conn(hub, stream));
+                    }
+                    Some(acceptor) => {
+                        tokio::spawn(async move {
+                            // A client that never finishes the handshake must not hold a task for ever.
+                            match tokio::time::timeout(
+                                Duration::from_secs(10),
+                                acceptor.accept(stream),
+                            )
+                            .await
+                            {
+                                Ok(Ok(s)) => serve_conn(hub, s).await,
+                                Ok(Err(e)) => eprintln!("dibsd: TLS handshake failed: {e}"),
+                                Err(_) => eprintln!("dibsd: TLS handshake timed out"),
+                            }
+                        });
+                    }
+                }
             }
             Err(e) => eprintln!("dibsd: accept failed: {e}"),
         }

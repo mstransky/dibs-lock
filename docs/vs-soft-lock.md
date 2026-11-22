@@ -45,7 +45,7 @@ backups. Do not add a service you do not need.
   named actors to write anyway ([ADR 0009](decisions/0009-fail-open-per-actor.md)),
   and you can run in shadow mode to see what Dibs *would* have blocked before it
   blocks anything.
-- **Auth is by shared secret.** `--auth-file` gives each client a name and key prefixes; there is no TLS yet, so keep the port on a private network.
+- **Auth is by shared secret.** `--auth-file` gives each client a name and key prefixes; add `--tls-cert`/`--tls-key` for TLS.
 
 ## Try it without committing: shadow mode
 

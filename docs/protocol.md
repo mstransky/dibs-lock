@@ -218,7 +218,15 @@ is:
 
 Authentication belongs to the connection: a new connection, or one reconnected after a leader change, authenticates
 again. `--peer-secret-file` does the same for the Raft peer port: a peer sends the secret as its first line or is
-disconnected. Neither encrypts anything; see [security.md](security.md).
+disconnected. Neither encrypts anything; for that use TLS:
+
+- `--tls-cert FILE --tls-key FILE` (PEM) makes the client port speak TLS (1.2 and 1.3). The same NDJSON runs inside
+  it; a plain client gets nothing. `--tls-client-ca FILE` also requires a client certificate signed by that CA.
+- `--peer-tls-cert`, `--peer-tls-key` and `--peer-tls-ca` (all three, with `--node-id`) make the peer port mutual
+  TLS: every node presents a certificate signed by the CA and checks the others'. A node's certificate must be valid
+  as server and client and name the host or IP written for it in `--peers`.
+
+A bad certificate, key or CA stops `dibsd` at startup with exit code 2. See [security.md](security.md).
 
 ## Dev and test mode
 

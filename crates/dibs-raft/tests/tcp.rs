@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use dibs_core::{Actor, ActorKind, Command, Config, Reply, Urgency, WorkClass};
 use dibs_raft::{
-    serve_peers, LogStore, Node as Member, NodeId, Raft, Request, StateMachine, TcpNetwork,
+    serve_peers, LogStore, Node as Member, NodeId, PeerSecurity, Raft, Request, StateMachine,
+    TcpNetwork,
 };
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
@@ -62,13 +63,17 @@ async fn start_with(secret: impl Fn(NodeId) -> Option<String>) -> BTreeMap<NodeI
         let raft = Raft::new(
             id,
             cfg.clone(),
-            TcpNetwork::new(secret(id)),
+            TcpNetwork::new(PeerSecurity::secret(secret(id))),
             LogStore::default(),
             sm.clone(),
         )
         .await
         .unwrap();
-        let server = tokio::spawn(serve_peers(raft.clone(), l, secret(id)));
+        let server = tokio::spawn(serve_peers(
+            raft.clone(),
+            l,
+            PeerSecurity::secret(secret(id)),
+        ));
         nodes.insert(id, Node { raft, sm, server });
     }
     nodes[&1].raft.initialize(members).await.unwrap();
@@ -177,7 +182,11 @@ async fn a_peer_port_with_a_secret_answers_nobody_without_it() {
     )
     .await
     .unwrap();
-    tokio::spawn(serve_peers(raft, l, Some("a-shared-peer-secret".into())));
+    tokio::spawn(serve_peers(
+        raft,
+        l,
+        PeerSecurity::secret(Some("a-shared-peer-secret".into())),
+    ));
     for first in [
         r#"{"auth":"wrong-secret-wrong"}"#,
         r#"{"Vote":{}}"#,

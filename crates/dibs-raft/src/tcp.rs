@@ -17,8 +17,30 @@ use openraft::OptionalSend;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
+use tokio_rustls::rustls::pki_types::ServerName;
+use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 use crate::{Node, Raft, TypeConfig};
+
+/// What protects the peer port. Both parts are optional and independent.
+#[derive(Clone, Default)]
+pub struct PeerSecurity {
+    /// A shared secret each peer sends as its first line.
+    pub secret: Option<String>,
+    /// Mutual TLS: `acceptor` for the listener, `connector` for links to other nodes. The server name a link checks
+    /// is the host part of the peer's address.
+    pub tls: Option<(TlsAcceptor, TlsConnector)>,
+}
+
+impl PeerSecurity {
+    pub fn secret(secret: Option<String>) -> Self {
+        Self { secret, tls: None }
+    }
+}
+
+trait Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + Sync {}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + Sync> Io for T {}
+type Conn = Box<dyn Io>;
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(2);
 /// A snapshot is the whole state in one message, so it gets longer.
@@ -49,17 +71,27 @@ fn down(why: impl ToString) -> Unreachable<TypeConfig> {
 }
 
 /// Answer peers' RPCs against `raft` until the listener fails.
-/// With `secret`, a peer must send it as its first line (`{"auth": SECRET}`) or the connection is closed.
-pub async fn serve_peers(raft: Raft, listener: TcpListener, secret: Option<String>) {
+/// Answer peers' RPCs against `raft` until the listener fails. With a secret in `security`, a peer must send it as its
+/// first line (`{"auth": SECRET}`) or the connection is closed; with TLS it must complete a mutual handshake first.
+pub async fn serve_peers(raft: Raft, listener: TcpListener, security: PeerSecurity) {
     loop {
         let Ok((stream, _)) = listener.accept().await else {
             return;
         };
         let _ = stream.set_nodelay(true);
         let raft = raft.clone();
-        let secret = secret.clone();
+        let PeerSecurity { secret, tls } = security.clone();
         tokio::spawn(async move {
-            let (r, mut w) = stream.into_split();
+            let stream: Conn = match tls {
+                None => Box::new(stream),
+                Some((acceptor, _)) => {
+                    match tokio::time::timeout(RPC_TIMEOUT, acceptor.accept(stream)).await {
+                        Ok(Ok(s)) => Box::new(s),
+                        _ => return,
+                    }
+                }
+            };
+            let (r, mut w) = tokio::io::split(stream);
             let mut lines = BufReader::new(r).lines();
             if let Some(secret) = secret {
                 let first = tokio::time::timeout(RPC_TIMEOUT, lines.next_line()).await;
@@ -129,15 +161,15 @@ fn secret_matches(line: &str, secret: &str) -> bool {
     diff == 0
 }
 
-/// Opens links to peers. With a secret, each new connection starts by sending it.
+/// Opens links to peers; each new connection follows `security`.
 #[derive(Default)]
 pub struct TcpNetwork {
-    secret: Option<String>,
+    security: PeerSecurity,
 }
 
 impl TcpNetwork {
-    pub fn new(secret: Option<String>) -> Self {
-        Self { secret }
+    pub fn new(security: PeerSecurity) -> Self {
+        Self { security }
     }
 }
 
@@ -147,7 +179,7 @@ impl RaftNetworkFactory<TypeConfig> for TcpNetwork {
     async fn new_client(&mut self, _target: u64, node: &Node) -> TcpLink {
         TcpLink {
             addr: node.addr.clone(),
-            secret: self.secret.clone(),
+            security: self.security.clone(),
             conn: None,
         }
     }
@@ -155,8 +187,8 @@ impl RaftNetworkFactory<TypeConfig> for TcpNetwork {
 
 pub struct TcpLink {
     addr: String,
-    secret: Option<String>,
-    conn: Option<BufReader<TcpStream>>,
+    security: PeerSecurity,
+    conn: Option<BufReader<Conn>>,
 }
 
 impl TcpLink {
@@ -186,8 +218,16 @@ impl TcpLink {
         if self.conn.is_none() {
             let s = TcpStream::connect(&self.addr).await?;
             s.set_nodelay(true)?;
-            let mut s = s;
-            if let Some(secret) = &self.secret {
+            let mut s: Conn = match &self.security.tls {
+                None => Box::new(s),
+                Some((_, connector)) => {
+                    let host = self.addr.rsplit_once(':').map_or(&*self.addr, |(h, _)| h);
+                    let name =
+                        ServerName::try_from(host.to_owned()).map_err(std::io::Error::other)?;
+                    Box::new(connector.connect(name, s).await?)
+                }
+            };
+            if let Some(secret) = &self.security.secret {
                 let mut hello = serde_json::to_vec(&serde_json::json!({ "auth": secret }))
                     .map_err(std::io::Error::other)?;
                 hello.push(b'\n');
