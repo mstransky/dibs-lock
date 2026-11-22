@@ -185,7 +185,7 @@ connection hears nothing while the leader changes the key.
 
 Status: **✅ .NET client done** (`sdk/dotnet`, package `dibs-lock`: `hold`,
 `observe`, reconnect and resume, `status`/`status_many`/`outcome`; tests start a
-private `dibsd`; `examples/hello-dibs` uses it). **Java, Python and TypeScript clients
+private `dibsd`; `examples/hello-dibs-dotnet` uses it). **Java, Python and TypeScript clients
 exist** (`sdk/java`, `sdk/python`, `sdk/typescript`: hold with auto-renew, FIFO wait, busy/timeout,
 status, lazy reconnect, one-line guards, `observe` with replay after a reconnect; each has tests
 against a real `dibsd`; no conformance runs, not published). Not started: EF Core interceptor, `DibsTestServer` package, web
@@ -194,6 +194,30 @@ middleware, SDK conformance runs.
 Spec: [sdk-spec.md](sdk-spec.md). Tests: [testing.md](testing.md). Each SDK
 ships with a testing package (`DibsTestServer`) and a sample CRUD app
 (EF Core / Spring Data JPA) whose tests run on Linux and Windows CI.
+
+**SDK gaps (todo).** Checked against [sdk-spec.md](sdk-spec.md) and the protocol ops by
+searching each SDK's source, so a "?" means the search found nothing and I did not read further.
+
+- [ ] **Urgency, `reprioritize`, promotion-order `queue()`**: in .NET and TypeScript; **missing in
+  Python and Java** (`.NET` `queue()` not checked).
+- [ ] **`statusMany` and `principal`**: **missing in Java** (present in .NET, TypeScript, Python).
+- [ ] **`delegate(toToken)`**: not found in TypeScript, Python or Java (.NET: ? only matched the C#
+  keyword).
+- [ ] **`retryConflicts(fn, attempts, baseMs, capMs)`**: not found in TypeScript, Python or Java
+  (.NET: ?).
+- [ ] **`set_policy`** (per-actor fail-open override, ADR 0009): in no SDK.
+- [ ] **Web middleware** for the other stacks: Express (TypeScript), Spring filter (Java), ASGI/WSGI
+  (Python). Only ASP.NET exists.
+- [ ] **Browser presence helper** (TypeScript, via the app backend's stream; see the advanced
+  example for the shape).
+- [ ] **Conformance runs** in all four SDKs; **fail-closed SDK test** in Java, Python, TypeScript.
+- [ ] **Test packages**: `DibsTestServer` (.NET), `dibs-testing` (Java), equivalents for Python and
+  TypeScript.
+- [ ] **Java**: `dibs-jpa` (scope annotations, key resolver, version listener); decide Java 11 or 17
+  (`sdk-spec.md` says 17+, the Java README says 11+); run `mvn package` (Maven not installed here).
+- [ ] **Publishing**: none of the four packages is published.
+- [ ] **Examples**: the sidecar example exists for TypeScript only; Python and Java versions of
+  `examples/notes-sidecar-react-ts` (and the advanced one) do not exist.
 
 - **Java** — client (Java 17+, `AutoCloseable` `hold`), `dibs-jpa`
   (scope annotations, key resolver, `OPTIMISTIC_FORCE_INCREMENT` listener),
@@ -256,7 +280,7 @@ try: one obvious way to do each thing, defaults that need no config, errors that
 say what to do next, and a check that fails loudly when a step is missing.
 Items 9-12 are the agent-specific work; 1-8 also count towards it.
 
-1. **Web middleware is the product** ✅ (.NET: `sdk/dotnet/Dibs.AspNetCore`, sample `examples/notes-api`, `integrate.md` section A; the M4 item, pulled forward and built
+1. **Web middleware is the product** ✅ (.NET: `sdk/dotnet/Dibs.AspNetCore`, sample `examples/notes-api-dotnet`, `integrate.md` section A; the M4 item, pulled forward and built
    before the other SDKs). One `AddDibs(...)` at startup and one
    `.WithDibs(key: "note/{id}")` per governed endpoint, nothing else.
    *Done when:* a sample API gains locking, `423` responses and `dibs` read

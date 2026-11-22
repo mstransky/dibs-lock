@@ -34,7 +34,7 @@ If Dibs cannot be reached, `HoldAsync` throws `DibsUnavailableException`: refuse
 
 `Dibs.AspNetCore` (`dibs-lock-aspnetcore`) wraps all of the above as `AddDibs` plus
 `.WithDibs("note/{id}")` per endpoint; see [docs/integrate.md](../../docs/integrate.md)
-section A and [examples/notes-api](../../examples/notes-api/).
+section A and [examples/notes-api-dotnet](../../examples/notes-api-dotnet/).
 
 ## Going further
 

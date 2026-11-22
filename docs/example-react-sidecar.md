@@ -7,7 +7,7 @@ code below was type-checked and run against a real `dibsd` (claim, who-has-it,
 423 for another actor, write, stale version 409, release, write by an agent). The
 React code was type-checked only, and the deploy files were not run.
 
-The same files are in [examples/notes-sidecar](../examples/notes-sidecar/), together with an
+The same files are in [examples/notes-sidecar-react-ts](../examples/notes-sidecar-react-ts/), together with an
 **advanced** server (live view of who is looking and waiting, urgency, promoting a
 waiting agent) and a scripted run of a person, two agents and a job.
 

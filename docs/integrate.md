@@ -29,8 +29,8 @@ Without Docker: `cargo run --release -p dibsd` (in memory, `127.0.0.1:7878`).
 | `dibsd` server, `--dev` test mode | ready |
 | `dibs` CLI (`status`, `watch`, `acquire --hold`, ...) | ready |
 | .NET client `dibs-lock` (`HoldAsync`, `ObserveAsync`, `StatusAsync`, `StatusManyAsync`, `OutcomeAsync`) | ready, see [sdk/dotnet/README.md](../sdk/dotnet/README.md) |
-| ASP.NET web middleware `dibs-lock-aspnetcore` (`AddDibs`, `.WithDibs`, `.WithDibsRead`, shadow mode), sample in [examples/notes-api](../examples/notes-api/) | ready, see section A |
-| Node/TypeScript, Python and Java clients (`hold`, `observe`, one-line guards), sample with React and a sidecar in [examples/notes-sidecar](../examples/notes-sidecar/) | ready, see `sdk/*/README.md` |
+| ASP.NET web middleware `dibs-lock-aspnetcore` (`AddDibs`, `.WithDibs`, `.WithDibsRead`, shadow mode), sample in [examples/notes-api-dotnet](../examples/notes-api-dotnet/) | ready, see section A |
+| Node/TypeScript, Python and Java clients (`hold`, `observe`, one-line guards), sample with React and a sidecar in [examples/notes-sidecar-react-ts](../examples/notes-sidecar-react-ts/) | ready, see `sdk/*/README.md` |
 | EF Core version helper `dibs-lock-efcore` (child-row edits bump the root version), see section 3c | ready |
 | `DibsTestServer`, JPA listener | planned ([roadmap](roadmap.md) M4) |
 | UTCP manual for agents (`utcp/dibs-manual.json`, tools over the `dibs` CLI, [ADR 0007](decisions/0007-utcp-manual-over-cli.md)) | ready, checked with the Python `utcp` client. Allow the `cli` protocol and set `<manual name>_DIBS_ADDR` |
@@ -40,7 +40,7 @@ Without Docker: `cargo run --release -p dibsd` (in memory, `127.0.0.1:7878`).
 
 For an ASP.NET minimal API this is the whole integration: one line at startup
 and one line per governed write endpoint. The working example is
-[examples/notes-api](../examples/notes-api/app/Program.cs).
+[examples/notes-api-dotnet](../examples/notes-api-dotnet/app/Program.cs).
 
 ```csharp
 builder.Services.AddDibs(o => o.Endpoints = ["dibsd-host:7878"]);   // startup

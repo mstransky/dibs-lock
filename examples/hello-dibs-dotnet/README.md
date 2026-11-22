@@ -26,14 +26,14 @@ Needs the Rust toolchain and the .NET 9 SDK.
 **Windows (PowerShell)**
 
 ```powershell
-cd examples\hello-dibs
+cd examples\hello-dibs-dotnet
 .\run-demo.ps1
 ```
 
 **Linux / macOS**
 
 ```sh
-cd examples/hello-dibs
+cd examples/hello-dibs-dotnet
 ./run-demo.sh
 ```
 
@@ -41,7 +41,7 @@ Or by hand, in two terminals, from the repo root:
 
 ```sh
 cargo run -p dibsd -- --listen 127.0.0.1:7878 --data ./data-demo
-cd examples/hello-dibs/app && dotnet run
+cd examples/hello-dibs-dotnet/app && dotnet run
 ```
 
 Then open three tabs:
@@ -90,7 +90,7 @@ Put the three tabs side by side. Watch the **Live** panel and the event log.
 
 ```sh
 cargo build -p dibsd                      # tests start target/debug/dibsd(.exe)
-cd examples/hello-dibs && dotnet test
+cd examples/hello-dibs-dotnet && dotnet test
 ```
 
 They start a real dibsd on a free port with a temp data dir. They cover the

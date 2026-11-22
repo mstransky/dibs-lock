@@ -16,7 +16,7 @@ web/src/                 React: Note.tsx is a plain screen, withDibs.tsx adds Di
 ```sh
 cargo build -p dibsd                      # from the repository root
 target/debug/dibsd --dev --listen 127.0.0.1:7878 &
-cd examples/notes-sidecar/server
+cd examples/notes-sidecar-react-ts/server
 npm install && npm run build
 npm run start:advanced &                  # or: npm start  (the plain version of the doc)
 npm run scenario

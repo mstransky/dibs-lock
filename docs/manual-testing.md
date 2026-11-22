@@ -116,11 +116,11 @@ Rule exercised: leases end on their own; a dead holder never blocks the queue.
 
 1. Stop dibsd. B: `dibs ping`. Expect: exit code 3 and a clear message, never a hang.
 2. Against a three-node cluster, stop two nodes. Expect: `dibs --addr A,B,C acquire k` exits 3 within seconds, while `dibs --addr A,B,C status k` still answers. Restart them; the earlier claim is still held.
-3. Run the demo ([examples/hello-dibs](../examples/hello-dibs/README.md)) with dibsd down. Expect: writes are refused, not silently allowed.
+3. Run the demo ([examples/hello-dibs-dotnet](../examples/hello-dibs-dotnet/README.md)) with dibsd down. Expect: writes are refused, not silently allowed.
 
 ## 12. End-to-end demo
 
-Run `examples\hello-dibs\run-demo.ps1` (or `.sh`) and follow its README: two
+Run `examples\hello-dibs-dotnet\run-demo.ps1` (or `.sh`) and follow its README: two
 editors race on one record; the second queues, then proceeds after the first
 saves, and the version check still rejects a stale write.
 
