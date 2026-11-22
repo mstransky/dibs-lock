@@ -199,6 +199,22 @@ async function main() {
         assert.equal(r3.code, 400);
         assert.match(r3.body.hint, /autonomous/);
       },
+      async "a server that dies fails closed: new holds and reads throw, and a held lease is lost"() {
+        const ep2 = `127.0.0.1:${port + 1}`;
+        const p2 = spawn(exe, ["--dev", "--listen", ep2], { stdio: "ignore" });
+        try {
+          for (let i = 0; i < 50; i++) { try { (await connect(ep2)).close(); break; } catch { await sleep(100); } }
+          const a = await connect({ endpoints: [ep2], actor: as("a"), window: 1, connectTimeoutMs: 300 });
+          const lease = await a.hold("f/1");
+          assert.equal((await a.status("f/1"))!.owner.actor.id, "a");
+          p2.kill();
+          await sleep(300);
+          await assert.rejects(a.hold("f/2"), DibsUnavailable);                           // a new governed write is refused
+          await assert.rejects(a.status("f/1"), DibsUnavailable);                         // and so is a read of the lock state
+          for (let i = 0; i < 40 && !lease.isLost; i++) await sleep(100);
+          assert.ok(lease.isLost, "the lease reports lost once it cannot renew for a whole window");
+        } finally { p2.kill(); }
+      },
       async "unavailable fails closed"() {
         await assert.rejects(connect({ endpoints: ["127.0.0.1:1"], connectTimeoutMs: 300 }), DibsUnavailable);
       },

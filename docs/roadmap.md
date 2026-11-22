@@ -211,7 +211,11 @@ searching each SDK's source, so a "?" means the search found nothing and I did n
   (Python). Only ASP.NET exists.
 - [ ] **Browser presence helper** (TypeScript, via the app backend's stream; see the advanced
   example for the shape).
-- [ ] **Conformance runs** in all four SDKs; **fail-closed SDK test** in Java, Python, TypeScript.
+- [x] **Fail-closed SDK test** in all four SDKs: the test starts its own `dibsd`, kills it, then expects
+  `DibsUnavailable` from a new `hold` and from `status`, and the held lease to report lost after one window.
+- [ ] **Conformance runs** in all four SDKs (`conformance/*.ndjson` against `--manual-clock`). Open question:
+  the SDKs only offer `hold`/`status`/`observe`, not raw ops and events, so a runner would need a raw socket
+  layer of its own and would test the fixtures, not the SDK (the Rust runner already does that).
 - [ ] **Test packages**: `DibsTestServer` (.NET), `dibs-testing` (Java), equivalents for Python and
   TypeScript.
 - [ ] **Java**: `dibs-jpa` (scope annotations, key resolver, version listener); decide Java 11 or 17

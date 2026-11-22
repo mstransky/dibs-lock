@@ -278,6 +278,28 @@ public final class DibsTest {
                 check((System.nanoTime() - t0) / 1_000_000 < 3000, "freed within the window");
             });
 
+            test("a server that dies fails closed: new holds and reads throw, and a held lease is lost", () -> {
+                String ep2 = "127.0.0.1:" + (port + 1);
+                Process p2;
+                try { p2 = new ProcessBuilder(exe, "--dev", "--listen", ep2).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start(); }
+                catch (java.io.IOException e) { throw new RuntimeException(e); }
+                try {
+                    Dibs a = null;
+                    for (int i = 0; i < 50 && a == null; i++) {
+                        try { a = Dibs.connect(new String[] {ep2}, new Actor("a", "human"), Duration.ofSeconds(1), Duration.ofMillis(300)); }
+                        catch (DibsException e) { sleep(100); }
+                    }
+                    Lease lease = a.hold("f/1");
+                    check(a.status("f/1") != null, "held before the server dies");
+                    p2.destroyForcibly();
+                    sleep(300);
+                    try { a.hold("f/2"); check(false, "a new governed write is refused"); } catch (DibsException.Unavailable expected) { }
+                    try { a.status("f/1"); check(false, "and so is a read of the lock state"); } catch (DibsException.Unavailable expected) { }
+                    for (int i = 0; i < 40 && !lease.lost().isDone(); i++) sleep(100);
+                    check(lease.lost().isDone(), "lost once it cannot renew for a whole window");
+                } finally { p2.destroyForcibly(); }
+            });
+
             test("unavailable fails closed", () -> {
                 try {
                     Dibs.connect(new String[] {"127.0.0.1:1"}, new Actor("x", "code"), Duration.ofSeconds(30), Duration.ofMillis(300));

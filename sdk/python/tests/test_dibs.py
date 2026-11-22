@@ -260,6 +260,34 @@ class Tests(Dibsd):
         self.assertEqual(asyncio.run(work(7)), "deco")
         self.assertIsNone(dibs.status("job/7"))
 
+    def test_a_server_that_dies_fails_closed_new_holds_and_reads_raise_and_a_held_lease_is_lost(self):
+        port = self.port + 1
+        p2 = subprocess.Popen([EXE, "--dev", "--listen", f"127.0.0.1:{port}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            a = None
+            for _ in range(50):
+                try:
+                    a = dibs.Client(f"127.0.0.1:{port}", dibs.Actor("a", "human"), connect_timeout=0.3)
+                    break
+                except dibs.DibsUnavailable:
+                    time.sleep(0.1)
+            lease = a.hold("f/1", window=1)
+            self.assertEqual(a.status("f/1")["owner"]["actor"]["id"], "a")
+            p2.kill()
+            p2.wait()
+            time.sleep(0.3)
+            with self.assertRaises(dibs.DibsUnavailable):
+                a.hold("f/2")                                      # a new governed write is refused
+            with self.assertRaises(dibs.DibsUnavailable):
+                a.status("f/1")                                    # and so is a read of the lock state
+            for _ in range(40):
+                if lease.is_lost:
+                    break
+                time.sleep(0.1)
+            self.assertTrue(lease.is_lost)                         # lost once it cannot renew for a whole window
+        finally:
+            p2.kill()
+
     def test_unavailable_fails_closed(self):
         with self.assertRaises(dibs.DibsUnavailable):
             dibs.Client("127.0.0.1:1", connect_timeout=0.3)
