@@ -438,7 +438,9 @@ linearizable reads, simultaneous-owner check in the 20-way test (see M3).
   target and the cut-in budget. *Done when:* a repeatable `cargo run` bench
   prints a table and a regression of more than 20% fails CI.
   *Started:* `crates/dibs-bench` (single node, loopback, 1/20/200 clients, hot key and many keys) and the
-  baseline in [performance.md](performance.md). *Still open:* 3 nodes, real network, 2000 clients, p999 gate in CI.
+  baseline in [performance.md](performance.md), 3 nodes with and without `--no-flush`, and `--check` (a run fails on a
+  regression of more than 20%). *Still open:* the CI job that runs it, a real network, 2000 clients, snapshot pauses,
+  tick cost with many keys.
 - **Hot key fan-out (decision needed).** Each hand-off sends `ended`, `granted` and `queue_changed` to every
   waiter and `queue_changed` carries the whole queue, so the cost per hand-off grows with the square of the line:
   79 cycles/s with 200 waiters against 6,360 with one client. Capping `queue` in the event at 20 entries

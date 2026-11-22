@@ -59,7 +59,39 @@ every waiter on every hand-off, which is the same O(N) fan-out that a waiter nee
 Cutting it further means a waiter would no longer get a push for every move of the line, so it is a separate
 decision.
 
+## Three nodes (`--cluster 3`), loopback, same laptop
+
+Every write is a Raft entry, replicated to a quorum before the reply. Cycles per second for `many-keys` (acquire then
+release, own key) and p50 of one acquire:
+
+| nodes | clients | cycles/s | acquire p50 (µs) | release p50 (µs) |
+|---|---:|---:|---:|---:|
+| 1 (no log) | 1 | 6,931 | 64 | 59 |
+| 3, fsync | 1 | 91 | 5,228 | 5,297 |
+| 3, fsync | 20 | 1,218 | 7,878 | 7,972 |
+| 3, fsync | 200 | 7,522 | 12,485 | 12,169 |
+| 3, `--no-flush` | 1 | 1,573 | 302 | 292 |
+| 3, `--no-flush` | 20 | 10,708 | 804 | 796 |
+| 3, `--no-flush` | 200 | 15,142 | 5,331 | 5,332 |
+
+- **A durable write costs one disk flush, about 5 ms here.** One client doing acquire then release gets 91 cycles/s.
+  That is the price of not losing an acknowledged claim when a node dies.
+- **Concurrent writes share a flush.** 200 clients reach 7.5k cycles/s, half of the no-flush rate, with p50 at 12 ms.
+  The log batches entries that arrive together.
+- **`--no-flush` removes the disk but keeps replication:** 0.3 ms per write. It trades durability on a power loss of
+  a quorum at the same time for speed (ADR 0008).
+- **Reads (`ping`) are unchanged** (18-19k/s for one client): they are answered by the node, not replicated.
+- The hot key on 3 nodes shows the same fan-out as on one node, plus the flush on every hand-off.
+
+## Regression gate
+
+`dibs-bench ... --json base.json` writes the rows; `dibs-bench ... --check base.json [--tolerance 0.2]` runs again,
+prints `REGRESSION ...` for each row whose ops/s fell, or whose p50 rose, by more than the tolerance, and exits 1.
+A baseline from another machine means nothing, so a CI job builds the target branch and the change, runs both on the
+same runner and checks the second against the first. Use `--clients 1,20` for the gate: 200 clients on one hot
+key varies by 30% from run to run.
+
 ## Not measured yet
 
-3 nodes (flush and `--no-flush`), a real network, 2,000 clients, snapshot pauses, tick cost with many keys, and a
-CI gate that fails on a regression of more than 20%.
+A real network between the nodes, 2,000 clients, snapshot pauses, tick cost with many keys and a leader change under
+load.

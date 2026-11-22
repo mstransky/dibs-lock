@@ -2,7 +2,10 @@
 //!
 //! `dibs-bench <dibsd-path> [--clients 1,20,200] [--secs 2] [--json FILE]` starts a `dibsd --dev` on a free
 //! loopback port, runs each scenario for each client count and prints a table. `--addr HOST:PORT` benchmarks a
-//! server that is already running instead (then `<dibsd-path>` is not needed).
+//! server that is already running instead (then `<dibsd-path>` is not needed). `--cluster 3 [--no-flush]` starts
+//! three nodes and benchmarks the leader (a write is then a Raft entry). `--check BASELINE.json [--tolerance 0.2]`
+//! compares the run with a file written by `--json` and exits 1 when ops/s fell, or p50 rose, by more than the
+//! tolerance. `--server-arg ARG` passes an argument to every `dibsd` started (repeatable).
 //!
 //! Scenarios:
 //! - `ping`: the round trip of the smallest request, the floor for everything else.
@@ -14,6 +17,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
@@ -264,10 +268,106 @@ fn start_server(exe: &str, extra: &[String]) -> (Child, String) {
     std::process::exit(2)
 }
 
+/// Three nodes on loopback; returns the children, the leader's client address and the data directory.
+fn start_cluster(exe: &str, no_flush: bool, extra: &[String]) -> (Vec<Child>, String, PathBuf) {
+    let held: Vec<TcpListener> = (0..6)
+        .map(|_| TcpListener::bind("127.0.0.1:0").expect("bind"))
+        .collect();
+    let ports: Vec<u16> = held
+        .iter()
+        .map(|l| l.local_addr().unwrap().port())
+        .collect();
+    drop(held);
+    let nodes: Vec<(String, String)> = (0..3)
+        .map(|i| {
+            (
+                format!("127.0.0.1:{}", ports[2 * i]),
+                format!("127.0.0.1:{}", ports[2 * i + 1]),
+            )
+        })
+        .collect();
+    let peers = nodes
+        .iter()
+        .enumerate()
+        .map(|(i, (p, c))| format!("{}={p}@{c}", i + 1))
+        .collect::<Vec<_>>()
+        .join(",");
+    let dir = std::env::temp_dir().join(format!("dibs-bench-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let children: Vec<Child> = (0..3)
+        .map(|i| {
+            let mut cmd = Command::new(exe);
+            cmd.args([
+                "--node-id",
+                &(i + 1).to_string(),
+                "--peers",
+                &peers,
+                "--data",
+            ])
+            .arg(dir.join(format!("n{}", i + 1)))
+            .args(["--listen", &nodes[i].1])
+            .args(extra)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+            if no_flush {
+                cmd.arg("--no-flush");
+            }
+            cmd.spawn().unwrap_or_else(|e| {
+                eprintln!("cannot start {exe}: {e}");
+                std::process::exit(2)
+            })
+        })
+        .collect();
+    for _ in 0..300 {
+        for (_, client) in &nodes {
+            if let Ok(mut c) = Conn::open(client) {
+                if c.req(json!({"op": "ping"}))["role"] == "leader" {
+                    return (children, client.clone(), dir);
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    eprintln!("no leader elected within 30 s");
+    std::process::exit(2)
+}
+
+/// Rows that got worse than the baseline by more than `tol` (a fraction): ops/s lower or p50 higher.
+fn regressions(rows: &[Row], baseline: &[Value], tol: f64) -> Vec<String> {
+    let mut bad = Vec::new();
+    for r in rows {
+        let Some(b) = baseline
+            .iter()
+            .find(|b| b["scenario"] == r.scenario && b["clients"] == r.clients && b["op"] == r.op)
+        else {
+            continue;
+        };
+        let (bps, bp50) = (
+            b["per_sec"].as_f64().unwrap_or(0.0),
+            b["p50_us"].as_f64().unwrap_or(0.0),
+        );
+        if bps > 0.0 && r.per_sec < bps * (1.0 - tol) {
+            bad.push(format!(
+                "{} x{} {}: {:.0} ops/s, baseline {bps:.0}",
+                r.scenario, r.clients, r.op, r.per_sec
+            ));
+        }
+        if bp50 > 0.0 && r.p50 as f64 > bp50 * (1.0 + tol) {
+            bad.push(format!(
+                "{} x{} {}: p50 {} us, baseline {bp50:.0} us",
+                r.scenario, r.clients, r.op, r.p50
+            ));
+        }
+    }
+    bad
+}
+
 fn main() {
     let mut exe = None;
     let (mut clients, mut secs, mut json_out, mut addr) =
         (vec![1usize, 20, 200], 2.0f64, None, None);
+    let (mut cluster, mut no_flush, mut check, mut tol) = (false, false, None, 0.2f64);
+    let mut server_args: Vec<String> = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -282,15 +382,27 @@ fn main() {
             "--secs" => secs = args.next().and_then(|n| n.parse().ok()).unwrap_or(2.0),
             "--json" => json_out = args.next(),
             "--addr" => addr = args.next(),
+            "--cluster" => cluster = args.next().as_deref() == Some("3"),
+            "--no-flush" => no_flush = true,
+            "--check" => check = args.next(),
+            "--tolerance" => tol = args.next().and_then(|n| n.parse().ok()).unwrap_or(0.2),
+            "--server-arg" => server_args.extend(args.next()),
             _ => exe = Some(a),
         }
     }
-    let mut child = None;
+    let mut child = Vec::new();
+    let mut data_dir = None;
     let addr = match (addr, exe) {
         (Some(a), _) => a,
+        (None, Some(e)) if cluster => {
+            let (c, a, d) = start_cluster(&e, no_flush, &server_args);
+            child = c;
+            data_dir = Some(d);
+            a
+        }
         (None, Some(e)) => {
-            let (c, a) = start_server(&e, &[]);
-            child = Some(c);
+            let (c, a) = start_server(&e, &server_args);
+            child.push(c);
             a
         }
         _ => {
@@ -325,9 +437,12 @@ fn main() {
             rows.extend(r);
         }
     }
-    if let Some(mut c) = child {
+    for mut c in child {
         let _ = c.kill();
         let _ = c.wait();
+    }
+    if let Some(d) = data_dir {
+        let _ = std::fs::remove_dir_all(d);
     }
     if let Some(p) = json_out {
         let v: Vec<Value> = rows
@@ -338,6 +453,24 @@ fn main() {
             })
             .collect();
         std::fs::write(&p, serde_json::to_string_pretty(&v).unwrap()).expect("write json");
+    }
+    if let Some(p) = check {
+        let text = std::fs::read_to_string(&p).unwrap_or_else(|e| {
+            eprintln!("cannot read {p}: {e}");
+            std::process::exit(2)
+        });
+        let base: Vec<Value> = serde_json::from_str(&text).unwrap_or_else(|e| {
+            eprintln!("{p} is not a --json file: {e}");
+            std::process::exit(2)
+        });
+        let bad = regressions(&rows, &base, tol);
+        for b in &bad {
+            eprintln!("REGRESSION {b}");
+        }
+        if !bad.is_empty() {
+            std::process::exit(1);
+        }
+        println!("no regression beyond {:.0}% against {p}", tol * 100.0);
     }
     if errors > 0 {
         eprintln!("{errors} request(s) were refused; the numbers above are not a clean run");
