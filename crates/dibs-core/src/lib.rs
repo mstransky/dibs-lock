@@ -239,6 +239,8 @@ pub struct Config {
     pub age_to_high_ms: Millis,
     /// Max entries in `queue_changed.queue` (`depth` stays the full count); 0 = no cap.
     pub event_queue_max: usize,
+    /// Longest lease or presence window a client may ask for; a longer one is `invalid_window`.
+    pub max_window_ms: Millis,
 }
 
 impl Default for Config {
@@ -251,6 +253,7 @@ impl Default for Config {
             change_log_ttl_ms: 10 * 60_000,
             age_to_high_ms: 5 * 60_000,
             event_queue_max: 100,
+            max_window_ms: 24 * 3_600_000,
         }
     }
 }
@@ -797,7 +800,7 @@ impl Engine {
         now: Millis,
         ev: &mut Vec<Event>,
     ) -> Reply {
-        if window_ms == 0 {
+        if window_ms == 0 || window_ms > self.config.max_window_ms {
             return Reply::Error {
                 code: ErrorCode::InvalidWindow,
             };
@@ -808,7 +811,7 @@ impl Engine {
         // Retried acquire by an actor already holding or waiting: same answer.
         if let Some(o) = rec.owner.as_mut().filter(|o| o.actor.id == actor.id) {
             o.acked = true;
-            o.expires_at = now + o.window_ms;
+            o.expires_at = now.saturating_add(o.window_ms);
             return Reply::Owner {
                 token: o.token,
                 expires_at: o.expires_at,
@@ -839,11 +842,11 @@ impl Engine {
         };
         if rec.is_idle() {
             self.next_token += 1;
-            claim.expires_at = now + window_ms;
+            claim.expires_at = now.saturating_add(window_ms);
             rec.owner = Some(claim);
             return Reply::Owner {
                 token,
-                expires_at: now + window_ms,
+                expires_at: now.saturating_add(window_ms),
             };
         }
         if !wait {
@@ -953,7 +956,7 @@ impl Engine {
         now: Millis,
         ev: &mut Vec<Event>,
     ) -> Reply {
-        if window_ms == 0 {
+        if window_ms == 0 || window_ms > self.config.max_window_ms {
             return Reply::Error {
                 code: ErrorCode::InvalidWindow,
             };
@@ -961,7 +964,7 @@ impl Engine {
         let rec = self.records.entry(key.clone()).or_default();
         if let Some(v) = rec.viewers.iter_mut().find(|v| v.actor.id == actor.id) {
             v.window_ms = window_ms;
-            v.expires_at = now + window_ms;
+            v.expires_at = now.saturating_add(window_ms);
             v.fields = fields;
             return Reply::Viewer {
                 token: v.token,
@@ -975,7 +978,7 @@ impl Engine {
             actor: actor.clone(),
             window_ms,
             since: now,
-            expires_at: now + window_ms,
+            expires_at: now.saturating_add(window_ms),
             fields,
         });
         ev.push(Event::ViewerJoined {
@@ -986,7 +989,7 @@ impl Engine {
         });
         Reply::Viewer {
             token,
-            expires_at: now + window_ms,
+            expires_at: now.saturating_add(window_ms),
         }
     }
 
@@ -999,7 +1002,7 @@ impl Engine {
         };
         if let Some(o) = rec.owner.as_mut().filter(|o| o.token == token) {
             o.acked = true;
-            o.expires_at = now + o.window_ms;
+            o.expires_at = now.saturating_add(o.window_ms);
             return Reply::Owner {
                 token,
                 expires_at: o.expires_at,
@@ -1009,7 +1012,7 @@ impl Engine {
             return Reply::Ok;
         }
         if let Some(v) = rec.viewers.iter_mut().find(|v| v.token == token) {
-            v.expires_at = now + v.window_ms;
+            v.expires_at = now.saturating_add(v.window_ms);
             return Reply::Viewer {
                 token,
                 expires_at: v.expires_at,
@@ -1209,7 +1212,7 @@ impl Engine {
             }
             if let Some(mut back) = rec.suspended.take() {
                 back.acked = true;
-                back.expires_at = now + back.window_ms;
+                back.expires_at = now.saturating_add(back.window_ms);
                 ev.push(Event::Reverted {
                     seq: 0,
                     key: key.to_owned(),
@@ -1262,7 +1265,7 @@ impl Engine {
 
 fn grant(c: &mut Claim, now: Millis, cut_in: bool) {
     c.since = now;
-    c.expires_at = now + c.window_ms;
+    c.expires_at = now.saturating_add(c.window_ms);
     c.acked = false;
     c.cut_in = cut_in;
 }

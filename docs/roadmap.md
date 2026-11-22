@@ -479,6 +479,13 @@ linearizable reads, simultaneous-owner check in the 20-way test (see M3).
   do. Peer port authenticated (shared secret or mTLS), never exposed.
 - Limits and resource guards: max line size, max keys per `status_many`,
   max queue, per-connection rate and subscription limits, idle timeouts.
+  *Started ✅:* `--max-line-bytes`, `--max-status-keys`, `--max-subscriptions`, `--max-window-ms` and
+  `--idle-timeout-ms` (see protocol.md "Limits"; tests in `crates/dibsd/tests/limits.rs`). A seeded mutation test
+  sends 3,000 garbage, truncated and type-mutated requests and checks that every one gets a JSON answer and the server
+  lives; it found a panic (`window_ms` of `u64::MAX` overflowed `now + window_ms`, which in a cluster would have
+  stopped every node on one command), fixed by the window cap and saturating arithmetic. *Still open:* slow readers
+  (the per-connection outbound queue is unbounded), a connection cap and per-connection request rate, and
+  `cargo fuzz` targets.
 - Dependency and supply-chain checks in CI (`cargo audit`, `cargo deny`),
   `cargo fuzz` targets, no `unsafe` outside reviewed spots; an external
   review before the first public release.

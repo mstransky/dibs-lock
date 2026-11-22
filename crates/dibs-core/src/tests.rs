@@ -1568,3 +1568,53 @@ fn a_viewer_expires_on_a_tick_without_any_other_command() {
         .iter()
         .any(|x| matches!(x, Event::ViewerLeft { token, .. } if *token == vt)));
 }
+
+#[test]
+fn a_window_over_max_window_ms_is_refused_and_a_huge_one_cannot_overflow() {
+    let mut e = Engine::new(Config {
+        max_window_ms: 10_000,
+        ..Config::default()
+    });
+    for window_ms in [10_001, u64::MAX] {
+        let r = acquire(
+            &mut e,
+            "a",
+            ActorKind::Human,
+            WorkClass::Long,
+            window_ms,
+            u64::MAX - 5,
+        );
+        assert_eq!(
+            r,
+            Reply::Error {
+                code: ErrorCode::InvalidWindow
+            }
+        );
+        let v = e.apply(
+            Command::Observe {
+                key: K.into(),
+                actor: actor("v", ActorKind::Human),
+                window_ms,
+                fields: vec![],
+            },
+            0,
+        );
+        assert_eq!(
+            v.0,
+            Reply::Error {
+                code: ErrorCode::InvalidWindow
+            }
+        );
+    }
+    assert!(e.is_empty(), "a refused request leaves no record behind");
+    // The cap itself is allowed, and a clock near the end of the range saturates instead of panicking.
+    let r = acquire(
+        &mut e,
+        "a",
+        ActorKind::Human,
+        WorkClass::Long,
+        10_000,
+        u64::MAX - 5,
+    );
+    assert!(matches!(r, Reply::Owner { expires_at, .. } if expires_at == u64::MAX));
+}

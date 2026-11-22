@@ -91,8 +91,8 @@ table equal to the file at boot. New server flag: `--age-to-high-ms` (default
 300000).
 
 Error codes: `invalid_window`, `queue_full`, `unknown_token`, `not_owner`,
-`not_queued`, `nested_delegation`, `bad_request`; on a cluster also
-`not_leader` and `unavailable` (next section).
+`not_queued`, `nested_delegation`, `bad_request`, the limit codes in
+"Limits" below; on a cluster also `not_leader` and `unavailable` (next section).
 
 ## Cluster
 
@@ -190,6 +190,19 @@ writes its own log.
 A node that restarts replays entries after its last snapshot, so lines can
 repeat; `(key, seq)` identifies one (an `immediate` grant has no `seq`).
 
+## Limits
+
+What one client can make the server hold or read, all set by flags:
+
+| Flag | Default | When it is exceeded |
+|---|---|---|
+| `--max-line-bytes` | 1048576 | `error{line_too_long}`, then the connection is closed (the rest of the line is unread, so the stream cannot continue). The server never buffers more than the limit. |
+| `--max-status-keys` | 1000 | `error{too_many_keys}` for a `status_many` with more keys. |
+| `--max-subscriptions` | 10000 | `error{too_many_subscriptions}` for a `watch`, `acquire` or `observe` on a key the connection does not already follow. Unwatching or ending a claim frees a place; a key already followed is free. |
+| `--max-window-ms` | 86400000 | `error{invalid_window}` for an `acquire` or `observe` window above it (a lease that long would keep a key from everyone else). |
+| `--max-queue` | 1024 | `queue_full` (or `busy` with `wait:false`). |
+| `--idle-timeout-ms` | 0 (off) | The connection is closed after this long without a request. Set it above your longest `watch` silence, or have watchers send `ping`. |
+
 ## Dev and test mode
 
 `dibsd --dev` is for app test suites: it listens on `127.0.0.1:0` (an
@@ -216,13 +229,16 @@ generated from `crates/dibs-core/src/errors.rs`.
 <!-- errors:begin -->
 | Code | What to do |
 |---|---|
-| `invalid_window` | window_ms must be greater than 0; send a lease length such as 30000. |
+| `invalid_window` | window_ms must be between 1 and --max-window-ms (default 86400000); send a lease length such as 30000. |
 | `queue_full` | the line for this key is at --max-queue; you got no token. Retry later or use wait:false to see the owner. |
 | `unknown_token` | no live claim has this token: it expired, was released or never existed. Acquire again; your version check protects the data. |
 | `not_owner` | only the current owner can do this; check status for who owns the key now. |
 | `not_queued` | this token is not waiting in the line (it may already own the key); check status. |
 | `nested_delegation` | a delegate cannot delegate again; release or wait until the key returns to the delegator. |
 | `bad_request` | the request is malformed or the op is unknown; see the message and the op table in docs/protocol.md. |
+| `too_many_keys` | status_many takes at most --max-status-keys keys per request; split the list and ask again. |
+| `too_many_subscriptions` | this connection already follows --max-subscriptions keys; leave or unwatch some, or use another connection. |
+| `line_too_long` | a request line was longer than --max-line-bytes; the server closed the connection. Send smaller requests. |
 | `not_leader` | this node is a follower; reconnect to the address in `leader` (or try the next node) and resend. |
 | `unavailable` | the cluster did not confirm the command, so it may or may not have applied; ask `outcome` with your idempotency key, and fail closed meanwhile. |
 <!-- errors:end -->

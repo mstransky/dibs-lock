@@ -371,13 +371,16 @@ The middleware's 400 (`code: "bad_actor_kind"`: `X-Dibs-Actor-Kind` is not one o
 <!-- errors:begin -->
 | Code | What to do |
 |---|---|
-| `invalid_window` | window_ms must be greater than 0; send a lease length such as 30000. |
+| `invalid_window` | window_ms must be between 1 and --max-window-ms (default 86400000); send a lease length such as 30000. |
 | `queue_full` | the line for this key is at --max-queue; you got no token. Retry later or use wait:false to see the owner. |
 | `unknown_token` | no live claim has this token: it expired, was released or never existed. Acquire again; your version check protects the data. |
 | `not_owner` | only the current owner can do this; check status for who owns the key now. |
 | `not_queued` | this token is not waiting in the line (it may already own the key); check status. |
 | `nested_delegation` | a delegate cannot delegate again; release or wait until the key returns to the delegator. |
 | `bad_request` | the request is malformed or the op is unknown; see the message and the op table in docs/protocol.md. |
+| `too_many_keys` | status_many takes at most --max-status-keys keys per request; split the list and ask again. |
+| `too_many_subscriptions` | this connection already follows --max-subscriptions keys; leave or unwatch some, or use another connection. |
+| `line_too_long` | a request line was longer than --max-line-bytes; the server closed the connection. Send smaller requests. |
 | `not_leader` | this node is a follower; reconnect to the address in `leader` (or try the next node) and resend. |
 | `unavailable` | the cluster did not confirm the command, so it may or may not have applied; ask `outcome` with your idempotency key, and fail closed meanwhile. |
 <!-- errors:end -->

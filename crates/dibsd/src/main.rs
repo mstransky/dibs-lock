@@ -29,7 +29,32 @@ mod audit;
 
 type ConnId = u64;
 
+/// Resource guards for what one client can make the server hold or read.
+#[derive(Clone, Copy)]
+struct Limits {
+    /// Longest request line; a longer one closes the connection.
+    max_line_bytes: usize,
+    /// Most keys in one `status_many`.
+    max_status_keys: usize,
+    /// Most keys one connection follows (`watch`, holding, waiting, `observe`).
+    max_subscriptions: usize,
+    /// Close a connection that sends nothing for this long; 0 = never.
+    idle_timeout_ms: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_line_bytes: 1 << 20,
+            max_status_keys: 1_000,
+            max_subscriptions: 10_000,
+            idle_timeout_ms: 0,
+        }
+    }
+}
+
 struct Opts {
+    limits: Limits,
     listen: String,
     /// Plain-HTTP monitoring listener; off unless given.
     admin_listen: Option<String>,
@@ -69,6 +94,7 @@ fn parse_peers(spec: &str) -> Result<BTreeMap<NodeId, Node>, String> {
 
 fn parse_opts() -> Result<Opts, String> {
     let mut o = Opts {
+        limits: Limits::default(),
         listen: "127.0.0.1:7878".into(),
         admin_listen: None,
         audit_log: None,
@@ -110,6 +136,11 @@ fn parse_opts() -> Result<Opts, String> {
             "--policy" => o.policy = Some(val()?.into()),
             "--outcome-ttl-ms" => o.config.outcome_ttl_ms = num(val()?)?,
             "--max-queue" => o.config.max_queue = num(val()?)? as usize,
+            "--max-line-bytes" => o.limits.max_line_bytes = num(val()?)?.max(1) as usize,
+            "--max-status-keys" => o.limits.max_status_keys = num(val()?)? as usize,
+            "--max-subscriptions" => o.limits.max_subscriptions = num(val()?)? as usize,
+            "--idle-timeout-ms" => o.limits.idle_timeout_ms = num(val()?)?,
+            "--max-window-ms" => o.config.max_window_ms = num(val()?)?,
             "--event-queue-max" => o.config.event_queue_max = num(val()?)? as usize,
             "--change-log-len" => o.config.change_log_len = num(val()?)? as usize,
             "--change-log-ttl-ms" => o.config.change_log_ttl_ms = num(val()?)?,
@@ -117,6 +148,7 @@ fn parse_opts() -> Result<Opts, String> {
                 println!(
                     "dibsd [--dev [--manual-clock]] [--listen ADDR] [--data DIR] [--tick-ms N] [--snapshot-ms N]\n      \
                      [--cutin-cap-ms N] [--outcome-ttl-ms N] [--max-queue N] [--event-queue-max N]\n      \
+                     [--max-window-ms N] [--max-line-bytes N] [--max-status-keys N] [--max-subscriptions N] [--idle-timeout-ms N]\n      \
                      [--change-log-len N] [--change-log-ttl-ms N]\n      \
                      [--age-to-high-ms N] [--policy FILE] [--admin-listen ADDR] [--audit-log FILE|-]\n      \
                      [--node-id N --peers ID=PEER@CLIENT,... --data DIR [--no-flush]]"
@@ -282,6 +314,9 @@ async fn propose_loop(
 
 #[derive(Default)]
 struct Hub {
+    limits: Limits,
+    /// Keys each connection follows, for `Limits::max_subscriptions`.
+    sub_count: HashMap<ConnId, usize>,
     engine: Engine,
     cluster: Option<Cluster>,
     /// Start time of this process; tags proposals (see `Origin`).
@@ -394,7 +429,9 @@ impl Hub {
 
     /// Full subscription: the connection hears every event of the key.
     fn subscribe(&mut self, key: &str, conn: ConnId) {
-        self.subs.entry(key.to_owned()).or_default().insert(conn);
+        if self.subs.entry(key.to_owned()).or_default().insert(conn) {
+            *self.sub_count.entry(conn).or_default() += 1;
+        }
         self.viewer_only.remove(&(key.to_owned(), conn));
     }
 
@@ -404,6 +441,7 @@ impl Hub {
         let fresh = self.subs.entry(key.to_owned()).or_default().insert(conn);
         let entry = (key.to_owned(), conn);
         if fresh {
+            *self.sub_count.entry(conn).or_default() += 1;
             self.viewer_only.insert(entry, fields.to_vec());
         } else if let Some(f) = self.viewer_only.get_mut(&entry) {
             if f.is_empty() || fields.is_empty() {
@@ -422,7 +460,11 @@ impl Hub {
         self.watching.remove(&(key.to_owned(), conn));
         self.viewer_only.remove(&(key.to_owned(), conn));
         if let Some(set) = self.subs.get_mut(key) {
-            set.remove(&conn);
+            if set.remove(&conn) {
+                if let Some(n) = self.sub_count.get_mut(&conn) {
+                    *n = n.saturating_sub(1);
+                }
+            }
             if set.is_empty() {
                 self.subs.remove(key);
             }
@@ -432,6 +474,7 @@ impl Hub {
     fn drop_conn(&mut self, conn: ConnId) {
         self.conns.remove(&conn);
         self.kick.remove(&conn);
+        self.sub_count.remove(&conn);
         self.abandoned.retain(|(c, _)| *c != conn);
         self.viewer_only.retain(|(_, c), _| *c != conn);
         self.watching.retain(|(_, c)| *c != conn);
@@ -440,6 +483,12 @@ impl Hub {
             set.remove(&conn);
             !set.is_empty()
         });
+    }
+
+    /// Would following `key` push `conn` past `max_subscriptions`? A key it already follows is free.
+    fn over_subscription_limit(&self, conn: ConnId, key: &str) -> bool {
+        self.sub_count.get(&conn).copied().unwrap_or(0) >= self.limits.max_subscriptions
+            && !self.subs.get(key).is_some_and(|s| s.contains(&conn))
     }
 
     /// Handle one request line; returns the reply line.
@@ -454,6 +503,14 @@ impl Hub {
         let id = req.get("id").cloned().unwrap_or(Value::Null);
         let op = req.get("op").and_then(Value::as_str).unwrap_or("");
         let key = req.get("key").and_then(Value::as_str).map(str::to_owned);
+        if matches!(op, "watch" | "acquire" | "observe") {
+            if let Some(k) = &key {
+                if self.over_subscription_limit(conn, k) {
+                    return json!({"id": id, "result": "error", "code": "too_many_subscriptions",
+                        "message": format!("this connection follows {} keys", self.limits.max_subscriptions)});
+                }
+            }
+        }
         let mut reply = match (op, key) {
             ("ping", _) => {
                 let mut r = json!({"result": "ok", "now": self.now()});
@@ -508,6 +565,14 @@ impl Hub {
                 "queue": self.read(|e| serde_json::to_value(e.queue_view(&k, self.now())).expect("serialize")),
             }),
             ("status_many", _) => {
+                let asked = req
+                    .get("keys")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                if asked > self.limits.max_status_keys {
+                    return json!({"id": id, "result": "error", "code": "too_many_keys",
+                        "message": format!("{asked} keys asked, at most {}", self.limits.max_status_keys)});
+                }
                 let keys: Vec<&str> = req
                     .get("keys")
                     .and_then(Value::as_array)
@@ -630,18 +695,58 @@ async fn read_barrier(hub: &Arc<Mutex<Hub>>, line: &str) -> Option<String> {
     }
 }
 
+enum Line {
+    Eof,
+    Text(String),
+    /// Longer than the limit; the reader stopped without reading the rest.
+    TooLong,
+}
+
+/// One `\n`-terminated line of at most `max` bytes, without buffering more than that.
+async fn read_line<R: tokio::io::AsyncBufRead + Unpin>(
+    r: &mut R,
+    max: usize,
+) -> std::io::Result<Line> {
+    let mut buf: Vec<u8> = Vec::new();
+    loop {
+        let chunk = r.fill_buf().await?;
+        if chunk.is_empty() {
+            return Ok(if buf.is_empty() {
+                Line::Eof
+            } else {
+                Line::Text(String::from_utf8_lossy(&buf).into_owned())
+            });
+        }
+        let (take, done) = match chunk.iter().position(|b| *b == b'\n') {
+            Some(i) => (i, true),
+            None => (chunk.len(), false),
+        };
+        if buf.len() + take > max {
+            return Ok(Line::TooLong);
+        }
+        buf.extend_from_slice(&chunk[..take]);
+        r.consume(take + usize::from(done));
+        if done {
+            if buf.last() == Some(&b'\r') {
+                buf.pop();
+            }
+            return Ok(Line::Text(String::from_utf8_lossy(&buf).into_owned()));
+        }
+    }
+}
+
 async fn serve_conn(hub: Arc<Mutex<Hub>>, stream: TcpStream) {
     let _ = stream.set_nodelay(true);
     let (rd, mut wr) = stream.into_split();
     let (tx, mut rx) = unbounded_channel::<String>();
     let kick = Arc::new(tokio::sync::Notify::new());
-    let conn = {
+    let (conn, limits) = {
         let mut h = hub.lock().unwrap();
         h.next_conn += 1;
         let id = h.next_conn;
         h.conns.insert(id, tx.clone());
         h.kick.insert(id, kick.clone());
-        id
+        (id, h.limits)
     };
     let writer = tokio::spawn(async move {
         while let Some(mut line) = rx.recv().await {
@@ -656,11 +761,28 @@ async fn serve_conn(hub: Arc<Mutex<Hub>>, stream: TcpStream) {
             }
         }
     });
-    let mut lines = BufReader::new(rd).lines();
+    let mut rd = BufReader::new(rd);
+    let idle = Duration::from_millis(limits.idle_timeout_ms);
     loop {
+        let next = async {
+            if idle.is_zero() {
+                read_line(&mut rd, limits.max_line_bytes).await
+            } else {
+                tokio::time::timeout(idle, read_line(&mut rd, limits.max_line_bytes))
+                    .await
+                    .unwrap_or(Ok(Line::Eof))
+            }
+        };
         let line = tokio::select! {
-            l = lines.next_line() => match l {
-                Ok(Some(l)) => l,
+            l = next => match l {
+                Ok(Line::Text(l)) => l,
+                Ok(Line::TooLong) => {
+                    // The rest of the line is unread, so the stream cannot be resynchronised: tell the client, close.
+                    let _ = tx.send(annotate(json!({"result": "error", "code": "line_too_long",
+                        "message": format!("a request line is limited to {} bytes", limits.max_line_bytes)}))
+                    .to_string());
+                    break;
+                }
                 _ => break,
             },
             _ = kick.notified() => break,
@@ -955,6 +1077,7 @@ async fn main() {
     }
     if opts.node_id.is_some() {
         let hub = Arc::new(Mutex::new(Hub {
+            limits: opts.limits,
             boot: now_ms(),
             audit: open_audit(&opts, None),
             ..Default::default()
@@ -980,6 +1103,7 @@ async fn main() {
         }
     }
     let hub = Arc::new(Mutex::new(Hub {
+        limits: opts.limits,
         audit: open_audit(&opts, Some(&engine)),
         engine,
         manual: opts.manual_clock.then_some(0),

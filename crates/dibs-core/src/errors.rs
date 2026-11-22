@@ -19,7 +19,7 @@ pub const DOC: &str = "docs/protocol.md#errors";
 pub const ERRORS: &[ErrorInfo] = &[
     ErrorInfo {
         code: "invalid_window",
-        hint: "window_ms must be greater than 0; send a lease length such as 30000.",
+        hint: "window_ms must be between 1 and --max-window-ms (default 86400000); send a lease length such as 30000.",
     },
     ErrorInfo {
         code: "queue_full",
@@ -44,6 +44,18 @@ pub const ERRORS: &[ErrorInfo] = &[
     ErrorInfo {
         code: "bad_request",
         hint: "the request is malformed or the op is unknown; see the message and the op table in docs/protocol.md.",
+    },
+    ErrorInfo {
+        code: "too_many_keys",
+        hint: "status_many takes at most --max-status-keys keys per request; split the list and ask again.",
+    },
+    ErrorInfo {
+        code: "too_many_subscriptions",
+        hint: "this connection already follows --max-subscriptions keys; leave or unwatch some, or use another connection.",
+    },
+    ErrorInfo {
+        code: "line_too_long",
+        hint: "a request line was longer than --max-line-bytes; the server closed the connection. Send smaller requests.",
     },
     ErrorInfo {
         code: "not_leader",
