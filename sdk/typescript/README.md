@@ -31,7 +31,7 @@ await dibs.hold(`order/${id}`, async (lease) => {
 Options: `{ queue: false }` (reject with `DibsBusy` and the owner instead of waiting), `waitTimeout`
 (seconds, rejects with `DibsWaitTimeout`), `window` (seconds a silent hold lasts, renewed for you), `short`, `onQueued`,
 `signal` (an `AbortSignal`: abort to leave the line at once, rejects with `DibsAborted`; `guard` with `queue: true` wires it to `res.on("close")`).
-Without a callback `hold` returns the lease and you call `lease.release()`.
+`urgency: "high"` goes ahead of normal waiters. Without a callback `hold` returns the lease and you call `lease.release()`.
 
 ## Watch a record (read presence)
 
@@ -46,6 +46,13 @@ await ob.close();                          // leaves
 
 A viewer never queues or blocks anyone. The claim is renewed for you; after a dropped connection it is
 re-taken and the missed `changed` events are replayed (each event once, by `seq`).
+
+## Who is next, and promoting a waiter
+
+```ts
+await dibs.queue("note/1");            // [{ token, actor, urgency, effective, why: "urgent" | "aged" | "cut_in" | "fifo" }, ...] in promotion order
+await dibs.reprioritize("note/1", token, "high");   // anyone may; only queued claims
+```
 
 ## See who has it
 

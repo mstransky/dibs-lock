@@ -50,6 +50,8 @@ export interface HoldOptions {
   actor?: Actor;
   /** "short" work may go ahead of long waiters. */
   short?: boolean;
+  /** `high` goes ahead of `normal` waiters (a waiter also becomes `high` after waiting long enough). Default `normal`. */
+  urgency?: "normal" | "high";
   intent?: string[];
   onQueued?: (position: number) => void;
   /** Abort while waiting in line (for example when the HTTP caller hangs up): the claim leaves the queue and `DibsAborted` is thrown. */
@@ -384,7 +386,7 @@ export class Client {
     checkKind(actor.kind);
     if (o.signal?.aborted) throw new DibsAborted(`aborted before waiting for '${key}'`);
     const windowMs = (o.window ?? this.windowMs / 1000) * 1000;
-    const req: Msg = { op: "acquire", key, actor, window_ms: Math.round(windowMs), class: o.short ? "short" : "long" };
+    const req: Msg = { op: "acquire", key, actor, window_ms: Math.round(windowMs), class: o.short ? "short" : "long", urgency: o.urgency ?? "normal" };
     if (o.queue === false) req.wait = false;
     if (o.intent?.length) req.intent = o.intent;
     const r = await this.send(req);
@@ -444,6 +446,22 @@ export class Client {
     return ob;
   }
   /** @internal */ dropObserver(o: Observation) { this.observers.delete(o); }
+
+  /**
+   * Change the urgency of a waiter (any caller may; `token` comes from `status(key).queue[]`). Only queued claims
+   * can be changed: the reply is a `DibsProtocolError` with code `not_queued` for anything else.
+   */
+  async reprioritize(key: string, token: number, urgency: "normal" | "high", by?: Actor): Promise<void> {
+    await this.send({ op: "reprioritize", key, token, urgency, actor: by ?? this.actor });
+  }
+
+  /**
+   * The waiters in promotion order (who gets the key next): `{ token, actor, class, urgency, effective, why }`,
+   * `why` being `urgent`, `aged`, `cut_in` or `fifo`. `status(key).queue` is the same people in arrival order.
+   */
+  async queue(key: string): Promise<{ token: number; actor: string; class: string; urgency: string; effective: string; why: string }[]> {
+    return (await this.send({ op: "status", key })).queue ?? [];
+  }
 
   /** The key's record (`owner`, `queue`, `viewers`), or null when nobody holds it. */
   async status(key: string): Promise<Msg | null> { return (await this.send({ op: "status", key })).record ?? null; }

@@ -97,6 +97,27 @@ async function main() {
         assert.equal((await a.status("t/8"))?.viewers?.length, 1, "viewer re-took its claim");
         await ob.close();
       },
+      async "high urgency, declared or set later by anyone, goes ahead of waiters in line"() {
+        const a = await c(as("a")), b = await c(as("b")), j = await c(as("job", "code")), p = await c(as("promoter"));
+        const la = await a.hold("t/9");
+        const order: string[] = [];
+        const wb = b.hold("t/9", async () => { order.push("b"); });                       // first in line, normal
+        await sleep(150);
+        const wj = j.hold("t/9", { urgency: "high" }, async () => { order.push("job"); }); // declared high: ahead of b
+        await sleep(150);
+        let q = await a.queue("t/9");
+        assert.deepEqual(q.map((e) => e.actor), ["job", "b"]);
+        assert.equal(q[0].why, "urgent");
+        const wp = p.hold("t/9", async () => { order.push("p"); });                       // last, normal
+        await sleep(150);
+        q = await a.queue("t/9");
+        await a.reprioritize("t/9", q.find((e) => e.actor === "promoter")!.token, "high");  // someone promotes it
+        q = await a.queue("t/9");
+        assert.deepEqual(q.map((e) => e.actor), ["job", "promoter", "b"]);
+        await la.release();
+        await Promise.all([wb, wj, wp]);
+        assert.deepEqual(order, ["job", "p", "b"]);
+      },
       async "a lease outlives its window while alive and frees when the holder dies"() {
         const a = await c(as("a"), 0.9), b = await c(as("b"));
         const la = await a.hold("t/5");
