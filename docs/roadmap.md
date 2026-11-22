@@ -462,6 +462,13 @@ linearizable reads, simultaneous-owner check in the 20-way test (see M3).
   fuzzing the protocol parser and `Command` decoding.
 - Property tests on `dibs-core` (random command sequences keep the rules:
   one owner, FIFO, no token reuse), with model-based comparison.
+  *Started ✅:* `crates/dibs-core/src/random.rs`, seeded and dependency-free (a failure prints the seed and step):
+  200 sequences of 600 commands over 3 keys and 5 actors, with an invariant check after every command (unique live
+  tokens, no token live after it ended, no waiters without an owner, `seq` rising, queue within `max_queue`, nothing
+  past its lease after a tick) and grants in arrival order when cut-in, aging, delegation and reprioritizing are off.
+  A twin engine that is reloaded from JSON before every tick must give identical replies, events and final state, which
+  checks the `next_due` bound against a full scan (a planted bug in it fails both tests). *Still open:* a model that
+  predicts the replies, the cut-in cap, and delegation and viewer rules in the invariants.
 
 **Security**
 - Auth on connect (the v1 item in protocol.md): token or mTLS, per-actor

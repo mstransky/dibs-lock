@@ -1436,4 +1436,6 @@ fn promote(key: &str, rec: &mut Record, l: Limits, now: Millis, ev: &mut Vec<Eve
 }
 
 #[cfg(test)]
+mod random;
+#[cfg(test)]
 mod tests;
