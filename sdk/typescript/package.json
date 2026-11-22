@@ -2,8 +2,8 @@
   "name": "dibs-lock",
   "version": "0.1.0",
   "description": "Client for Dibs: ownership and a FIFO queue for records edited by people, AI agents and jobs.",
-  "main": "dist/index.js",
-  "types": "dist/index.d.ts",
+  "main": "dist/src/index.js",
+  "types": "dist/src/index.d.ts",
   "files": ["dist"],
   "engines": { "node": ">=16" },
   "scripts": {
