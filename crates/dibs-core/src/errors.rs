@@ -42,6 +42,14 @@ pub const ERRORS: &[ErrorInfo] = &[
         hint: "a delegate cannot delegate again; release or wait until the key returns to the delegator.",
     },
     ErrorInfo {
+        code: "unauthorized",
+        hint: "this server needs credentials: send an auth request with your token as the first request on the connection.",
+    },
+    ErrorInfo {
+        code: "forbidden",
+        hint: "your credentials do not allow this actor id or this key; see the message for what they allow.",
+    },
+    ErrorInfo {
         code: "bad_request",
         hint: "the request is malformed or the op is unknown; see the message and the op table in docs/protocol.md.",
     },

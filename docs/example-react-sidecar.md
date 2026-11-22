@@ -29,7 +29,7 @@ What you get:
 ![Browser, nginx, Express and dibsd on one server; dibsd listens on loopback only](img/sidecar-architecture.svg)
 
 Only the backend talks to `dibsd`. Port 7878 is bound to loopback, so there is
-nothing to firewall and no auth to add (Dibs has none yet). The browser never
+nothing to firewall and no auth to add (`--auth-file` is there when you need it). The browser never
 connects to Dibs.
 
 The trade-off of a sidecar: it is one server. If the server is down, the app is

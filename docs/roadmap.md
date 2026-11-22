@@ -474,9 +474,12 @@ linearizable reads, simultaneous-owner check in the 20-way test (see M3).
 - Auth on connect (the v1 item in protocol.md): token or mTLS, per-actor
   identity bound to the connection so `actor` cannot be spoofed; TLS for
   clients and between Raft peers; authorization per key prefix.
-- Threat model in `docs/security.md`: who can reach the client port and the
-  peer port, what a malicious client, a malicious peer and a stolen disk can
-  do. Peer port authenticated (shared secret or mTLS), never exposed.
+  *Secrets ✅:* `--auth-file` (secret, name, key prefixes), `actor.id` bound to the name, `forbidden` outside the
+  prefixes, `--peer-secret-file` for the peer port (tests: `crates/dibsd/tests/auth.rs`,
+  `crates/dibs-raft/tests/tcp.rs`). *Still open:* TLS, the SDKs and CLI sending the token, and tokens bound to the
+  connection's name.
+- Threat model in `docs/security.md` ✅ (written; each row is tested or an accepted risk). Peer port authenticated
+  (shared secret or mTLS), never exposed.
 - Limits and resource guards: max line size, max keys per `status_many`,
   max queue, per-connection rate and subscription limits, idle timeouts.
   *Started ✅:* `--max-line-bytes`, `--max-status-keys`, `--max-subscriptions`, `--max-window-ms` and

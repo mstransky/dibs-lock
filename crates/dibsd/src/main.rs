@@ -27,6 +27,7 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 mod admin;
 mod audit;
+mod auth;
 
 type ConnId = u64;
 
@@ -60,6 +61,10 @@ impl Default for Limits {
 
 struct Opts {
     limits: Limits,
+    /// Credentials clients must present (`--auth-file`); none = open.
+    auth: Option<Arc<auth::Auth>>,
+    /// Shared secret for the Raft peer port (`--peer-secret-file`).
+    peer_secret: Option<String>,
     listen: String,
     /// Plain-HTTP monitoring listener; off unless given.
     admin_listen: Option<String>,
@@ -100,6 +105,8 @@ fn parse_peers(spec: &str) -> Result<BTreeMap<NodeId, Node>, String> {
 fn parse_opts() -> Result<Opts, String> {
     let mut o = Opts {
         limits: Limits::default(),
+        auth: None,
+        peer_secret: None,
         listen: "127.0.0.1:7878".into(),
         admin_listen: None,
         audit_log: None,
@@ -124,6 +131,27 @@ fn parse_opts() -> Result<Opts, String> {
             "--listen" => {
                 o.listen = val()?;
                 listen_given = true;
+            }
+            "--auth-file" => {
+                let path = val()?;
+                let text = std::fs::read_to_string(&path)
+                    .map_err(|e| format!("--auth-file {path}: {e}"))?;
+                o.auth = Some(Arc::new(
+                    auth::Auth::parse(&text).map_err(|e| format!("--auth-file {path}: {e}"))?,
+                ));
+            }
+            "--peer-secret-file" => {
+                let path = val()?;
+                let text = std::fs::read_to_string(&path)
+                    .map_err(|e| format!("--peer-secret-file {path}: {e}"))?;
+                let secret = text.trim().to_owned();
+                if secret.len() < auth::MIN_SECRET_LEN {
+                    return Err(format!(
+                        "--peer-secret-file {path}: the secret is shorter than {} characters",
+                        auth::MIN_SECRET_LEN
+                    ));
+                }
+                o.peer_secret = Some(secret);
             }
             "--dev" => o.dev = true,
             "--manual-clock" => o.manual_clock = true,
@@ -154,7 +182,7 @@ fn parse_opts() -> Result<Opts, String> {
                 println!(
                     "dibsd [--dev [--manual-clock]] [--listen ADDR] [--data DIR] [--tick-ms N] [--snapshot-ms N]\n      \
                      [--cutin-cap-ms N] [--outcome-ttl-ms N] [--max-queue N] [--event-queue-max N]\n      \
-                     [--max-window-ms N] [--max-line-bytes N] [--max-status-keys N] [--max-subscriptions N] [--max-outbound-bytes N] [--idle-timeout-ms N]\n      \
+                     [--auth-file FILE] [--peer-secret-file FILE] [--max-window-ms N] [--max-line-bytes N] [--max-status-keys N] [--max-subscriptions N] [--max-outbound-bytes N] [--idle-timeout-ms N]\n      \
                      [--change-log-len N] [--change-log-ttl-ms N]\n      \
                      [--age-to-high-ms N] [--policy FILE] [--admin-listen ADDR] [--audit-log FILE|-]\n      \
                      [--node-id N --peers ID=PEER@CLIENT,... --data DIR [--no-flush]]"
@@ -352,6 +380,9 @@ async fn propose_loop(
 #[derive(Default)]
 struct Hub {
     limits: Limits,
+    auth: Option<Arc<auth::Auth>>,
+    /// Who each authenticated connection is.
+    who: HashMap<ConnId, Arc<auth::Identity>>,
     /// Keys each connection follows, for `Limits::max_subscriptions`.
     sub_count: HashMap<ConnId, usize>,
     engine: Engine,
@@ -509,6 +540,7 @@ impl Hub {
     }
 
     fn drop_conn(&mut self, conn: ConnId) {
+        self.who.remove(&conn);
         self.conns.remove(&conn);
         self.kick.remove(&conn);
         self.sub_count.remove(&conn);
@@ -528,6 +560,63 @@ impl Hub {
             && !self.subs.get(key).is_some_and(|s| s.contains(&conn))
     }
 
+    /// With `--auth-file`: refuse what this connection may not do. `None` = go ahead (or auth is off).
+    fn check_auth(&mut self, conn: ConnId, req: &Value, id: &Value, op: &str) -> Option<Value> {
+        let auth = self.auth.clone()?;
+        let deny = |code: &str, message: String| {
+            Some(json!({"id": id, "result": "error", "code": code, "message": message}))
+        };
+        if op == "auth" {
+            let token = req.get("token").and_then(Value::as_str).unwrap_or("");
+            return match auth.check(token) {
+                Some(who) => {
+                    let name = who.name.clone();
+                    self.who.insert(conn, who);
+                    Some(json!({"id": id, "result": "ok", "identity": name}))
+                }
+                None => {
+                    self.metrics.auth_failed();
+                    deny("unauthorized", "unknown token".into())
+                }
+            };
+        }
+        if op == "ping" {
+            return None;
+        }
+        let Some(who) = self.who.get(&conn) else {
+            return deny(
+                "unauthorized",
+                "send an auth request with your token first".into(),
+            );
+        };
+        if let Some(actor) = req
+            .get("actor")
+            .and_then(|a| a.get("id"))
+            .and_then(Value::as_str)
+        {
+            if !who.may_act_as(actor) {
+                return deny(
+                    "forbidden",
+                    format!(
+                        "`{}` may act only as `{}` or `{}/...`",
+                        who.name, who.name, who.name
+                    ),
+                );
+            }
+        }
+        let mut keys = Vec::new();
+        if let Some(k) = req.get("key").and_then(Value::as_str) {
+            keys.push(k);
+        }
+        if let Some(ks) = req.get("keys").and_then(Value::as_array) {
+            keys.extend(ks.iter().filter_map(Value::as_str));
+        }
+        if let Some(k) = keys.into_iter().find(|k| !who.may_use_key(k)) {
+            return deny("forbidden", format!("`{}` may not use key `{k}`", who.name));
+        }
+        None
+    }
+
     /// Handle one request line; returns the reply line.
     fn handle(&mut self, conn: ConnId, line: &str) -> Value {
         self.metrics.request();
@@ -540,6 +629,9 @@ impl Hub {
         let id = req.get("id").cloned().unwrap_or(Value::Null);
         let op = req.get("op").and_then(Value::as_str).unwrap_or("");
         let key = req.get("key").and_then(Value::as_str).map(str::to_owned);
+        if let Some(refusal) = self.check_auth(conn, &req, &id, op) {
+            return refusal;
+        }
         if matches!(op, "watch" | "acquire" | "observe") {
             if let Some(k) = &key {
                 if self.over_subscription_limit(conn, k) {
@@ -1006,7 +1098,7 @@ async fn start_cluster(hub: &Arc<Mutex<Hub>>, opts: &Opts) {
     let raft = Raft::new(
         me,
         Arc::new(cfg.validate().expect("raft config")),
-        TcpNetwork,
+        TcpNetwork::new(opts.peer_secret.clone()),
         log,
         sm.clone(),
     )
@@ -1033,7 +1125,11 @@ async fn start_cluster(hub: &Arc<Mutex<Hub>>, opts: &Opts) {
     let listener = TcpListener::bind(peer_addr)
         .await
         .expect("bind peer address");
-    tokio::spawn(serve_peers(raft.clone(), listener));
+    tokio::spawn(serve_peers(
+        raft.clone(),
+        listener,
+        opts.peer_secret.clone(),
+    ));
 
     // Every node may call this with the same members; only the first takes effect.
     let init = raft.clone();
@@ -1135,6 +1231,7 @@ async fn main() {
     if opts.node_id.is_some() {
         let hub = Arc::new(Mutex::new(Hub {
             limits: opts.limits,
+            auth: opts.auth.clone(),
             boot: now_ms(),
             audit: open_audit(&opts, None),
             ..Default::default()
@@ -1161,6 +1258,7 @@ async fn main() {
     }
     let hub = Arc::new(Mutex::new(Hub {
         limits: opts.limits,
+        auth: opts.auth.clone(),
         audit: open_audit(&opts, Some(&engine)),
         engine,
         manual: opts.manual_clock.then_some(0),

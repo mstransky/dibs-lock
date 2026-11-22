@@ -49,16 +49,25 @@ fn down(why: impl ToString) -> Unreachable<TypeConfig> {
 }
 
 /// Answer peers' RPCs against `raft` until the listener fails.
-pub async fn serve_peers(raft: Raft, listener: TcpListener) {
+/// With `secret`, a peer must send it as its first line (`{"auth": SECRET}`) or the connection is closed.
+pub async fn serve_peers(raft: Raft, listener: TcpListener, secret: Option<String>) {
     loop {
         let Ok((stream, _)) = listener.accept().await else {
             return;
         };
         let _ = stream.set_nodelay(true);
         let raft = raft.clone();
+        let secret = secret.clone();
         tokio::spawn(async move {
             let (r, mut w) = stream.into_split();
             let mut lines = BufReader::new(r).lines();
+            if let Some(secret) = secret {
+                let first = tokio::time::timeout(RPC_TIMEOUT, lines.next_line()).await;
+                let ok = matches!(&first, Ok(Ok(Some(l))) if secret_matches(l, &secret));
+                if !ok {
+                    return;
+                }
+            }
             while let Ok(Some(line)) = lines.next_line().await {
                 let resp = match serde_json::from_str::<Rpc>(&line) {
                     Ok(rpc) => handle(&raft, rpc).await,
@@ -106,7 +115,31 @@ async fn handle(raft: &Raft, rpc: Rpc) -> Resp {
     }
 }
 
-pub struct TcpNetwork;
+/// Does this first line carry the shared secret? Compared without stopping at the first difference.
+fn secret_matches(line: &str, secret: &str) -> bool {
+    let given = serde_json::from_str::<serde_json::Value>(line)
+        .ok()
+        .and_then(|v| v.get("auth").and_then(|a| a.as_str().map(str::to_owned)))
+        .unwrap_or_default();
+    let (a, b) = (given.as_bytes(), secret.as_bytes());
+    let mut diff = (a.len() ^ b.len()) as u8;
+    for i in 0..a.len().max(b.len()) {
+        diff |= a.get(i).copied().unwrap_or(0) ^ b.get(i).copied().unwrap_or(0);
+    }
+    diff == 0
+}
+
+/// Opens links to peers. With a secret, each new connection starts by sending it.
+#[derive(Default)]
+pub struct TcpNetwork {
+    secret: Option<String>,
+}
+
+impl TcpNetwork {
+    pub fn new(secret: Option<String>) -> Self {
+        Self { secret }
+    }
+}
 
 impl RaftNetworkFactory<TypeConfig> for TcpNetwork {
     type Network = TcpLink;
@@ -114,6 +147,7 @@ impl RaftNetworkFactory<TypeConfig> for TcpNetwork {
     async fn new_client(&mut self, _target: u64, node: &Node) -> TcpLink {
         TcpLink {
             addr: node.addr.clone(),
+            secret: self.secret.clone(),
             conn: None,
         }
     }
@@ -121,6 +155,7 @@ impl RaftNetworkFactory<TypeConfig> for TcpNetwork {
 
 pub struct TcpLink {
     addr: String,
+    secret: Option<String>,
     conn: Option<BufReader<TcpStream>>,
 }
 
@@ -151,6 +186,13 @@ impl TcpLink {
         if self.conn.is_none() {
             let s = TcpStream::connect(&self.addr).await?;
             s.set_nodelay(true)?;
+            let mut s = s;
+            if let Some(secret) = &self.secret {
+                let mut hello = serde_json::to_vec(&serde_json::json!({ "auth": secret }))
+                    .map_err(std::io::Error::other)?;
+                hello.push(b'\n');
+                s.write_all(&hello).await?;
+            }
             self.conn = Some(BufReader::new(s));
         }
         let conn = self.conn.as_mut().unwrap();

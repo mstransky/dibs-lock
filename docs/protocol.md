@@ -23,6 +23,7 @@ A reply is always written before the events it caused.
 | `outcome` | `idempotency_key` | `outcome{outcome}` (`null` if unknown/expired) |
 | `watch` | `key`, `since?` (last event `seq` seen) | `ok` · `gap{seq}` |
 | `unwatch` | `key` | `ok` |
+| `auth` | `token` | `ok{identity}` or `error{unauthorized}`. Only needed when the server runs with `--auth-file` (see [security.md](security.md)) |
 | `ping` | – | `ok{now}`; on a cluster node also `role` (`leader` only while it leads and a quorum acknowledged it within the last 1.5 s, else `follower`) and `leader` (client address or `null`) |
 | `advance` | `to` (ms) | `ok{now}` · `error` (`bad_request`); test-only, see below |
 
@@ -204,6 +205,21 @@ What one client can make the server hold or read, all set by flags:
 | `--max-queue` | 1024 | `queue_full` (or `busy` with `wait:false`). |
 | `--idle-timeout-ms` | 0 (off) | The connection is closed after this long without a request. Set it above your longest `watch` silence, or have watchers send `ping`. |
 
+## Authentication
+
+Without `--auth-file` the port is open. With it, a connection must send `{"id":1,"op":"auth","token":SECRET}` first.
+Until it succeeds every op except `ping` (so load balancers can probe) gets `error{unauthorized}`; a wrong token gets the
+same, is counted in `dibs_auth_failures_total`, and the connection stays open. The credential names who the connection
+is:
+
+- `actor.id` in a request must be the name or start with `NAME/` (`alice`, `alice/agent-3`), else `error{forbidden}`.
+- A credential with key prefixes may only name keys that start with one of them (`key` and every entry of `keys`), else
+  `error{forbidden}`. Without prefixes any key is allowed.
+
+Authentication belongs to the connection: a new connection, or one reconnected after a leader change, authenticates
+again. `--peer-secret-file` does the same for the Raft peer port: a peer sends the secret as its first line or is
+disconnected. Neither encrypts anything; see [security.md](security.md).
+
 ## Dev and test mode
 
 `dibsd --dev` is for app test suites: it listens on `127.0.0.1:0` (an
@@ -236,6 +252,8 @@ generated from `crates/dibs-core/src/errors.rs`.
 | `not_owner` | only the current owner can do this; check status for who owns the key now. |
 | `not_queued` | this token is not waiting in the line (it may already own the key); check status. |
 | `nested_delegation` | a delegate cannot delegate again; release or wait until the key returns to the delegator. |
+| `unauthorized` | this server needs credentials: send an auth request with your token as the first request on the connection. |
+| `forbidden` | your credentials do not allow this actor id or this key; see the message for what they allow. |
 | `bad_request` | the request is malformed or the op is unknown; see the message and the op table in docs/protocol.md. |
 | `too_many_keys` | status_many takes at most --max-status-keys keys per request; split the list and ask again. |
 | `too_many_subscriptions` | this connection already follows --max-subscriptions keys; leave or unwatch some, or use another connection. |
@@ -268,4 +286,4 @@ Times are Unix epoch milliseconds from the server clock.
 
 ## Planned (v1)
 
-Length-prefixed binary framing option for SDKs that want it, auth token on connect.
+Length-prefixed binary framing option for SDKs that want it.

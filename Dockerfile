@@ -6,7 +6,7 @@
 #
 # Port 7878 is the client port. The monitoring port 9090 (/metrics, /healthz,
 # /readyz, /debug/keys) is NOT published by default; add -p 127.0.0.1:9090:9090
-# if you want it. There is no auth yet: keep 7878 on a private network.
+# if you want it. Without --auth-file there is no auth: keep 7878 on a private network.
 
 FROM rust:1-alpine AS build
 RUN apk add --no-cache musl-dev

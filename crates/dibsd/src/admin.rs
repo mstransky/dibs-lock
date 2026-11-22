@@ -31,6 +31,7 @@ pub struct Metrics {
     viewers_joined: AtomicU64,
     requests: AtomicU64,
     slow_readers_closed: AtomicU64,
+    auth_failed: AtomicU64,
     tick_lag_ms: AtomicU64,
     tick_lag_max_ms: AtomicU64,
     snapshot_ok_at: AtomicU64,
@@ -80,6 +81,10 @@ impl Metrics {
 
     pub fn request(&self) {
         self.requests.fetch_add(1, Relaxed);
+    }
+
+    pub fn auth_failed(&self) {
+        self.auth_failed.fetch_add(1, Relaxed);
     }
 
     pub fn slow_reader_closed(&self) {
@@ -194,6 +199,12 @@ fn render_metrics(hub: &Hub) -> String {
         "slow_readers_closed_total",
         "Connections closed because they stopped reading and --max-outbound-bytes piled up.",
         g(&m.slow_readers_closed),
+    );
+    counter(
+        &mut o,
+        "auth_failures_total",
+        "Auth requests with an unknown token.",
+        g(&m.auth_failed),
     );
     counter(&mut o, "grants_total", "Ownership grants.", g(&m.granted));
     counter(

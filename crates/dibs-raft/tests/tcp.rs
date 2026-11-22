@@ -34,6 +34,11 @@ fn acquire(key: &str, who: &str) -> Command {
 }
 
 async fn start() -> BTreeMap<NodeId, Node> {
+    start_with(|_| None).await
+}
+
+/// `secret(id)` is the peer secret node `id` sends and requires.
+async fn start_with(secret: impl Fn(NodeId) -> Option<String>) -> BTreeMap<NodeId, Node> {
     let mut listeners = BTreeMap::new();
     let mut members = BTreeMap::new();
     for id in 1..=3u64 {
@@ -54,10 +59,16 @@ async fn start() -> BTreeMap<NodeId, Node> {
     let mut nodes = BTreeMap::new();
     for (id, l) in listeners {
         let sm = StateMachine::new(Config::default());
-        let raft = Raft::new(id, cfg.clone(), TcpNetwork, LogStore::default(), sm.clone())
-            .await
-            .unwrap();
-        let server = tokio::spawn(serve_peers(raft.clone(), l));
+        let raft = Raft::new(
+            id,
+            cfg.clone(),
+            TcpNetwork::new(secret(id)),
+            LogStore::default(),
+            sm.clone(),
+        )
+        .await
+        .unwrap();
+        let server = tokio::spawn(serve_peers(raft.clone(), l, secret(id)));
         nodes.insert(id, Node { raft, sm, server });
     }
     nodes[&1].raft.initialize(members).await.unwrap();
@@ -116,4 +127,67 @@ async fn replicates_over_tcp_and_survives_losing_the_leader() {
         })
         .await;
     assert_eq!(owner.as_deref(), Some("alice"));
+}
+
+#[tokio::test]
+async fn nodes_that_share_a_peer_secret_elect_and_replicate() {
+    let nodes = start_with(|_| Some("a-shared-peer-secret".into())).await;
+    let l = leader(&nodes, None).await;
+    let r = nodes[&l]
+        .raft
+        .client_write(Request::new(acquire("k", "alice"), 1_000))
+        .await
+        .unwrap();
+    assert!(matches!(r.data.reply, Reply::Owner { .. }));
+}
+
+#[tokio::test]
+async fn nodes_with_different_peer_secrets_never_elect() {
+    // Node 1 holds the first secret, 2 and 3 another: nobody can reach a quorum with 1, and 2 and 3 cannot see 1's
+    // membership, so the cluster that node 1 initialised never gets a leader.
+    let nodes = start_with(|id| {
+        Some(
+            if id == 1 {
+                "secret-of-node-one!!"
+            } else {
+                "secret-of-the-others"
+            }
+            .into(),
+        )
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    for n in nodes.values() {
+        assert_eq!(n.raft.current_leader().await, None);
+    }
+}
+
+#[tokio::test]
+async fn a_peer_port_with_a_secret_answers_nobody_without_it() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    let cfg = Arc::new(openraft::Config::default().validate().unwrap());
+    let raft = Raft::new(
+        1,
+        cfg,
+        TcpNetwork::default(),
+        LogStore::default(),
+        StateMachine::new(Config::default()),
+    )
+    .await
+    .unwrap();
+    tokio::spawn(serve_peers(raft, l, Some("a-shared-peer-secret".into())));
+    for first in [
+        r#"{"auth":"wrong-secret-wrong"}"#,
+        r#"{"Vote":{}}"#,
+        "not json",
+    ] {
+        let s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let (r, mut w) = s.into_split();
+        w.write_all(format!("{first}\n").as_bytes()).await.unwrap();
+        let mut line = String::new();
+        let n = BufReader::new(r).read_line(&mut line).await.unwrap_or(0);
+        assert_eq!(n, 0, "answered {first}: {line}");
+    }
 }
