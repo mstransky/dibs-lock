@@ -20,10 +20,7 @@ What you get:
 
 ## How the pieces sit
 
-```
- browser (React) ──HTTPS──> nginx ──> Express  :3000 ──TCP──> dibsd 127.0.0.1:7878
-                                      (same server, same network namespace)
-```
+![Browser, nginx, Express and dibsd on one server; dibsd listens on loopback only](img/sidecar-architecture.svg)
 
 Only the backend talks to `dibsd`. Port 7878 is bound to loopback, so there is
 nothing to firewall and no auth to add (Dibs has none yet). The browser never
@@ -36,7 +33,162 @@ You do not get Dibs HA from this layout. When the app itself runs on several
 servers, move to the cluster in [deploy.md](deploy.md#ha-milestone-3) and point
 `DIBS_ENDPOINT` at it; the code below does not change.
 
-## 1. Backend
+## What changes when you add Dibs
+
+The app starts as a plain notes app with the version check (`If-Match`), where
+two writers can only find out about each other by getting a `409` after the
+fact. Dibs adds one thing: **who is working on the note right now, and a line
+for the next one**. This is what the screen looks like after the change:
+
+![The note screen in three states: free, you are editing, an agent is editing](img/ui-states.svg)
+
+### Step 1: the smallest change (backend only, about a dozen lines)
+
+Guard the write. Nothing else in the app moves: same routes, same version
+check, same frontend. An agent or a job that hits a busy note now waits up to
+10 seconds in line instead of racing, and gets `423` if it is still held.
+
+```diff
+ import express, { NextFunction, Request, Response } from "express";
++import { connect, Actor, ActorKind, DibsUnavailable, DibsWaitTimeout } from "dibs-lock";
+ ...
++let dibs: Awaited<ReturnType<typeof connect>>;
+ const app = express();
+ ...
+-  const kind = String(req.header("x-user-kind") ?? "human");
++  const kind = String(req.header("x-user-kind") ?? "human") as ActorKind;   // must be human | assisted | autonomous | code
+ ...
+-app.put("/api/notes/:id", (req, res) => {
++app.put("/api/notes/:id", async (req, res) => {
+   const id = req.params.id;
+   const sent = Number(String(req.header("if-match") ?? "").replace(/"/g, ""));
+   if (!Number.isInteger(sent)) return res.status(428).json({ error: "send If-Match with the version you read" });
+
++  try {
++    await dibs.hold(`note/${id}`, { actor: (req as any).actor as Actor, waitTimeout: 10 }, () => {
+       const cur = notes.get(id) ?? { text: "", version: 0 };
+       if (cur.version !== sent) return res.status(409).json({ error: "stale", version: cur.version });   // unchanged
+       const next = { text: String(req.body.text ?? ""), version: cur.version + 1 };
+       notes.set(id, next);
+       res.json(next);
++    });
++  } catch (e) {
++    if (e instanceof DibsWaitTimeout) return res.status(423).json({ error: "locked" });                 // still held after 10 s
++    if (e instanceof DibsUnavailable) return res.status(503).json({ error: "dibs_unavailable" });       // fail closed
++    throw e;
++  }
+ });
+
+-app.listen(3000, "127.0.0.1", () => console.log("notes api on 127.0.0.1:3000"));
++connect().then((c) => { dibs = c; app.listen(3000, "127.0.0.1", () => console.log("notes api on 127.0.0.1:3000")); });
+```
+
+(Re-indentation of the body is left out of the diff. This exact variant was
+run against a real `dibsd`: a free note answers `200`, a stale version `409`,
+and a note held by someone else `423` after waiting the 10 seconds.)
+
+What each added piece is for:
+
+| Added | Why |
+|---|---|
+| `connect()` at startup | One TCP connection to `dibsd`, shared by every request. Startup fails if Dibs is not there. |
+| `dibs.hold(key, opts, body)` | Waits in line (FIFO), runs `body`, renews the hold while it runs, releases it when `body` returns or throws. |
+| `key = note/<id>` | The thing people fight over. Use the aggregate root, as in [integrate.md](integrate.md). |
+| `actor` with a kind | Dibs tells a person from an agent from a job. Callers with the same actor id are the same actor and never queue behind each other. |
+| `DibsWaitTimeout` → `423` | The caller learns it was held for the whole wait and can retry. |
+| `DibsUnavailable` → `503` | Fail closed: no coordination, no write. Reads still work. |
+| *Unchanged:* the `409` check | Dibs orders writers; it never decides whether a write is correct (ADR 0003). |
+
+That is the whole change for agents and jobs. For a person with a form open
+for a minute, the hold has to outlive one request, which is step 2.
+
+### Step 2: edit sessions (a person claims the note while the form is open)
+
+The rest of this page is that version. Compared with step 1:
+
+- the backend gets two routes (`POST /claim`, which doubles as the keep-alive,
+  and `POST /release`), a small `sessions` map that keeps one Dibs hold per
+  (person, note), and a 5-second sweep that releases sessions whose tab went
+  quiet;
+- `GET` also returns **who** holds the note (`dibs.status`), so the page can
+  show it;
+- `PUT` from someone in a session reuses their hold; everyone else does what
+  step 1 does.
+
+```mermaid
+sequenceDiagram
+    participant A as Alice's tab
+    participant B as Backend
+    participant D as dibsd
+    participant G as Agent (bob)
+    A->>B: POST /claim
+    B->>D: acquire note/1 (alice, human)
+    D-->>B: owner (token 7)
+    B-->>A: 200 claim
+    G->>B: PUT /notes/1 (bob, autonomous)
+    B->>D: acquire note/1 (bob), waits in line
+    A->>B: POST /claim (every 10 s, keep-alive)
+    A->>B: PUT /notes/1, If-Match "0"
+    B->>B: version check passes, write
+    B-->>A: 200
+    A->>B: POST /release
+    B->>D: release note/1
+    D-->>B: granted to bob (FIFO)
+    B->>B: bob's write runs, version check
+    B-->>G: 200 or 409
+```
+
+(In step 1 as written, Bob gives up with `423` after 10 seconds if Alice is still
+editing; raise `waitTimeout` for jobs that can wait longer.)
+
+If Alice closes the tab instead of saving, the pings stop, the backend's
+sweep releases the hold after 30 seconds, and Bob goes next. If the backend
+itself dies, the connection to `dibsd` drops and the hold ends within its
+15-second window.
+
+The frontend changes are all in `useNote.ts` and `Note.tsx`:
+
+```diff
+ // web/src/useNote.ts
+-type Loaded = { text: string; version: number };
++export type Claim = { by: string; kind: string } | null;
++type Loaded = { text: string; version: number; claim: Claim };      // the backend now says who has it
+ ...
+-  useEffect(() => { void load(); }, [load]);
++  // Show who is editing: poll every 3 s while not editing.
++  useEffect(() => { void load(); if (editing) return; const t = setInterval(load, 3000); return () => clearInterval(t); }, [load, editing]);
++  // While editing, ping /claim every 10 s; if it fails the person lost the note.
++  useEffect(() => { /* setInterval(POST /claim, 10_000) + sendBeacon(/release) on pagehide */ }, [editing, id]);
+
+   const startEditing = async () => {
++    const r = await call("POST", `/api/notes/${id}/claim`);                    // ask for the note first
++    if (r.status === 423) { setMessage(`${r.body.owner.id} (${r.body.owner.kind}) is editing this note.`); await load(); return; }
++    if (r.status !== 200) { setMessage("Editing is unavailable right now. Try again shortly."); return; }
+     await load();
+ ...
+   const save = async (text: string) => {
+     ...
+-    if (r.status === 200) { setNote(r.body); setEditing(false); setMessage("Saved."); }
++    if (r.status === 200) { setNote({ ...r.body, claim: null }); setEditing(false); await call("POST", `/api/notes/${id}/release`); await load(); setMessage("Saved."); }
+     else if (r.status === 409) setMessage("The note changed under you. Reload it and redo your edit.");
++    else if (r.status === 423) setMessage(`${r.body.owner.id} is editing this note.`);
+ ...
+-  const cancel = () => setEditing(false);
++  const cancel = async () => { setEditing(false); await call("POST", `/api/notes/${id}/release`); await load(); };
+
+ // web/src/Note.tsx
++  const someoneElse = note.claim && !editing;
+   return (
+     <section>
++      {someoneElse && <p role="status">🔒 {note.claim!.by} ({note.claim!.kind}) is editing this note.</p>}
+ ...
+-          <button onClick={...}>Edit</button>
++          <button disabled={!!someoneElse} onClick={...}>Edit</button>
+```
+
+The full files follow.
+
+## 1. Backend (full version, with edit sessions)
 
 ```sh
 mkdir server && cd server
@@ -179,7 +331,7 @@ Notes on the choices:
   callers that all look like `anonymous` are one actor, so Dibs never makes
   them wait for each other.
 
-## 2. Frontend (React)
+## 2. Frontend (React, full version)
 
 ```sh
 npm create vite@latest web -- --template react-ts
