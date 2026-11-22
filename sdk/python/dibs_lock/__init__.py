@@ -461,10 +461,11 @@ class Client:
     # ---- the two calls most apps need -------------------------------------------
 
     def hold(self, key: str, *, queue: bool = True, window: Optional[float] = None, wait_timeout: Optional[float] = None,
-             actor: "Actor | str | None" = None, short: bool = False, intent: Iterable[str] = (),
+             actor: "Actor | str | None" = None, short: bool = False, urgency: str = "normal", intent: Iterable[str] = (),
              on_queued: Optional[Callable[[int], None]] = None, cancel: Optional[threading.Event] = None) -> Lease:
         """Wait for ``key`` to be free, then hold it. Use as ``with dibs.hold(key) as lease:``.
 
+        ``urgency="high"`` goes ahead of ``normal`` waiters (a waiter also becomes high after waiting long enough).
         ``queue=False`` raises :class:`DibsBusy` at once instead of waiting in line. Set the ``cancel`` event
         (for example when the caller hangs up) to stop waiting: the claim leaves the queue and
         :class:`DibsCancelled` is raised."""
@@ -473,7 +474,7 @@ class Client:
         a = Actor(actor) if isinstance(actor, str) else (actor or self.actor)
         win = window or self.window
         req: dict = {"op": "acquire", "key": key, "actor": a.to_json(), "window_ms": int(win * 1000),
-                     "class": "short" if short else "long"}
+                     "class": "short" if short else "long", "urgency": urgency}
         if not queue:
             req["wait"] = False
         if intent:
@@ -541,6 +542,18 @@ class Client:
     def status(self, key: str) -> Optional[dict]:
         """The key's record (``owner``, ``queue``, ``viewers``), or ``None`` when nobody holds it."""
         return self._request({"op": "status", "key": key}).get("record")
+
+    def queue(self, key: str) -> list:
+        """The waiters in promotion order (who gets the key next): ``{token, actor, class, urgency, effective, why}``,
+        ``why`` being ``urgent``, ``aged``, ``cut_in`` or ``fifo``. ``status(key)["queue"]`` is the same people in
+        arrival order."""
+        return self._request({"op": "status", "key": key}).get("queue", [])
+
+    def reprioritize(self, key: str, token: int, urgency: str, by: "Actor | str | None" = None) -> None:
+        """Change the urgency of a waiter (any caller may; ``token`` comes from :meth:`queue`). Only queued claims can
+        be changed: anything else raises :class:`DibsProtocolError` with code ``not_queued``."""
+        who = Actor(by) if isinstance(by, str) else (by or self.actor)
+        self._request({"op": "reprioritize", "key": key, "token": token, "urgency": urgency, "actor": who.to_json()})
 
     def status_many(self, keys: Iterable[str]) -> dict:
         return self._request({"op": "status_many", "keys": list(keys)}).get("records", {})

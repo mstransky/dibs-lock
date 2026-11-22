@@ -44,6 +44,15 @@ A viewer never queues or blocks anyone. The claim is renewed for you; after a dr
 re-taken and the missed `changed` events are replayed (each event once, by `seq`). The handler runs on the
 connection's reader thread, so keep it short. `close()` leaves.
 
+## Who is next, and promoting a waiter
+
+```java
+dibs.hold("note/1", HoldOptions.defaults().urgency("high"));   // goes ahead of normal waiters (a normal waiter also ages to high)
+List<Map<String, Object>> line = dibs.queue("note/1");         // token, actor, urgency, effective, why (urgent|aged|cut_in|fifo), in promotion order
+dibs.reprioritize("note/1", token, "high");                    // anyone may; only queued claims
+dibs.statusMany(List.of("note/1", "note/2"));                  // records of the keys that are held
+```
+
 ## See who has it
 
 ```java

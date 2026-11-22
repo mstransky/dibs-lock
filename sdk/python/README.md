@@ -46,6 +46,14 @@ A viewer never queues or blocks anyone. The claim is renewed for you; after a dr
 re-taken and the missed `changed` events are replayed (each event once, by `seq`). `on_event` runs on its
 own thread, so keep it short. `close()` leaves.
 
+## Who is next, and promoting a waiter
+
+```python
+dibs.hold("note/1", urgency="high")    # goes ahead of normal waiters (a normal waiter also ages to high)
+dibs.queue("note/1")                   # [{token, actor, urgency, effective, why: "urgent"|"aged"|"cut_in"|"fifo"}, ...] in promotion order
+dibs.reprioritize("note/1", token, "high")   # anyone may; only queued claims
+```
+
 ## See who has it
 
 ```python

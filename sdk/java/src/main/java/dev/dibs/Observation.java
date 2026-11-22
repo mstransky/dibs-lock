@@ -42,7 +42,7 @@ public final class Observation implements AutoCloseable {
     }
 
     private void claim(Dibs.Conn c) {
-        Map<String, Object> v = c.request(Dibs.map("op", "observe", "key", key, "actor", Dibs.map("id", actor.id, "kind", actor.kind),
+        Map<String, Object> v = c.request(Dibs.map("op", "observe", "key", key, "actor", actor.json(),
                 "window_ms", windowMs, "fields", fields));
         token = ((Number) v.get("token")).longValue();
         renewedAt = System.nanoTime();

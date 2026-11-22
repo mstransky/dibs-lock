@@ -12,6 +12,7 @@ public final class HoldOptions {
     Duration waitTimeout;
     Actor actor;
     boolean shortWork;
+    String urgency = "normal";
     List<String> intent = List.of();
     IntConsumer onQueued;
     BooleanSupplier cancelIf;
@@ -25,6 +26,8 @@ public final class HoldOptions {
     public HoldOptions actor(Actor v) { actor = v; return this; }
     /** Short work may go ahead of long waiters. */
     public HoldOptions shortWork(boolean v) { shortWork = v; return this; }
+    /** {@code "high"} goes ahead of {@code "normal"} waiters (a waiter also becomes high after waiting long enough). */
+    public HoldOptions urgency(String v) { urgency = v; return this; }
     public HoldOptions intent(List<String> v) { intent = v; return this; }
     public HoldOptions onQueued(IntConsumer v) { onQueued = v; return this; }
     /** Polled while waiting in line (about every 200 ms). When it returns true the claim leaves the queue and

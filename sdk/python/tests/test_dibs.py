@@ -131,6 +131,34 @@ class Tests(Dibsd):
         self.assertEqual(len(a.status("t/8")["viewers"]), 1)         # the viewer re-took its claim
         ob.close()
 
+    def test_high_urgency_declared_or_set_later_by_anyone_goes_ahead_of_waiters_in_line(self):
+        a, b, j, p = self.client("a"), self.client("b"), self.client("job", "code"), self.client("promoter")
+        la = a.hold("t/9")
+        order = []
+
+        def waiter(c, name, **kw):
+            def run():
+                with c.hold("t/9", **kw):
+                    order.append(name)
+            t = threading.Thread(target=run)
+            t.start()
+            time.sleep(0.15)
+            return t
+
+        tb = waiter(b, "b")                                        # first in line, normal
+        tj = waiter(j, "job", urgency="high")                      # declared high: ahead of b
+        q = a.queue("t/9")
+        self.assertEqual([e["actor"] for e in q], ["job", "b"])
+        self.assertEqual(q[0]["why"], "urgent")
+        tp = waiter(p, "p")                                        # last, normal
+        token = next(e["token"] for e in a.queue("t/9") if e["actor"] == "promoter")
+        a.reprioritize("t/9", token, "high")                       # someone promotes it
+        self.assertEqual([e["actor"] for e in a.queue("t/9")], ["job", "promoter", "b"])
+        la.release()
+        for t in (tb, tj, tp):
+            t.join(10)
+        self.assertEqual(order, ["job", "p", "b"])
+
     def test_lease_outlives_its_window_while_alive_and_frees_when_the_holder_dies(self):
         a, b = self.client("a", window=0.9), self.client("b")
         la = a.hold("t/5")

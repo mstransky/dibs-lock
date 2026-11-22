@@ -198,9 +198,9 @@ ships with a testing package (`DibsTestServer`) and a sample CRUD app
 **SDK gaps (todo).** Checked against [sdk-spec.md](sdk-spec.md) and the protocol ops by
 searching each SDK's source, so a "?" means the search found nothing and I did not read further.
 
-- [ ] **Urgency, `reprioritize`, promotion-order `queue()`**: in .NET and TypeScript; **missing in
-  Python and Java** (`.NET` `queue()` not checked).
-- [ ] **`statusMany` and `principal`**: **missing in Java** (present in .NET, TypeScript, Python).
+- [x] **Urgency, `reprioritize`, promotion-order `queue()`**: now in TypeScript, Python and Java
+  (each tested against a real `dibsd`); .NET has urgency and `reprioritize` (`queue()` not checked).
+- [x] **`statusMany` and `principal`**: now in all four SDKs (Java added both).
 - [ ] **`delegate(toToken)`**: not found in TypeScript, Python or Java (.NET: ? only matched the C#
   keyword).
 - [ ] **`retryConflicts(fn, attempts, baseMs, capMs)`**: not found in TypeScript, Python or Java

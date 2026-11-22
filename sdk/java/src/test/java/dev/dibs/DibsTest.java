@@ -173,6 +173,43 @@ public final class DibsTest {
                 ob.close();
             });
 
+            test("high urgency, declared or set later by anyone, goes ahead of waiters in line", () -> {
+                Dibs a = as("a", "human"), b = as("b", "human"), j = as("job", "code"), pr = as("promoter", "human");
+                Lease la = a.hold("t/9");
+                List<String> order = new CopyOnWriteArrayList<>();
+                List<Thread> threads = new java.util.ArrayList<>();
+                Object[][] waiters = { {b, "b", "normal"}, {j, "job", "high"}, {pr, "p", "normal"} };
+                for (int i = 0; i < waiters.length; i++) {
+                    Dibs d = (Dibs) waiters[i][0];
+                    String name = (String) waiters[i][1], urgency = (String) waiters[i][2];
+                    Thread t = new Thread(() -> { try (Lease l = d.hold("t/9", HoldOptions.defaults().urgency(urgency))) { order.add(name); } });
+                    t.start();
+                    threads.add(t);
+                    sleep(250);
+                    if (i == 1) {
+                        List<Map<String, Object>> q = a.queue("t/9");
+                        check(q.get(0).get("actor").equals("job") && q.get(1).get("actor").equals("b"), "declared high is ahead of b: " + q);
+                        check("urgent".equals(q.get(0).get("why")), "and says why: " + q);
+                    }
+                }
+                List<Map<String, Object>> q = a.queue("t/9");
+                long token = ((Number) q.stream().filter(e -> e.get("actor").equals("promoter")).findFirst().get().get("token")).longValue();
+                a.reprioritize("t/9", token, "high");                                       // someone promotes it
+                check(a.queue("t/9").stream().map(e -> e.get("actor")).collect(java.util.stream.Collectors.toList())
+                        .equals(List.of("job", "promoter", "b")), "promoted: " + a.queue("t/9"));
+                la.close();
+                for (Thread t : threads) { try { t.join(10000); } catch (InterruptedException e) { throw new RuntimeException(e); } }
+                check(order.equals(List.of("job", "p", "b")), "served in promotion order: " + order);
+            });
+
+            test("statusMany returns the records of the keys that are held", () -> {
+                Dibs a = as("a", "human");
+                try (Lease l1 = a.hold("m/1"); Lease l2 = a.hold("m/2")) {
+                    Map<String, Object> r = a.statusMany(List.of("m/1", "m/2", "m/3"));
+                    check(r.containsKey("m/1") && r.containsKey("m/2") && !r.containsKey("m/3"), "only held keys: " + r.keySet());
+                }
+            });
+
             test("a lease outlives its window while alive and frees when the holder dies", () -> {
                 Dibs a = Dibs.connect(new String[] {ep}, new Actor("a", "human"), Duration.ofMillis(900), Duration.ofSeconds(2));
                 Dibs b = as("b", "human");

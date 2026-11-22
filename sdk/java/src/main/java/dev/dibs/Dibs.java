@@ -9,6 +9,7 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -113,8 +114,8 @@ public final class Dibs implements AutoCloseable {
         Actor a = o.actor != null ? o.actor : actor;
         long windowMs = (o.window != null ? o.window : window).toMillis();
         Map<String, Object> req = map("op", "acquire", "key", key, "window_ms", windowMs,
-                "class", o.shortWork ? "short" : "long",
-                "actor", map("id", a.id, "kind", a.kind));
+                "class", o.shortWork ? "short" : "long", "urgency", o.urgency,
+                "actor", a.json());
         if (!o.queue) req.put("wait", false);
         if (!o.intent.isEmpty()) req.put("intent", o.intent);
         Map<String, Object> r = send(req);
@@ -171,6 +172,31 @@ public final class Dibs implements AutoCloseable {
     @SuppressWarnings("unchecked")
     public Map<String, Object> status(String key) {
         return (Map<String, Object>) send(map("op", "status", "key", key)).get("record");
+    }
+
+    /** Records for several keys at once, keyed by key (keys nobody holds are left out). */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> statusMany(List<String> keys) {
+        Object r = send(map("op", "status_many", "keys", keys)).get("records");
+        return r instanceof Map ? (Map<String, Object>) r : new java.util.HashMap<>();
+    }
+
+    /**
+     * The waiters in promotion order (who gets the key next): maps with {@code token, actor, class, urgency,
+     * effective, why}, {@code why} being {@code urgent}, {@code aged}, {@code cut_in} or {@code fifo}.
+     * {@code status(key).get("queue")} is the same people in arrival order.
+     */
+    @SuppressWarnings("unchecked")
+    public List<Map<String, Object>> queue(String key) {
+        Object q = send(map("op", "status", "key", key)).get("queue");
+        return q instanceof List ? (List<Map<String, Object>>) q : List.of();
+    }
+
+    /** Change a waiter's urgency (any caller may; {@code token} comes from {@link #queue}). Only queued claims can be changed. */
+    public void reprioritize(String key, long token, String urgency) { reprioritize(key, token, urgency, actor); }
+
+    public void reprioritize(String key, long token, String urgency, Actor by) {
+        send(map("op", "reprioritize", "key", key, "token", token, "urgency", urgency, "actor", by.json()));
     }
 
     @SuppressWarnings("unchecked")
@@ -266,7 +292,8 @@ public final class Dibs implements AutoCloseable {
         if (!(o instanceof Map)) return null;
         Map<String, Object> m = (Map<String, Object>) o;
         try {
-            return new Actor(String.valueOf(m.get("id")), String.valueOf(m.getOrDefault("kind", "human")));
+            return new Actor(String.valueOf(m.get("id")), String.valueOf(m.getOrDefault("kind", "human")),
+                    m.get("principal") == null ? null : String.valueOf(m.get("principal")));
         } catch (IllegalArgumentException e) {
             return new Actor(String.valueOf(m.get("id")), "human");
         }
