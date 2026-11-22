@@ -5,7 +5,9 @@
 //! server that is already running instead (then `<dibsd-path>` is not needed). `--cluster 3 [--no-flush]` starts
 //! three nodes and benchmarks the leader (a write is then a Raft entry). `--check BASELINE.json [--tolerance 0.2]`
 //! compares the run with a file written by `--json` and exits 1 when ops/s fell, or p50 rose, by more than the
-//! tolerance. `--server-arg ARG` passes an argument to every `dibsd` started (repeatable).
+//! tolerance. `--core N[,N...]` skips the network and times the engine alone with N held keys: one tick, the
+//! `clone` that the snapshot task makes under the hub lock, the serialization and a tick that ends every lease.
+//! `--server-arg ARG` passes an argument to every `dibsd` started (repeatable).
 //!
 //! Scenarios:
 //! - `ping`: the round trip of the smallest request, the floor for everything else.
@@ -332,6 +334,85 @@ fn start_cluster(exe: &str, no_flush: bool, extra: &[String]) -> (Vec<Child>, St
     std::process::exit(2)
 }
 
+fn ms(d: Duration) -> f64 {
+    d.as_secs_f64() * 1000.0
+}
+
+/// How long the engine blocks the server on its own, as the number of held keys grows. A tick and the clone
+/// that starts a snapshot both run under the hub lock, so each is a pause for every client.
+fn core_pauses(sizes: &[usize]) {
+    use dibs_core::{Actor, ActorKind, Command as C, Config, Engine, Urgency, WorkClass};
+    println!(
+        "{:>10} {:>12} {:>12} {:>12} {:>12} {:>14} {:>12}   (milliseconds)",
+        "keys", "tick p50", "tick max", "clone", "serialize", "snapshot MB", "tick+expire"
+    );
+    for &n in sizes {
+        let mut e = Engine::new(Config::default());
+        let who = |i: usize| Actor {
+            id: format!("actor-{i}"),
+            kind: ActorKind::Human,
+            principal: None,
+        };
+        let acquire = |key: String, i: usize| C::Acquire {
+            key,
+            actor: who(i),
+            class: WorkClass::Long,
+            urgency: Urgency::Normal,
+            window_ms: 600_000,
+            intent: None,
+            wait: true,
+        };
+        for i in 0..n {
+            e.apply(acquire(format!("rec/{i}"), i), 0);
+            if i % 10 == 0 {
+                for w in 0..2 {
+                    e.apply(acquire(format!("rec/{i}"), n + i * 2 + w), 0);
+                }
+            }
+        }
+        // The first tick after a load scans every record once; then 2 s of ticks, one of which sweeps.
+        let s0 = Instant::now();
+        e.apply(C::Tick, 1);
+        let first = ms(s0.elapsed());
+        let mut ticks: Vec<f64> = (1..=40u64)
+            .map(|t| {
+                let s = Instant::now();
+                e.apply(C::Tick, t * 50);
+                ms(s.elapsed())
+            })
+            .collect();
+        ticks.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let clone = (0..3)
+            .map(|_| {
+                let s = Instant::now();
+                let c = e.clone();
+                let d = s.elapsed();
+                drop(c);
+                d
+            })
+            .min()
+            .unwrap();
+        let s = Instant::now();
+        let bytes = serde_json::to_vec(&e).expect("serialize");
+        let ser = s.elapsed();
+        let s = Instant::now();
+        let (_, ev) = e.apply(C::Tick, 700_000);
+        let expire = s.elapsed();
+        println!(
+            "{:>10} {:>12.3} {:>12.3} {:>12.1} {:>12.1} {:>14.1} {:>12.1}   (first tick {:.1}; {} events in the last tick)",
+            n,
+            ticks[ticks.len() / 2],
+            ticks[ticks.len() - 1],
+            ms(clone),
+            ms(ser),
+            bytes.len() as f64 / 1e6,
+            ms(expire),
+            first,
+            ev.len()
+        );
+    }
+}
+
 /// Rows that got worse than the baseline by more than `tol` (a fraction): ops/s lower or p50 higher.
 fn regressions(rows: &[Row], baseline: &[Value], tol: f64) -> Vec<String> {
     let mut bad = Vec::new();
@@ -382,6 +463,16 @@ fn main() {
             "--secs" => secs = args.next().and_then(|n| n.parse().ok()).unwrap_or(2.0),
             "--json" => json_out = args.next(),
             "--addr" => addr = args.next(),
+            "--core" => {
+                let sizes: Vec<usize> = args
+                    .next()
+                    .unwrap_or_default()
+                    .split(',')
+                    .filter_map(|n| n.parse().ok())
+                    .collect();
+                core_pauses(&sizes);
+                return;
+            }
             "--cluster" => cluster = args.next().as_deref() == Some("3"),
             "--no-flush" => no_flush = true,
             "--check" => check = args.next(),

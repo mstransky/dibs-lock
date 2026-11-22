@@ -6,4 +6,5 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+dibs-core = { path = "../dibs-core" }
 serde_json.workspace = true

@@ -1501,3 +1501,70 @@ fn skip_tokens_moves_the_next_token_forward() {
     );
     assert!(token(&r.0) >= first + 1000);
 }
+
+fn ticked(e: &mut Engine, now: Millis) -> Vec<Event> {
+    e.apply(Command::Tick, now).1
+}
+
+fn ended(ev: &[Event], t: Token) -> bool {
+    ev.iter()
+        .any(|x| matches!(x, Event::Ended { token, .. } if *token == t))
+}
+
+#[test]
+fn expiry_is_found_after_a_renewal_a_promotion_and_a_reload() {
+    let mut e = engine();
+    let a = token(&acquire(
+        &mut e,
+        "a",
+        ActorKind::Human,
+        WorkClass::Long,
+        1_000,
+        0,
+    ));
+    let b = token(&acquire(
+        &mut e,
+        "b",
+        ActorKind::Human,
+        WorkClass::Long,
+        1_000,
+        1,
+    ));
+    assert!(ticked(&mut e, 10).is_empty());
+    // A renewal moves the expiry later: the tick at the old time finds nothing, the one at the new time ends it.
+    renew(&mut e, a, 500);
+    assert!(ticked(&mut e, 1_000).is_empty());
+    assert!(ended(&ticked(&mut e, 1_500), a));
+    // The promoted waiter's lease is new: it must expire too, though no command touched it since.
+    assert_eq!(owner(&e), Some(b));
+    renew(&mut e, b, 1_501);
+    let json = serde_json::to_string(&e).unwrap();
+    let mut back: Engine = serde_json::from_str(&json).unwrap();
+    assert!(ticked(&mut back, 2_000).is_empty());
+    assert!(ended(&ticked(&mut back, 2_501), b));
+    assert!(ended(&ticked(&mut e, 2_501), b));
+    assert_eq!(owner(&e), None);
+}
+
+#[test]
+fn a_viewer_expires_on_a_tick_without_any_other_command() {
+    let mut e = engine();
+    let v = e
+        .apply(
+            Command::Observe {
+                key: K.into(),
+                actor: actor("v", ActorKind::Human),
+                window_ms: 500,
+                fields: vec![],
+            },
+            0,
+        )
+        .0;
+    let Reply::Viewer { token: vt, .. } = v else {
+        panic!("viewer")
+    };
+    assert!(ticked(&mut e, 499).is_empty());
+    assert!(ticked(&mut e, 500)
+        .iter()
+        .any(|x| matches!(x, Event::ViewerLeft { token, .. } if *token == vt)));
+}

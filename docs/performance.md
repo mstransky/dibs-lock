@@ -91,7 +91,32 @@ A baseline from another machine means nothing, so a CI job builds the target bra
 same runner and checks the second against the first. Use `--clients 1,20` for the gate: 200 clients on one hot
 key varies by 30% from run to run.
 
+## Pauses with many held keys (`dibs-bench --core 1000,10000,100000,1000000`)
+
+The engine alone, no network: `keys` live claims, a tenth of them with two waiters. The tick, the `clone` that the
+snapshot task takes, and the serialization all run under the hub lock or the snapshot task, so they are pauses.
+Milliseconds, release build.
+
+| keys | tick, before | tick, now | cleanup sweep | `clone` (snapshot start) | serialize (off the lock) | snapshot size |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1,000 | 0.06 | 0.06 | 0.3 | 0.2 | 0.7 | 0.3 MB |
+| 10,000 | 1.0 | 0.00 | 0.9 | 3.3 | 8.5 | 3.2 MB |
+| 100,000 | 20.4 | 0.00 | 16.8 | 35 | 90 | 32 MB |
+| 1,000,000 | 225 | 0.00 | 167 | 399 | 830 | 326 MB |
+
+- **The tick walked every record on every tick** (every 50 ms): at 100,000 claims that was 20 ms of each 50 ms with
+  the lock held, and at 1,000,000 it could not keep up. Now the engine keeps `next_due`, a lower bound on the next
+  lease or viewer expiry (derived from replies and `granted`/`reverted` events, not saved, 0 after a load so the first
+  tick scans once: 2.7 ms at 100,000), and a tick before it does nothing.
+- **The cleanup sweep** (aging notices, idle records, old outcomes, old streams) still walks everything, so above
+  2,000 records it runs at most once per second: a pause of 17 ms once a second at 100,000 claims.
+- **Expiry burst:** a tick that ends every lease at once (after a long stall) takes 150 ms at 100,000 claims and
+  emits 130,000 events.
+- **Open: the snapshot's `clone`** holds the lock for 35 ms at 100,000 claims, once per snapshot interval while the
+  state changed. Serializing happens off the lock. Removing it needs a snapshot that does not copy the whole state
+  (copy-on-write maps or dirty-key snapshots).
+
 ## Not measured yet
 
-A real network between the nodes, 2,000 clients, snapshot pauses, tick cost with many keys and a leader change under
-load.
+A real network between the nodes, 2,000 clients, a leader change under load, and the same pauses end to end (the
+numbers above are the engine alone).

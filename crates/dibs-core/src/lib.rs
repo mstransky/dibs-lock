@@ -530,7 +530,19 @@ pub struct Engine {
     /// (changed only by `SetPolicy`) so every node orders identically.
     #[serde(default)]
     policies: BTreeMap<String, Policy>,
+    /// A lower bound on the next lease or viewer expiry (`Millis::MAX` = none). A tick before it has nothing to end,
+    /// so it skips the scan of every record. Derived, never saved: 0 after a load, which makes the first tick scan.
+    #[serde(skip)]
+    next_due: Millis,
+    /// When the cleanup passes of `tick` last ran; see `sweep_due`. Derived, never saved.
+    #[serde(skip)]
+    last_sweep: Millis,
 }
+
+/// The cleanup passes of a tick (aging notices, idle records, old outcomes, old streams) walk every record. Below
+/// this many records they run on every tick; above it, at most once per `SWEEP_MS`. Expiry is not part of them.
+const SWEEP_ALWAYS_BELOW: usize = 2_000;
+const SWEEP_MS: Millis = 1_000;
 
 impl Engine {
     pub fn new(config: Config) -> Self {
@@ -636,6 +648,7 @@ impl Engine {
     pub fn apply(&mut self, cmd: Command, now: Millis) -> (Reply, Vec<Event>) {
         let mut ev = Vec::new();
         let cmd_is_tick = matches!(cmd, Command::Tick);
+        let sweep = cmd_is_tick && self.sweep_due(now);
         let reply = match cmd {
             Command::Acquire {
                 key,
@@ -674,10 +687,13 @@ impl Engine {
             Command::Leave { key, token } => self.leave(&key, token, now, &mut ev),
             Command::Delegate { key, token, to } => self.delegate(&key, token, to, now, &mut ev),
             Command::Tick => {
-                self.tick(now, &mut ev);
+                self.tick(now, sweep, &mut ev);
                 Reply::Ok
             }
         };
+        if !cmd_is_tick {
+            self.note_due(&reply, &ev);
+        }
         let max = self.config.event_queue_max;
         if max > 0 {
             for e in &mut ev {
@@ -687,10 +703,32 @@ impl Engine {
             }
         }
         self.stamp(&mut ev, now);
-        if cmd_is_tick {
+        if sweep {
             self.purge_streams(now);
         }
         (reply, ev)
+    }
+
+    fn sweep_due(&mut self, now: Millis) -> bool {
+        let due = self.records.len() <= SWEEP_ALWAYS_BELOW
+            || now.saturating_sub(self.last_sweep) >= SWEEP_MS;
+        if due {
+            self.last_sweep = now;
+        }
+        due
+    }
+
+    /// Every new lease or viewer expiry arrives in the reply or in a `granted` / `reverted` event; a renewal only
+    /// moves one later, so keeping the earliest of the new ones is a valid lower bound.
+    fn note_due(&mut self, reply: &Reply, ev: &[Event]) {
+        if let Reply::Owner { expires_at, .. } | Reply::Viewer { expires_at, .. } = reply {
+            self.next_due = self.next_due.min(*expires_at);
+        }
+        for e in ev {
+            if let Event::Granted { expires_at, .. } | Event::Reverted { expires_at, .. } = e {
+                self.next_due = self.next_due.min(*expires_at);
+            }
+        }
     }
 
     /// Assign per-key seqs in emission order and log `changed` events.
@@ -1072,42 +1110,53 @@ impl Engine {
         Reply::Ok
     }
 
-    fn tick(&mut self, now: Millis, ev: &mut Vec<Event>) {
-        let lapsed: Vec<(String, Token, EndReason)> = self
-            .records
-            .iter()
-            .filter_map(|(k, r)| {
-                let o = r.owner.as_ref()?;
-                (o.expires_at <= now).then(|| {
-                    let reason = if o.acked {
-                        EndReason::Expired
+    fn tick(&mut self, now: Millis, sweep: bool, ev: &mut Vec<Event>) {
+        if now >= self.next_due {
+            let mut lapsed: Vec<(String, Token, EndReason)> = Vec::new();
+            let mut stale: Vec<(String, Token)> = Vec::new();
+            let mut next = Millis::MAX;
+            for (k, r) in &self.records {
+                if let Some(o) = &r.owner {
+                    if o.expires_at <= now {
+                        let reason = if o.acked {
+                            EndReason::Expired
+                        } else {
+                            EndReason::NotAcked
+                        };
+                        lapsed.push((k.clone(), o.token, reason));
                     } else {
-                        EndReason::NotAcked
-                    };
-                    (k.clone(), o.token, reason)
-                })
-            })
-            .collect();
-        for (key, token, reason) in lapsed {
-            self.end(&key, token, reason, now, ev);
+                        next = next.min(o.expires_at);
+                    }
+                }
+                for v in &r.viewers {
+                    if v.expires_at <= now {
+                        stale.push((k.clone(), v.token));
+                    } else {
+                        next = next.min(v.expires_at);
+                    }
+                }
+            }
+            let from = ev.len();
+            for (key, token, reason) in lapsed {
+                self.end(&key, token, reason, now, ev);
+            }
+            for (key, token) in stale {
+                self.end(&key, token, EndReason::Expired, now, ev);
+            }
+            // Ending an owner may have promoted a waiter or reverted a delegation: those leases are new.
+            for e in &ev[from..] {
+                if let Event::Granted { expires_at, .. } | Event::Reverted { expires_at, .. } = e {
+                    next = next.min(*expires_at);
+                }
+            }
+            self.next_due = next;
         }
-        let stale: Vec<(String, Token)> = self
-            .records
-            .iter()
-            .flat_map(|(k, r)| {
-                r.viewers
-                    .iter()
-                    .filter(|v| v.expires_at <= now)
-                    .map(|v| (k.clone(), v.token))
-            })
-            .collect();
-        for (key, token) in stale {
-            self.end(&key, token, EndReason::Expired, now, ev);
+        if sweep {
+            self.age_queues(now, ev);
+            self.records.retain(|_, r| !r.is_empty());
+            let ttl = self.config.outcome_ttl_ms;
+            self.outcomes.retain(|_, o| now.saturating_sub(o.at) < ttl);
         }
-        self.age_queues(now, ev);
-        self.records.retain(|_, r| !r.is_empty());
-        let ttl = self.config.outcome_ttl_ms;
-        self.outcomes.retain(|_, o| now.saturating_sub(o.at) < ttl);
     }
 
     /// Report the moment a waiter ages to `High`. Ordering itself checks the
