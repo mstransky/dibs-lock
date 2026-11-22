@@ -3,9 +3,9 @@
 A small notes app where people, AI agents and jobs edit the same note. The
 backend is Express in TypeScript, the frontend is React, and `dibsd` runs on the
 same server as the backend (a sidecar, not a separate Dibs cluster). The backend
-code below was type-checked and run against a real `dibsd` (claim, 423 for
-another actor, write, stale version 409, release, write by an agent). The React
-code and the deploy files were not run.
+code below was type-checked and run against a real `dibsd` (claim, who-has-it,
+423 for another actor, write, stale version 409, release, write by an agent). The
+React code was type-checked only, and the deploy files were not run.
 
 What you get:
 
@@ -16,7 +16,8 @@ What you get:
 - The person's save is never refused because someone else got in first, and a
   stale version is still refused by your own version check (Dibs does not
   replace it).
-- The page shows "Bob (agent) is editing" without any extra service.
+- The page shows "Bob (autonomous) is editing" with a coloured frame, without any
+  extra service, and all of it comes from one React wrapper (`withDibs`).
 
 ## How the pieces sit
 
@@ -66,6 +67,7 @@ check, same frontend. An agent or a job that hits a busy note now waits up to
 
 +  try {
 +    await dibs.hold(`note/${id}`, { actor: (req as any).actor as Actor, waitTimeout: 10 }, () => {
++      if (req.socket.destroyed) return;     // the caller hung up while queued: do not write for nobody
        const cur = notes.get(id) ?? { text: "", version: 0 };
        if (cur.version !== sent) return res.status(409).json({ error: "stale", version: cur.version });   // unchanged
        const next = { text: String(req.body.text ?? ""), version: cur.version + 1 };
@@ -102,16 +104,37 @@ What each added piece is for:
 That is the whole change for agents and jobs. For a person with a form open
 for a minute, the hold has to outlive one request, which is step 2.
 
+### How long can a caller wait in the queue?
+
+In this example an agent's or job's request **stays open** while it waits: the
+Express handler is suspended inside `dibs.hold(...)`, and behind it the SDK has
+a queued claim at Dibs that it renews for you (every window/3) so Dibs does not
+drop it. A queued caller therefore costs one open HTTP request and one queue
+slot, not a thread. What ends the wait:
+
+| Ends the wait | What the caller sees |
+|---|---|
+| It reaches the front of the line | The write runs (a normal `200`, or your `409`). |
+| `waitTimeout` (10 s here) | `DibsWaitTimeout`, which the example turns into `423`. The SDK tells Dibs to `leave`, so no ghost stays in the line. |
+| The line is full (`--max-queue`) | An immediate `queue_full` error. |
+| The app server dies or loses its connection to Dibs | The renewals stop and Dibs drops the queued claim (it never grants to someone who is gone). |
+| The browser, nginx or a load balancer gives up (nginx `proxy_read_timeout` is 60 s by default) | The caller hangs up, but the handler is still waiting. The `req.socket.destroyed` check makes it skip the write when its turn comes. Without that check it writes for a caller who left (tested: the "ghost" write happens). |
+
+Dibs itself puts no limit on the wait. The SDK waits forever if you pass no
+`waitTimeout`, so always set one that is shorter than your proxy timeout. For a
+person who may need to wait for minutes, do not hold an HTTP request open at
+all: use `queue: false` (as the claim route does), show who has it, and let
+them retry or be notified.
+
 ### Step 2: edit sessions (a person claims the note while the form is open)
 
 The rest of this page is that version. Compared with step 1:
 
-- the backend gets two routes (`POST /claim`, which doubles as the keep-alive,
-  and `POST /release`), a small `sessions` map that keeps one Dibs hold per
-  (person, note), and a 5-second sweep that releases sessions whose tab went
-  quiet;
-- `GET` also returns **who** holds the note (`dibs.status`), so the page can
-  show it;
+- the backend gets `POST /claim` (it starts the claim and doubles as the
+  keep-alive), `POST /release`, and `GET /claim` (who has the note), plus a small
+  `sessions` map that keeps one Dibs hold per (person, note) and a 5-second
+  sweep that releases sessions whose tab went quiet. `GET /notes/:id` is
+  untouched, so reading a note never depends on Dibs;
 - `PUT` from someone in a session reuses their hold; everyone else does what
   step 1 does.
 
@@ -138,6 +161,7 @@ sequenceDiagram
     B-->>G: 200 or 409
 ```
 
+
 (In step 1 as written, Bob gives up with `423` after 10 seconds if Alice is still
 editing; raise `waitTimeout` for jobs that can wait longer.)
 
@@ -146,45 +170,87 @@ sweep releases the hold after 30 seconds, and Bob goes next. If the backend
 itself dies, the connection to `dibsd` drops and the hold ends within its
 15-second window.
 
-The frontend changes are all in `useNote.ts` and `Note.tsx`:
+On the React side everything Dibs-related lives in **one wrapper**, so a screen
+stays a plain screen. The screen only gains three optional props (`canEdit`,
+`onStartEdit`, `onEndEdit`; type `EditGate`), and `withDibs` fills them in:
+
+```tsx
+const NoteWithDibs = withDibs(Note);          // App.tsx: the only line that mentions Dibs
+<NoteWithDibs id="1" />                       // instead of <Note id="1" />
+```
+
+`withDibs` (in `withDibs.tsx`) owns the claim, the 3-second "who has it" check,
+the 10-second keep-alive, the release on close, and the banner and border
+styling (`dibs.css`). Delete the one line and the app is the plain app again.
+
+What the plain `useNote.ts` and `Note.tsx` gain to be wrappable (nothing else
+in them changes):
 
 ```diff
+@@ -1,10 +1,10 @@
  // web/src/useNote.ts
--type Loaded = { text: string; version: number };
-+export type Claim = { by: string; kind: string } | null;
-+type Loaded = { text: string; version: number; claim: Claim };      // the backend now says who has it
- ...
--  useEffect(() => { void load(); }, [load]);
-+  // Show who is editing: poll every 3 s while not editing.
-+  useEffect(() => { void load(); if (editing) return; const t = setInterval(load, 3000); return () => clearInterval(t); }, [load, editing]);
-+  // While editing, ping /claim every 10 s; if it fails the person lost the note.
-+  useEffect(() => { /* setInterval(POST /claim, 10_000) + sendBeacon(/release) on pagehide */ }, [editing, id]);
-
+ import { useCallback, useEffect, useRef, useState } from "react";
+-import { call } from "./api";
++import { call, EditGate } from "./api";
+ 
+ type Loaded = { text: string; version: number };
+ 
+-export function useNote(id: string) {
++export function useNote(id: string, gate: EditGate = {}) {
+   const [note, setNote] = useState<Loaded | null>(null);
+   const [editing, setEditing] = useState(false);
+   const [message, setMessage] = useState("");
+@@ -19,6 +19,7 @@
+   useEffect(() => { void load(); }, [load]);
+ 
    const startEditing = async () => {
-+    const r = await call("POST", `/api/notes/${id}/claim`);                    // ask for the note first
-+    if (r.status === 423) { setMessage(`${r.body.owner.id} (${r.body.owner.kind}) is editing this note.`); await load(); return; }
-+    if (r.status !== 200) { setMessage("Editing is unavailable right now. Try again shortly."); return; }
-     await load();
- ...
++    if (gate.onStartEdit && !(await gate.onStartEdit())) return;
+     const fresh = await load();
+     seen.current = fresh?.version ?? 0;
+     setMessage("");
+@@ -27,11 +28,11 @@
+ 
    const save = async (text: string) => {
-     ...
+     const r = await call("PUT", `/api/notes/${id}`, { text }, { "if-match": `"${seen.current}"` });
 -    if (r.status === 200) { setNote(r.body); setEditing(false); setMessage("Saved."); }
-+    if (r.status === 200) { setNote({ ...r.body, claim: null }); setEditing(false); await call("POST", `/api/notes/${id}/release`); await load(); setMessage("Saved."); }
++    if (r.status === 200) { setNote(r.body); setEditing(false); setMessage("Saved."); gate.onEndEdit?.(); }
      else if (r.status === 409) setMessage("The note changed under you. Reload it and redo your edit.");
-+    else if (r.status === 423) setMessage(`${r.body.owner.id} is editing this note.`);
- ...
+     else setMessage("Could not save. Nothing was lost on screen; try again.");
+   };
+ 
 -  const cancel = () => setEditing(false);
-+  const cancel = async () => { setEditing(false); await call("POST", `/api/notes/${id}/release`); await load(); };
-
- // web/src/Note.tsx
-+  const someoneElse = note.claim && !editing;
-   return (
-     <section>
-+      {someoneElse && <p role="status">🔒 {note.claim!.by} ({note.claim!.kind}) is editing this note.</p>}
- ...
--          <button onClick={...}>Edit</button>
-+          <button disabled={!!someoneElse} onClick={...}>Edit</button>
++  const cancel = () => { setEditing(false); gate.onEndEdit?.(); };
+   return { note, editing, message, startEditing, save, cancel };
+ }
 ```
+
+```diff
+@@ -1,9 +1,10 @@
+ // web/src/Note.tsx
+ import { useState } from "react";
++import { EditGate } from "./api";
+ import { useNote } from "./useNote";
+ 
+-export function Note({ id }: { id: string }) {
+-  const { note, editing, message, startEditing, save, cancel } = useNote(id);
++export function Note({ id, canEdit = true, onStartEdit, onEndEdit }: { id: string } & EditGate) {
++  const { note, editing, message, startEditing, save, cancel } = useNote(id, { onStartEdit, onEndEdit });
+   const [draft, setDraft] = useState("");
+   if (!note) return <p>Loading…</p>;
+ 
+@@ -18,7 +19,7 @@
+       ) : (
+         <>
+           <pre>{note.text || "(empty)"}</pre>
+-          <button onClick={async () => { setDraft(note.text); await startEditing(); }}>Edit</button>
++          <button disabled={!canEdit} onClick={async () => { setDraft(note.text); await startEditing(); }}>Edit</button>
+         </>
+       )}
+     </section>
+```
+
+Without the wrapper those props are simply not passed: `canEdit` defaults to
+`true` and the two callbacks do not exist, so the screen works as before.
 
 The full files follow.
 
@@ -223,6 +289,11 @@ app.use((req: Request, _res: Response, next: NextFunction) => {
 });
 const actorOf = (req: Request) => (req as any).actor as Actor;
 
+app.get("/api/notes/:id", (req, res) => {
+  const note = notes.get(req.params.id) ?? { text: "", version: 0 };
+  res.json({ id: req.params.id, ...note });
+});
+
 async function main() {
   const dibs = await connect(); // $DIBS_ENDPOINT, else 127.0.0.1:7878; fails at startup if Dibs is not there
 
@@ -249,15 +320,12 @@ async function main() {
     throw e;
   };
 
-  // ---- read: the note and who is editing it. Reads keep working when Dibs is down. ----
-  app.get("/api/notes/:id", async (req, res) => {
-    const note = notes.get(req.params.id) ?? { text: "", version: 0 };
-    let claim: { by: string; kind: string } | null = null;
+  // ---- who is editing right now. Separate from the note, so reading a note never needs Dibs. ----
+  app.get("/api/notes/:id/claim", async (req, res) => {
     try {
       const rec = await dibs.status(`note/${req.params.id}`);
-      if (rec?.owner) claim = { by: rec.owner.actor.id, kind: rec.owner.actor.kind };
-    } catch { /* Dibs down: show the note without the "who" */ }
-    res.json({ id: req.params.id, ...note, claim });
+      res.json({ claim: rec?.owner ? { by: rec.owner.actor.id, kind: rec.owner.actor.kind } : null });
+    } catch (e) { refuse(res, e); }
   });
 
   // ---- start (or keep alive) an edit session ----
@@ -305,6 +373,7 @@ async function main() {
         write();
       } else {                                   // an agent or a job: hold it for this one write, wait up to 10 s in line
         await dibs.hold(`note/${id}`, { actor, window: 10, waitTimeout: 10 }, async (lease) => {
+          if (req.socket.destroyed) return;                    // the caller hung up while queued: do not write for nobody
           if (lease.isLost) { res.status(409).json({ error: "hold ended; retry" }); return; }
           write();
           lease.report(notes.get(id)!.version, ["text"]);
@@ -337,16 +406,17 @@ Notes on the choices:
 npm create vite@latest web -- --template react-ts
 ```
 
-```tsx
-// FILE: web/src/useNote.ts
-import { useCallback, useEffect, useRef, useState } from "react";
+Five files in `web/src`. The first two are the plain app (with the optional
+`EditGate` props from step 2), `withDibs.tsx` and `dibs.css` are everything
+Dibs, and `App.tsx` joins them.
 
-export type Claim = { by: string; kind: string } | null;
-type Loaded = { text: string; version: number; claim: Claim };
+**`api.ts`**: fetch helper and the `EditGate` type (shared by both worlds).
 
+```ts
+// web/src/api.ts
 const who = { "x-user": "alice", "x-user-kind": "human" }; // replace with your real session; the backend must not trust these
 
-async function call(method: string, path: string, body?: unknown, headers: Record<string, string> = {}) {
+export async function call(method: string, path: string, body?: unknown, headers: Record<string, string> = {}) {
   const r = await fetch(path, {
     method,
     headers: { "content-type": "application/json", ...who, ...headers },
@@ -355,7 +425,24 @@ async function call(method: string, path: string, body?: unknown, headers: Recor
   return { status: r.status, body: await r.json().catch(() => null) };
 }
 
-export function useNote(id: string) {
+/** What a screen offers so withDibs can wrap it. All optional: without the wrapper the screen behaves as before. */
+export type EditGate = {
+  canEdit?: boolean;                        // false while someone else is editing
+  onStartEdit?: () => Promise<boolean>;     // false: the claim was refused, do not open the editor
+  onEndEdit?: () => void;                   // after save or cancel
+};
+```
+
+**`useNote.ts`**: load, edit, save with the version check.
+
+```ts
+// web/src/useNote.ts
+import { useCallback, useEffect, useRef, useState } from "react";
+import { call, EditGate } from "./api";
+
+type Loaded = { text: string; version: number };
+
+export function useNote(id: string, gate: EditGate = {}) {
   const [note, setNote] = useState<Loaded | null>(null);
   const [editing, setEditing] = useState(false);
   const [message, setMessage] = useState("");
@@ -364,65 +451,46 @@ export function useNote(id: string) {
   const load = useCallback(async () => {
     const r = await call("GET", `/api/notes/${id}`);
     if (r.status === 200) setNote(r.body);
+    return r.status === 200 ? (r.body as Loaded) : null;
   }, [id]);
 
-  // Show who is editing: poll every 3 s while not editing.
-  useEffect(() => {
-    void load();
-    if (editing) return;
-    const t = setInterval(load, 3000);
-    return () => clearInterval(t);
-  }, [load, editing]);
-
-  // While editing, ping the claim every 10 s; the backend lets go if the pings stop (closed tab, crashed browser).
-  useEffect(() => {
-    if (!editing) return;
-    const t = setInterval(async () => {
-      const r = await call("POST", `/api/notes/${id}/claim`);
-      if (r.status !== 200) { setEditing(false); setMessage("You lost this note."); }
-    }, 10_000);
-    const bye = () => navigator.sendBeacon?.(`/api/notes/${id}/release`); // best effort; the 30 s timeout covers the rest
-    window.addEventListener("pagehide", bye);
-    return () => { clearInterval(t); window.removeEventListener("pagehide", bye); };
-  }, [editing, id]);
+  useEffect(() => { void load(); }, [load]);
 
   const startEditing = async () => {
-    const r = await call("POST", `/api/notes/${id}/claim`);
-    if (r.status === 423) { setMessage(`${r.body.owner.id} (${r.body.owner.kind}) is editing this note.`); await load(); return; }
-    if (r.status !== 200) { setMessage("Editing is unavailable right now. Try again shortly."); return; }
-    await load();
-    seen.current = note?.version ?? 0;
+    if (gate.onStartEdit && !(await gate.onStartEdit())) return;
+    const fresh = await load();
+    seen.current = fresh?.version ?? 0;
     setMessage("");
     setEditing(true);
   };
 
   const save = async (text: string) => {
     const r = await call("PUT", `/api/notes/${id}`, { text }, { "if-match": `"${seen.current}"` });
-    if (r.status === 200) { setNote({ ...r.body, claim: null }); setEditing(false); await call("POST", `/api/notes/${id}/release`); await load(); setMessage("Saved."); }
+    if (r.status === 200) { setNote(r.body); setEditing(false); setMessage("Saved."); gate.onEndEdit?.(); }
     else if (r.status === 409) setMessage("The note changed under you. Reload it and redo your edit.");
-    else if (r.status === 423) setMessage(`${r.body.owner.id} is editing this note.`);
     else setMessage("Could not save. Nothing was lost on screen; try again.");
   };
 
-  const cancel = async () => { setEditing(false); await call("POST", `/api/notes/${id}/release`); await load(); };
+  const cancel = () => { setEditing(false); gate.onEndEdit?.(); };
   return { note, editing, message, startEditing, save, cancel };
 }
 ```
 
+**`Note.tsx`**: the screen. It does not import anything from Dibs.
+
 ```tsx
-// FILE: web/src/Note.tsx
+// web/src/Note.tsx
 import { useState } from "react";
+import { EditGate } from "./api";
 import { useNote } from "./useNote";
 
-export function Note({ id }: { id: string }) {
-  const { note, editing, message, startEditing, save, cancel } = useNote(id);
+export function Note({ id, canEdit = true, onStartEdit, onEndEdit }: { id: string } & EditGate) {
+  const { note, editing, message, startEditing, save, cancel } = useNote(id, { onStartEdit, onEndEdit });
   const [draft, setDraft] = useState("");
   if (!note) return <p>Loading…</p>;
 
-  const someoneElse = note.claim && !editing;
   return (
     <section>
-      {someoneElse && <p role="status">🔒 {note.claim!.by} ({note.claim!.kind}) is editing this note.</p>}
       {message && <p role="alert">{message}</p>}
       {editing ? (
         <>
@@ -432,11 +500,109 @@ export function Note({ id }: { id: string }) {
       ) : (
         <>
           <pre>{note.text || "(empty)"}</pre>
-          <button disabled={!!someoneElse} onClick={async () => { setDraft(note.text); await startEditing(); }}>Edit</button>
+          <button disabled={!canEdit} onClick={async () => { setDraft(note.text); await startEditing(); }}>Edit</button>
         </>
       )}
     </section>
   );
+}
+```
+
+**`withDibs.tsx`**: the wrapper (HOC). All Dibs behaviour in the browser.
+
+```tsx
+// web/src/withDibs.tsx: the only place in the frontend that knows about Dibs
+import { ComponentType, useCallback, useEffect, useState } from "react";
+import { call, EditGate } from "./api";
+import "./dibs.css";
+
+type Claim = { by: string; kind: string } | null;
+
+/** Wrap any screen that takes `{ id }` and the EditGate props: `const NoteWithDibs = withDibs(Note);` */
+export function withDibs<P extends { id: string }>(Inner: ComponentType<P & EditGate>): ComponentType<P> {
+  return function WithDibs(props: P) {
+    const { id } = props;
+    const [claim, setClaim] = useState<Claim>(null);   // who has the note right now
+    const [mine, setMine] = useState(false);           // true while this tab is the editor
+    const [notice, setNotice] = useState("");
+
+    const refresh = useCallback(async () => {
+      const r = await call("GET", `/api/notes/${id}/claim`);
+      if (r.status === 200) setClaim(r.body.claim);
+    }, [id]);
+
+    // Not editing: look every 3 s for who has it.
+    useEffect(() => {
+      if (mine) return;
+      void refresh();
+      const t = setInterval(refresh, 3000);
+      return () => clearInterval(t);
+    }, [mine, refresh]);
+
+    // Editing: ping every 10 s so the backend keeps the claim; closing the tab stops the pings and the claim frees itself.
+    useEffect(() => {
+      if (!mine) return;
+      const t = setInterval(async () => {
+        const r = await call("POST", `/api/notes/${id}/claim`);
+        if (r.status !== 200) setNotice("Your claim ended. Saving may be refused: copy your text before reloading.");
+      }, 10_000);
+      const bye = () => navigator.sendBeacon?.(`/api/notes/${id}/release`); // best effort
+      window.addEventListener("pagehide", bye);
+      return () => { clearInterval(t); window.removeEventListener("pagehide", bye); };
+    }, [mine, id]);
+
+    const onStartEdit = async () => {
+      const r = await call("POST", `/api/notes/${id}/claim`);
+      if (r.status === 423) { setNotice(`${r.body.owner.id} (${r.body.owner.kind}) is editing this note.`); await refresh(); return false; }
+      if (r.status !== 200) { setNotice("Editing is unavailable right now. Try again shortly."); return false; }
+      setNotice("");
+      setMine(true);
+      return true;
+    };
+
+    const onEndEdit = () => {
+      setMine(false);
+      void call("POST", `/api/notes/${id}/release`).then(refresh);
+    };
+
+    const locked = !!claim && !mine;
+    return (
+      <div className={`dibs-frame ${locked ? "dibs-locked" : mine ? "dibs-mine" : ""}`}>
+        {locked && <p className="dibs-banner" role="status">{claim!.by} ({claim!.kind}) is editing this note.</p>}
+        {mine && <p className="dibs-banner" role="status">You are editing. Others wait until you save or cancel.</p>}
+        {notice && <p className="dibs-notice" role="alert">{notice}</p>}
+        <Inner {...props} canEdit={!locked} onStartEdit={onStartEdit} onEndEdit={onEndEdit} />
+      </div>
+    );
+  };
+}
+```
+
+**`dibs.css`**: the styling that comes with it (green frame while you edit, red while someone else does).
+
+```css
+/* web/src/dibs.css: all Dibs styling in one place */
+.dibs-frame { border: 2px solid transparent; border-radius: 10px; padding: 12px; transition: border-color .2s, background .2s; }
+.dibs-frame.dibs-mine { border-color: #15803d; background: #f0fdf4; }
+.dibs-frame.dibs-locked { border-color: #b91c1c; background: #fef2f2; }
+.dibs-banner { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
+.dibs-locked .dibs-banner { color: #991b1b; }
+.dibs-mine .dibs-banner { color: #166534; }
+.dibs-notice { margin: 0 0 8px; color: #92400e; font-size: 14px; }
+.dibs-frame button:disabled { opacity: .5; cursor: not-allowed; }
+```
+
+**`App.tsx`**: one wrapper, one line.
+
+```tsx
+// web/src/App.tsx
+import { Note } from "./Note";
+import { withDibs } from "./withDibs";
+
+const NoteWithDibs = withDibs(Note);   // remove this line and render <Note id="1" /> to go back to the plain app
+
+export default function App() {
+  return <NoteWithDibs id="1" />;
 }
 ```
 
@@ -526,6 +692,6 @@ curl -s -XPUT  -H 'x-user: alice' -H 'if-match: "0"' -H 'content-type: applicati
 - If Dibs is down the backend answers `503` for writes and still serves reads
   (and the notes without the "who is editing" line). That is the fail-closed
   default; see [ADR 0009](decisions/) for per-actor exceptions.
-- Browsers poll `GET` every 3 seconds here for simplicity. For push updates,
+- Browsers poll `GET /claim` every 3 seconds here for simplicity. For push updates,
   add a WebSocket on the backend that forwards Dibs events (`observe`, in the
   .NET client today, not yet in the TypeScript one).
