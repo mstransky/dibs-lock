@@ -38,12 +38,18 @@ What this says:
   `queue_changed` carries the whole promotion-order queue. With N waiters that is O(N) events of O(N) size per
   hand-off (the bench counts about 79 events received per cycle at 20 clients and about 410-650 at 200).
 
-## Experiment (not merged): cap `queue` in `queue_changed` at 20 entries
+## `--event-queue-max` (hot key, 200 clients)
 
-Keeping `depth` as the full count and sending only the first 20 entries of `queue` took the 200-client hot key from
-79-90 to 245 cycles/s, and its release p99 from 58 ms to 6 ms. 20 clients did not change. The remaining cost is the N
-events per hand-off themselves. This changes the protocol (a client that wants the full line would call `status`), so
-it is a decision, not a tune-up; it is listed in the roadmap.
+| cap | cycles/s | release p99 (µs) | events per cycle |
+|---|---:|---:|---:|
+| none (baseline) | 79-90 | 58,316 | 407-426 |
+| 100 (default) | 108 | 14,804 | 532 |
+| 20 | 273 | 6,291 | 608 |
+
+Capping the `queue` array in `queue_changed` (`depth` stays the full count) helps in proportion to how much it cuts.
+With 20 clients it changes nothing, as the line is shorter than the cap. The events per cycle do not fall: the
+remaining cost is that every hand-off still sends `ended`, `granted` and `queue_changed` to every waiter.
+Runs vary by about 30% on a laptop, so read these as an order of magnitude.
 
 ## Not measured yet
 
