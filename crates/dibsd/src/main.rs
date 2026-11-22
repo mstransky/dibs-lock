@@ -110,12 +110,13 @@ fn parse_opts() -> Result<Opts, String> {
             "--policy" => o.policy = Some(val()?.into()),
             "--outcome-ttl-ms" => o.config.outcome_ttl_ms = num(val()?)?,
             "--max-queue" => o.config.max_queue = num(val()?)? as usize,
+            "--event-queue-max" => o.config.event_queue_max = num(val()?)? as usize,
             "--change-log-len" => o.config.change_log_len = num(val()?)? as usize,
             "--change-log-ttl-ms" => o.config.change_log_ttl_ms = num(val()?)?,
             "-h" | "--help" => {
                 println!(
                     "dibsd [--dev [--manual-clock]] [--listen ADDR] [--data DIR] [--tick-ms N] [--snapshot-ms N]\n      \
-                     [--cutin-cap-ms N] [--outcome-ttl-ms N] [--max-queue N]\n      \
+                     [--cutin-cap-ms N] [--outcome-ttl-ms N] [--max-queue N] [--event-queue-max N]\n      \
                      [--change-log-len N] [--change-log-ttl-ms N]\n      \
                      [--age-to-high-ms N] [--policy FILE] [--admin-listen ADDR] [--audit-log FILE|-]\n      \
                      [--node-id N --peers ID=PEER@CLIENT,... --data DIR [--no-flush]]"

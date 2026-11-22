@@ -1193,6 +1193,36 @@ fn aging_engine(age: Millis) -> Engine {
 }
 
 #[test]
+fn queue_changed_carries_at_most_event_queue_max_entries_but_the_full_depth() {
+    let mut e = Engine::new(Config {
+        event_queue_max: 2,
+        ..Config::default()
+    });
+    normal(&mut e, "owner", WorkClass::Long, 0);
+    let mut last = Vec::new();
+    for n in 0..4 {
+        let (_, ev) = e.apply(
+            Command::Acquire {
+                wait: true,
+                key: K.into(),
+                actor: actor(&format!("w{n}"), ActorKind::Human),
+                class: WorkClass::Long,
+                urgency: Urgency::Normal,
+                window_ms: 60_000,
+                intent: None,
+            },
+            1 + n,
+        );
+        last = ev;
+    }
+    assert!(last.iter().any(|x| matches!(
+        x,
+        Event::QueueChanged { depth: 4, queue, .. } if queue.len() == 2
+    )));
+    assert_eq!(order(&e, 10).len(), 4);
+}
+
+#[test]
 fn aged_long_waiter_outranks_fresh_short_waiter() {
     let mut e = aging_engine(1_000);
     let a = normal(&mut e, "alice", WorkClass::Long, 0);

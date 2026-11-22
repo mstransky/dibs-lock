@@ -79,7 +79,7 @@ no-op (`ok`, no events) when the urgency is unchanged.
 
 `status.queue[]` is the projected order: `{token, actor, class, urgency,
 effective, why}` with `why` ∈ `urgent` · `aged` · `cut_in` · `fifo`. The same
-shape is in `queue_changed.queue`. `queued.position` is the rank in that order, 1-based (1 = next in line).
+shape is in `queue_changed.queue`, which is cut to the first `--event-queue-max` entries (default 100, 0 = no cap) while `depth` stays the full count; `status` always returns the whole line. `queued.position` is the rank in that order, 1-based (1 = next in line).
 A `queue_changed` is also sent when a waiter ages (`bypassed_by.why = aged`)
 and, without `bypassed_by`, to every waiting key under a prefix whose policy
 changed.

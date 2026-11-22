@@ -237,6 +237,8 @@ pub struct Config {
     pub change_log_ttl_ms: Millis,
     /// Waiting time after which a `Normal` waiter counts as `High`; 0 disables.
     pub age_to_high_ms: Millis,
+    /// Max entries in `queue_changed.queue` (`depth` stays the full count); 0 = no cap.
+    pub event_queue_max: usize,
 }
 
 impl Default for Config {
@@ -248,6 +250,7 @@ impl Default for Config {
             change_log_len: 64,
             change_log_ttl_ms: 10 * 60_000,
             age_to_high_ms: 5 * 60_000,
+            event_queue_max: 100,
         }
     }
 }
@@ -675,6 +678,14 @@ impl Engine {
                 Reply::Ok
             }
         };
+        let max = self.config.event_queue_max;
+        if max > 0 {
+            for e in &mut ev {
+                if let Event::QueueChanged { queue, .. } = e {
+                    queue.truncate(max);
+                }
+            }
+        }
         self.stamp(&mut ev, now);
         if cmd_is_tick {
             self.purge_streams(now);
