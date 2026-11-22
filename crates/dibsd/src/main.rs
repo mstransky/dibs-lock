@@ -18,6 +18,7 @@ use dibs_raft::{
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -40,6 +41,9 @@ struct Limits {
     max_subscriptions: usize,
     /// Close a connection that sends nothing for this long; 0 = never.
     idle_timeout_ms: u64,
+    /// Bytes the server may hold for one connection that is not reading; past it the connection is closed.
+    /// 0 = no limit.
+    max_outbound_bytes: usize,
 }
 
 impl Default for Limits {
@@ -49,6 +53,7 @@ impl Default for Limits {
             max_status_keys: 1_000,
             max_subscriptions: 10_000,
             idle_timeout_ms: 0,
+            max_outbound_bytes: 16 << 20,
         }
     }
 }
@@ -139,6 +144,7 @@ fn parse_opts() -> Result<Opts, String> {
             "--max-line-bytes" => o.limits.max_line_bytes = num(val()?)?.max(1) as usize,
             "--max-status-keys" => o.limits.max_status_keys = num(val()?)? as usize,
             "--max-subscriptions" => o.limits.max_subscriptions = num(val()?)? as usize,
+            "--max-outbound-bytes" => o.limits.max_outbound_bytes = num(val()?)? as usize,
             "--idle-timeout-ms" => o.limits.idle_timeout_ms = num(val()?)?,
             "--max-window-ms" => o.config.max_window_ms = num(val()?)?,
             "--event-queue-max" => o.config.event_queue_max = num(val()?)? as usize,
@@ -148,7 +154,7 @@ fn parse_opts() -> Result<Opts, String> {
                 println!(
                     "dibsd [--dev [--manual-clock]] [--listen ADDR] [--data DIR] [--tick-ms N] [--snapshot-ms N]\n      \
                      [--cutin-cap-ms N] [--outcome-ttl-ms N] [--max-queue N] [--event-queue-max N]\n      \
-                     [--max-window-ms N] [--max-line-bytes N] [--max-status-keys N] [--max-subscriptions N] [--idle-timeout-ms N]\n      \
+                     [--max-window-ms N] [--max-line-bytes N] [--max-status-keys N] [--max-subscriptions N] [--max-outbound-bytes N] [--idle-timeout-ms N]\n      \
                      [--change-log-len N] [--change-log-ttl-ms N]\n      \
                      [--age-to-high-ms N] [--policy FILE] [--admin-listen ADDR] [--audit-log FILE|-]\n      \
                      [--node-id N --peers ID=PEER@CLIENT,... --data DIR [--no-flush]]"
@@ -195,11 +201,42 @@ fn now_ms() -> Millis {
         .unwrap_or(0)
 }
 
+/// The queue of lines waiting to be written to one client, with a bound on its size in bytes. A client that stops
+/// reading would otherwise make the server hold every event for it, without limit.
+#[derive(Clone)]
+struct Outbox {
+    tx: UnboundedSender<String>,
+    /// Bytes queued and not yet taken by the writer.
+    queued: Arc<AtomicUsize>,
+    /// 0 = no limit.
+    max: usize,
+    /// Set once the limit was passed; the connection is being closed.
+    overflowed: Arc<AtomicBool>,
+    kick: Arc<tokio::sync::Notify>,
+}
+
+impl Outbox {
+    /// Queue a line. `false` if it was dropped because the client is too far behind (the connection is closed).
+    fn send(&self, line: String) -> bool {
+        if self.overflowed.load(Ordering::Relaxed) {
+            return false;
+        }
+        let now = self.queued.fetch_add(line.len() + 1, Ordering::Relaxed) + line.len() + 1;
+        if self.max > 0 && now > self.max {
+            if !self.overflowed.swap(true, Ordering::Relaxed) {
+                self.kick.notify_one();
+            }
+            return false;
+        }
+        self.tx.send(line).is_ok()
+    }
+}
+
 /// One command on its way into the Raft log, in the order the hub saw it.
 struct Proposal {
     req: Request,
     /// Where to send an error if the log refuses it.
-    reply: Option<(UnboundedSender<String>, Value)>,
+    reply: Option<(Outbox, Value)>,
 }
 
 struct Cluster {
@@ -325,7 +362,7 @@ struct Hub {
     manual: Option<Millis>,
     dirty: bool,
     next_conn: ConnId,
-    conns: HashMap<ConnId, UnboundedSender<String>>,
+    conns: HashMap<ConnId, Outbox>,
     /// Wakes a connection's reader so the server can close it.
     kick: HashMap<ConnId, Arc<tokio::sync::Notify>>,
     subs: HashMap<String, HashSet<ConnId>>,
@@ -740,19 +777,29 @@ async fn serve_conn(hub: Arc<Mutex<Hub>>, stream: TcpStream) {
     let (rd, mut wr) = stream.into_split();
     let (tx, mut rx) = unbounded_channel::<String>();
     let kick = Arc::new(tokio::sync::Notify::new());
-    let (conn, limits) = {
+    let queued = Arc::new(AtomicUsize::new(0));
+    let (conn, limits, out) = {
         let mut h = hub.lock().unwrap();
         h.next_conn += 1;
         let id = h.next_conn;
-        h.conns.insert(id, tx.clone());
+        let out = Outbox {
+            tx,
+            queued: queued.clone(),
+            max: h.limits.max_outbound_bytes,
+            overflowed: Arc::new(AtomicBool::new(false)),
+            kick: kick.clone(),
+        };
+        h.conns.insert(id, out.clone());
         h.kick.insert(id, kick.clone());
-        (id, h.limits)
+        (id, h.limits, out)
     };
     let writer = tokio::spawn(async move {
         while let Some(mut line) = rx.recv().await {
+            queued.fetch_sub(line.len() + 1, Ordering::Relaxed);
             line.push('\n');
             // Coalesce whatever else is already queued into one write.
             while let Ok(mut more) = rx.try_recv() {
+                queued.fetch_sub(more.len() + 1, Ordering::Relaxed);
                 more.push('\n');
                 line.push_str(&more);
             }
@@ -778,7 +825,7 @@ async fn serve_conn(hub: Arc<Mutex<Hub>>, stream: TcpStream) {
                 Ok(Line::Text(l)) => l,
                 Ok(Line::TooLong) => {
                     // The rest of the line is unread, so the stream cannot be resynchronised: tell the client, close.
-                    let _ = tx.send(annotate(json!({"result": "error", "code": "line_too_long",
+                    out.send(annotate(json!({"result": "error", "code": "line_too_long",
                         "message": format!("a request line is limited to {} bytes", limits.max_line_bytes)}))
                     .to_string());
                     break;
@@ -791,16 +838,26 @@ async fn serve_conn(hub: Arc<Mutex<Hub>>, stream: TcpStream) {
             continue;
         }
         if let Some(refusal) = read_barrier(&hub, &line).await {
-            let _ = tx.send(refusal);
+            out.send(refusal);
             continue;
         }
         let reply = hub.lock().unwrap().handle(conn, &line);
         if !reply.is_null() {
-            let _ = tx.send(annotate(reply).to_string());
+            out.send(annotate(reply).to_string());
         }
     }
-    hub.lock().unwrap().drop_conn(conn);
-    drop(tx);
+    {
+        let mut h = hub.lock().unwrap();
+        if out.overflowed.load(Ordering::Relaxed) {
+            eprintln!(
+                "dibsd: closed connection {conn}: it stopped reading and {} bytes were waiting",
+                limits.max_outbound_bytes
+            );
+            h.metrics.slow_reader_closed();
+        }
+        h.drop_conn(conn);
+    }
+    drop(out);
     let _ = writer.await;
 }
 

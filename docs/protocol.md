@@ -160,7 +160,7 @@ Metrics, all prefixed `dibs_`: gauges `active_keys`, `owned_keys`,
 `unacknowledged_owners`, `queue_depth`, `queue_depth_max`, `viewers`,
 `connections`, `uptime_seconds`, `tick_lag_ms` (how late the last expiry tick ran),
 `tick_lag_max_ms`, and with `--data` `snapshot_age_seconds` and
-`snapshot_duration_ms` (after the first successful snapshot); counters `requests_total`, `grants_total`,
+`snapshot_duration_ms` (after the first successful snapshot); counters `requests_total`, `slow_readers_closed_total`, `grants_total`,
 `cut_in_grants_total`, `reverts_total`, `claims_ended_total{reason}`
 (`released`/`left`/`expired`/`not_acked`), `changes_total`,
 `queue_changes_total`, `reprioritizations_total`, `viewers_joined_total`,
@@ -200,6 +200,7 @@ What one client can make the server hold or read, all set by flags:
 | `--max-status-keys` | 1000 | `error{too_many_keys}` for a `status_many` with more keys. |
 | `--max-subscriptions` | 10000 | `error{too_many_subscriptions}` for a `watch`, `acquire` or `observe` on a key the connection does not already follow. Unwatching or ending a claim frees a place; a key already followed is free. |
 | `--max-window-ms` | 86400000 | `error{invalid_window}` for an `acquire` or `observe` window above it (a lease that long would keep a key from everyone else). |
+| `--max-outbound-bytes` | 16777216 | A client that stops reading is closed once the server holds this many bytes of events and replies for it (no error line is sent, it cannot be read anyway). The client reconnects and resumes with `watch since`. Counted in `dibs_slow_readers_closed_total`. 0 = no limit. |
 | `--max-queue` | 1024 | `queue_full` (or `busy` with `wait:false`). |
 | `--idle-timeout-ms` | 0 (off) | The connection is closed after this long without a request. Set it above your longest `watch` silence, or have watchers send `ping`. |
 

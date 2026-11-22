@@ -1,7 +1,7 @@
 //! Resource guards and hostile input: a client can neither make the server buffer without bound nor take it down.
 
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -9,6 +9,7 @@ use std::time::Duration;
 struct Server {
     child: Child,
     addr: String,
+    admin: String,
 }
 
 impl Drop for Server {
@@ -33,8 +34,18 @@ fn start(args: &[&str]) -> Server {
         .strip_prefix("dibsd: listening on ")
         .unwrap_or_else(|| panic!("unexpected line {line:?}"))
         .to_string();
+    let mut admin = String::new();
+    if args.contains(&"--admin-listen") {
+        let mut l = String::new();
+        out.read_line(&mut l).unwrap();
+        admin = l
+            .trim()
+            .strip_prefix("dibsd: admin listening on ")
+            .unwrap()
+            .to_string();
+    }
     std::mem::forget(out);
-    Server { child, addr }
+    Server { child, addr, admin }
 }
 
 struct Client {
@@ -308,4 +319,82 @@ fn hostile_input_never_takes_the_server_down() {
     // Not just alive: the engine still answers for the record it holds.
     let st = d.call(json!({"id": 2, "op": "status", "key": "k"}));
     assert_eq!(st["result"], "status");
+}
+
+fn metrics(s: &Server) -> String {
+    let mut c = TcpStream::connect(&s.admin).unwrap();
+    write!(c, "GET /metrics HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+    let mut text = String::new();
+    c.read_to_string(&mut text).unwrap();
+    text
+}
+
+/// A client that watches a busy key and never reads must be cut off once the server holds `--max-outbound-bytes`
+/// for it, without slowing the client that is doing the work.
+#[test]
+fn a_client_that_stops_reading_is_closed_and_others_are_unaffected() {
+    let s = start(&[
+        "--max-outbound-bytes",
+        "65536",
+        "--admin-listen",
+        "127.0.0.1:0",
+    ]);
+    let mut slow = Client::new(&s);
+    assert_eq!(
+        slow.call(json!({"id": 1, "op": "watch", "key": "hot"}))["result"],
+        "ok"
+    );
+    // From here on `slow` reads nothing.
+
+    let mut busy = Client::new(&s);
+    let actor = json!({"id": "w", "kind": "code"});
+    let fields: Vec<String> = (0..40)
+        .map(|i| format!("a_field_with_a_long_name_{i:04}"))
+        .collect();
+    let t = std::time::Instant::now();
+    for i in 0..6_000u64 {
+        let a = busy.call(
+            json!({"id": i * 2, "op": "acquire", "key": "hot", "actor": actor, "window_ms": 5000}),
+        );
+        let token = a["token"].clone();
+        let r = busy.call(
+            json!({"id": i * 2 + 1, "op": "release", "key": "hot", "token": token,
+            "change": {"version": format!("v{i}"), "fields": fields}}),
+        );
+        assert_eq!(r["result"], "ok", "cycle {i}: {r}");
+    }
+    assert!(
+        t.elapsed() < Duration::from_secs(60),
+        "the busy client was slowed down"
+    );
+
+    // The slow client's socket is closed once what the kernel buffered has been read.
+    slow.w
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let mut bytes = 0usize;
+    let mut buf = [0u8; 65536];
+    loop {
+        match slow.r.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => bytes += n,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                panic!("still open after {bytes} bytes: the server is holding events for a client that does not read")
+            }
+            Err(_) => break, // reset
+        }
+    }
+    assert!(
+        metrics(&s).contains("dibs_slow_readers_closed_total 1"),
+        "{}",
+        metrics(&s)
+    );
+    // And it can come back.
+    let mut again = Client::new(&s);
+    assert_eq!(again.call(json!({"id": 1, "op": "ping"}))["result"], "ok");
 }

@@ -30,6 +30,7 @@ pub struct Metrics {
     reprioritized: AtomicU64,
     viewers_joined: AtomicU64,
     requests: AtomicU64,
+    slow_readers_closed: AtomicU64,
     tick_lag_ms: AtomicU64,
     tick_lag_max_ms: AtomicU64,
     snapshot_ok_at: AtomicU64,
@@ -79,6 +80,10 @@ impl Metrics {
 
     pub fn request(&self) {
         self.requests.fetch_add(1, Relaxed);
+    }
+
+    pub fn slow_reader_closed(&self) {
+        self.slow_readers_closed.fetch_add(1, Relaxed);
     }
 }
 
@@ -183,6 +188,12 @@ fn render_metrics(hub: &Hub) -> String {
         "requests_total",
         "Client requests handled.",
         g(&m.requests),
+    );
+    counter(
+        &mut o,
+        "slow_readers_closed_total",
+        "Connections closed because they stopped reading and --max-outbound-bytes piled up.",
+        g(&m.slow_readers_closed),
     );
     counter(&mut o, "grants_total", "Ownership grants.", g(&m.granted));
     counter(
