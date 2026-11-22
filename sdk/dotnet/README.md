@@ -55,6 +55,19 @@ await dibs.RemovePolicyAsync("title/");
 
 Per-prefix ordering policy (an operator action; check who may call it in your app). An aging time of 0 switches aging off.
 
+## A server with a secret or TLS
+
+```csharp
+var dibs = await DibsClient.ConnectAsync(new DibsClientOptions
+{
+    Endpoints = ["db.internal:7878"], Token = "...", Tls = new DibsTls { CaFile = "ca.pem" },
+});
+```
+
+`new DibsTls()` trusts the system CAs; `ClientCertificate` sends one. The defaults read `$DIBS_SECRET` and `$DIBS_TLS_CA`
+(a CA file). A wrong secret keeps the client from connecting (`DibsUnavailableException`). See
+[docs/security.md](../../docs/security.md).
+
 ## Web apps
 
 `Dibs.AspNetCore` (`dibs-lock-aspnetcore`) wraps all of the above as `AddDibs` plus

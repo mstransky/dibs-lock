@@ -88,6 +88,16 @@ Map<String, Object> rec = dibs.status("order/42");   // owner, queue, viewers, o
 present person), `autonomous` (an AI on its own), `code` (jobs and integrations). Without an actor the name
 comes from `$DIBS_ACTOR` (kind `$DIBS_ACTOR_KIND`, default `code`).
 
+## A server with a secret or TLS
+
+```java
+Security s = Security.none().token("...").trust(Path.of("ca.pem"));   // .tls() for the JVM's trust store, .tls(sslContext) for yours
+Dibs dibs = Dibs.connect(new String[] {"db.internal:7878"}, actor, Duration.ofSeconds(30), Duration.ofSeconds(2), s);
+```
+
+The shorter `connect` calls use `Security.fromEnv()`: the secret from `$DIBS_SECRET`, TLS from `$DIBS_TLS_CA` (a CA
+file). A wrong secret throws `DibsException.Protocol` (`unauthorized`). See [docs/security.md](../../docs/security.md).
+
 ## Failure
 
 If Dibs cannot be reached, `hold` throws `DibsException.Unavailable`: refuse the write (for HTTP, a 503) and keep

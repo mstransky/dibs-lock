@@ -1,5 +1,5 @@
 """Run against a real dibsd: python -m unittest discover -s tests  (needs target/debug/dibsd)."""
-import asyncio, os, pathlib, random, subprocess, sys, threading, time, unittest
+import asyncio, os, pathlib, random, shutil, subprocess, sys, threading, time, unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import dibs_lock as dibs
@@ -296,6 +296,63 @@ class Tests(Dibsd):
         with self.assertRaises(ValueError) as e:
             dibs.Actor("x", "agent")
         self.assertIn("autonomous", str(e.exception))
+
+
+def _serve(*args):
+    port = random.randint(40001, 50000)
+    proc = subprocess.Popen([EXE, "--dev", "--listen", f"127.0.0.1:{port}", *args],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return proc, f"127.0.0.1:{port}"
+
+
+def _wait(ep, **kw):
+    for _ in range(50):
+        try:
+            return dibs.Client(ep, **kw)
+        except dibs.DibsUnavailable:
+            time.sleep(0.1)
+    raise AssertionError("dibsd did not come up")
+
+
+class SecureTests(unittest.TestCase):
+    def test_token_is_sent_and_a_wrong_one_is_refused(self):
+        import tempfile
+        d = tempfile.mkdtemp()
+        auth = os.path.join(d, "auth.txt")
+        with open(auth, "w") as f:
+            f.write("s3cret-s3cret-s3cret alice team/" + chr(10))
+        proc, ep = _serve("--auth-file", auth)
+        try:
+            c = _wait(ep, actor=dibs.Actor("alice", "code"), token="s3cret-s3cret-s3cret")
+            with c.hold("team/1") as lease:
+                self.assertGreater(lease.token, 0)
+            with self.assertRaises(dibs.DibsProtocolError) as e:
+                c.hold("other/1")
+            self.assertEqual(e.exception.code, "forbidden")
+            with self.assertRaises(dibs.DibsError):
+                dibs.Client(ep, token="not-the-secret-at-all")
+        finally:
+            proc.kill()
+
+    @unittest.skipUnless(shutil.which("openssl"), "needs openssl to make a certificate")
+    def test_tls_with_a_trusted_certificate(self):
+        import tempfile
+        d = tempfile.mkdtemp()
+        crt, key = os.path.join(d, "s.pem"), os.path.join(d, "s.key")
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=localhost",
+                        "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost", "-keyout", key, "-out", crt],
+                       check=True, capture_output=True)
+        proc, ep = _serve("--tls-cert", crt, "--tls-key", key)
+        try:
+            c = _wait(ep, tls=crt)
+            with c.hold("t/tls"):
+                pass
+            with self.assertRaises(dibs.DibsUnavailable):
+                dibs.Client(ep, tls=True, connect_timeout=1)  # system CAs do not know this certificate
+            with self.assertRaises(dibs.DibsUnavailable):
+                dibs.Client(ep, connect_timeout=1)  # plain client against a TLS port
+        finally:
+            proc.kill()
 
 
 if __name__ == "__main__":

@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
+using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -15,7 +17,7 @@ namespace Dibs;
 public sealed class DibsConnection : IAsyncDisposable
 {
     private readonly TcpClient _tcp;
-    private readonly NetworkStream _stream;
+    private readonly Stream _stream;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private readonly ConcurrentDictionary<long, TaskCompletionSource<JsonElement>> _pending = new();
     // Grants are keyed by token and created on demand, so a grant that arrives
@@ -31,21 +33,63 @@ public sealed class DibsConnection : IAsyncDisposable
     /// <summary>Completes when the connection is lost or disposed.</summary>
     public Task Closed => _reader;
 
-    private DibsConnection(TcpClient tcp)
+    private DibsConnection(TcpClient tcp, Stream stream)
     {
         _tcp = tcp;
-        _stream = tcp.GetStream();
+        _stream = stream;
         _reader = Task.Run(ReadLoop);
     }
 
-    public static async Task<DibsConnection> ConnectAsync(string endpoint, CancellationToken ct = default)
+    public static Task<DibsConnection> ConnectAsync(string endpoint, CancellationToken ct = default) =>
+        ConnectAsync(endpoint, null, null, ct);
+
+    /// <summary>Connects, speaks TLS when asked and sends the secret as the first request.</summary>
+    public static async Task<DibsConnection> ConnectAsync(string endpoint, string? token, DibsTls? tls, CancellationToken ct = default)
     {
         var i = endpoint.LastIndexOf(':');
         var host = endpoint[..i];
         var port = int.Parse(endpoint[(i + 1)..]);
         var tcp = new TcpClient { NoDelay = true };
-        await tcp.ConnectAsync(host, port, ct);
-        return new DibsConnection(tcp);
+        DibsConnection? conn = null;
+        try
+        {
+            await tcp.ConnectAsync(host, port, ct);
+            Stream stream = tcp.GetStream();
+            if (tls is not null)
+            {
+                var ssl = new SslStream(stream, false, tls.CaFile is null ? null : TrustOnly(tls.CaFile));
+                var o = new SslClientAuthenticationOptions { TargetHost = host };
+                if (tls.ClientCertificate is not null) o.ClientCertificates = new X509CertificateCollection { tls.ClientCertificate };
+                await ssl.AuthenticateAsClientAsync(o, ct);
+                stream = ssl;
+            }
+            conn = new DibsConnection(tcp, stream);
+            if (token is not null)
+                await conn.RequestAsync(new JsonObject { ["op"] = "auth", ["token"] = token }, ct);
+            return conn;
+        }
+        catch
+        {
+            if (conn is not null) await conn.DisposeAsync(); else tcp.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>Accepts a server certificate that chains to the given CA file and whose name matches the host.</summary>
+    private static RemoteCertificateValidationCallback TrustOnly(string caFile)
+    {
+        var roots = new X509Certificate2Collection();
+        roots.ImportFromPemFile(caFile);
+        return (_, cert, _, errors) =>
+        {
+            if (cert is null || (errors & (SslPolicyErrors.RemoteCertificateNameMismatch | SslPolicyErrors.RemoteCertificateNotAvailable)) != 0)
+                return false;
+            using var chain = new X509Chain();
+            chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+            chain.ChainPolicy.CustomTrustStore.AddRange(roots);
+            chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+            return chain.Build(new X509Certificate2(cert));
+        };
     }
 
     private async Task ReadLoop()

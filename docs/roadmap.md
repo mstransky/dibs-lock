@@ -478,8 +478,9 @@ linearizable reads, simultaneous-owner check in the 20-way test (see M3).
   prefixes, `--peer-secret-file` for the peer port (tests: `crates/dibsd/tests/auth.rs`,
   `crates/dibs-raft/tests/tcp.rs`). *TLS ✅:* `--tls-cert`/`--tls-key` (and `--tls-client-ca` for client certificates) on the
   client port, `--peer-tls-*` for mutual TLS between nodes (`crates/dibsd/tests/tls.rs`: encrypted, plain client refused,
-  wrong CA refused, a 3-node cluster over TLS, a node from another CA kept out, bad files stop startup). *Still open:*
-  the SDKs and CLI sending the token and speaking TLS, tokens bound to the connection's name, certificate reload
+  wrong CA refused, a 3-node cluster over TLS, a node from another CA kept out, bad files stop startup). *Clients ✅:* the CLI and all four SDKs send the secret first on every
+  connection and speak TLS (tests in each: right secret, wrong or no secret, `forbidden` outside the prefix, trusted
+  CA, untrusted CA, plain client against TLS). *Still open:* tokens bound to the connection's name, certificate reload
   without a restart, and a check that the `Dockerfile` (musl, `ring` needs a C compiler) and the Windows build still work.
 - Threat model in `docs/security.md` ✅ (written; each row is tested or an accepted risk). Peer port authenticated
   (shared secret or mTLS), never exposed.

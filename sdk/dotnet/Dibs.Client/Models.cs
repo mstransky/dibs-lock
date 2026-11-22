@@ -38,8 +38,21 @@ public sealed record HoldOptions
     public bool Queue { get; init; } = true;
 }
 
+/// <summary>TLS for the connection. With no members set, the system's trusted CAs decide.</summary>
+public sealed record DibsTls
+{
+    /// <summary>A PEM file with the CA certificate(s) to trust instead of the system's (a private CA, or the server's own certificate).</summary>
+    public string? CaFile { get; init; }
+    /// <summary>A client certificate, for a server run with --tls-client-ca.</summary>
+    public System.Security.Cryptography.X509Certificates.X509Certificate2? ClientCertificate { get; init; }
+}
+
 public sealed record DibsClientOptions
 {
+    /// <summary>The secret from the server's --auth-file, sent as the first request on every connection. Default: $DIBS_SECRET.</summary>
+    public string? Token { get; init; } = Environment.GetEnvironmentVariable("DIBS_SECRET") is { Length: > 0 } t ? t : null;
+    /// <summary>TLS; null is plain TCP. Default: trust the CA file in $DIBS_TLS_CA when that is set, else null.</summary>
+    public DibsTls? Tls { get; init; } = Environment.GetEnvironmentVariable("DIBS_TLS_CA") is { Length: > 0 } ca ? new DibsTls { CaFile = ca } : null;
     /// <summary>host:port list, tried in order on (re)connect.</summary>
     public string[] Endpoints { get; init; } = ["127.0.0.1:7878"];
     public DibsActor Actor { get; init; } = new("dibs-client-" + Guid.NewGuid().ToString("N")[..8], "code");

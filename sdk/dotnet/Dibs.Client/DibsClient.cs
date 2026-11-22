@@ -128,7 +128,7 @@ public sealed class DibsClient : IDibsClient
             {
                 using var cts = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
                 cts.CancelAfter(_opt.ConnectTimeout);
-                c = await DibsConnection.ConnectAsync(_opt.Endpoints[ep++ % _opt.Endpoints.Length], cts.Token);
+                c = await DibsConnection.ConnectAsync(_opt.Endpoints[ep++ % _opt.Endpoints.Length], _opt.Token, _opt.Tls, cts.Token);
                 c.Event += Dispatch;
                 await ResumeAsync(c);
                 lock (_gate) { _conn = c; _ready.TrySetResult(c); }

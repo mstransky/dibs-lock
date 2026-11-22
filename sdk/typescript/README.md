@@ -76,6 +76,16 @@ await dibs.setPolicy("title/", null);                                          /
 
 Per-prefix ordering policy (an operator action; check who may call it in your app). An aging time of 0 switches aging off.
 
+## A server with a secret or TLS
+
+```ts
+const dibs = await connect({ endpoints: ["db.internal:7878"], token: "...", tls: { ca: readFileSync("ca.pem") } });
+```
+
+`tls: true` trusts the system CAs; add `cert` and `key` for a client certificate. Without options the secret comes
+from `$DIBS_SECRET` and TLS from `$DIBS_TLS_CA` (a CA file). A wrong secret rejects with `DibsProtocolError`
+(`unauthorized`). See [docs/security.md](../../docs/security.md).
+
 ## See who has it
 
 ```ts

@@ -5,19 +5,19 @@
 //! `--addr` / `DIBS_ADDR` (default `127.0.0.1:7878`). `dibs dev` starts a
 //! throwaway `dibsd --dev` for trying things out.
 //!
-//! Std only, plus `serde_json`: one reader thread per connection feeds a
+//! Std, `serde_json` and `rustls` (for `--tls-ca`): one reader thread per connection feeds a
 //! channel, so every loop here can wait with a timeout.
 
 mod init;
 mod scan;
+mod secure;
 
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::{BufRead, BufReader, Write};
-use std::net::TcpStream;
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 const EXIT_ERROR: i32 = 1;
@@ -38,6 +38,7 @@ const POLL: Duration = Duration::from_millis(50);
 
 const USAGE: &str = "\
 dibs [--addr HOST:PORT[,HOST:PORT...]] [--json] <command> [args]
+     [--secret-file FILE] [--tls-ca FILE [--tls-cert FILE --tls-key FILE]]
 
   status <key>                       who owns it, who waits, who views
   status-many <key>...               records for many keys (idle keys omitted)
@@ -62,6 +63,9 @@ dibs [--addr HOST:PORT[,HOST:PORT...]] [--json] <command> [args]
   init [DIR]                         write the Dibs rules into AGENTS.md and a skill
 
 Environment: DIBS_ADDR, DIBS_ACTOR, DIBS_ACTOR_KIND, DIBSD_BIN (for `dev`).
+A server run with --auth-file needs the client secret: --secret-file FILE or $DIBS_SECRET. A server run with
+--tls-cert needs --tls-ca FILE (or $DIBS_TLS_CA), the CA that signed its certificate; --tls-cert and --tls-key
+send a client certificate for --tls-client-ca.
 --hold runs CMD while owning the key, renewing the lease, with DIBS_KEY,
 DIBS_TOKEN (a fencing token) and DIBS_ADDR set; messages go to stderr.
 Exit codes: 0 ok, 1 server error, 2 usage, 3 cannot reach dibsd, 4 busy,
@@ -207,7 +211,7 @@ enum Msg {
 }
 
 struct Conn {
-    wr: TcpStream,
+    wr: Box<dyn Write + Send>,
     rx: Receiver<Value>,
     /// Events that arrived while waiting for a reply.
     pending: VecDeque<Value>,
@@ -273,26 +277,28 @@ impl Conn {
     }
 
     fn open(addr: &str) -> std::io::Result<Conn> {
-        let s = TcpStream::connect(addr)?;
-        s.set_nodelay(true)?;
-        let rd = s.try_clone()?;
-        let (tx, rx) = channel();
-        std::thread::spawn(move || {
-            for line in BufReader::new(rd).lines() {
-                let Ok(line) = line else { break };
-                if let Ok(v) = serde_json::from_str::<Value>(&line) {
-                    if tx.send(v).is_err() {
-                        break;
-                    }
-                }
-            }
-        });
-        Ok(Conn {
-            wr: s,
+        let (wr, rx) = secure::open(addr)?;
+        let mut c = Conn {
+            wr,
             rx,
             pending: VecDeque::new(),
             next_id: 0,
-        })
+        };
+        if let Some(secret) = secure::secret() {
+            // The first request on a connection. A refusal is a setup mistake, so no retrying.
+            match c.call(json!({"op": "auth", "token": secret})) {
+                Ok(r) if r["result"] == "error" => fail(
+                    EXIT_ERROR,
+                    format!(
+                        "{addr} refused the secret: {}",
+                        r["code"].as_str().unwrap_or("error")
+                    ),
+                ),
+                Ok(_) => {}
+                Err(e) => return Err(std::io::Error::other(e)),
+            }
+        }
+        Ok(c)
     }
 
     fn connect_or_die(addr: &str) -> Conn {
@@ -668,16 +674,16 @@ fn cmd_acquire(addr: &str, a: &Args, json_out: bool) -> i32 {
         return 0;
     }
 
-    let mut child = Command::new(&a.rest[0])
-        .args(&a.rest[1..])
+    let mut cmd = Command::new(&a.rest[0]);
+    cmd.args(&a.rest[1..])
         .env("DIBS_KEY", key)
         .env("DIBS_TOKEN", token.to_string())
-        .env("DIBS_ADDR", addr)
-        .spawn()
-        .unwrap_or_else(|e| {
-            let _ = conn.call(json!({"op": "leave", "key": key, "token": token}));
-            fail(EXIT_ERROR, format!("cannot run {}: {e}", a.rest[0]))
-        });
+        .env("DIBS_ADDR", addr);
+    secure::export(&mut cmd);
+    let mut child = cmd.spawn().unwrap_or_else(|e| {
+        let _ = conn.call(json!({"op": "leave", "key": key, "token": token}));
+        fail(EXIT_ERROR, format!("cannot run {}: {e}", a.rest[0]))
+    });
     let every = Duration::from_millis((a.window() / 3).max(10));
     let mut next_renew = Instant::now() + every;
     let lost = |child: &mut std::process::Child, why: String| -> ! {
@@ -914,6 +920,9 @@ fn main() {
     if a.has("help") {
         print!("{USAGE}");
         return;
+    }
+    if let Err(e) = secure::configure(&|n| a.flag(n).map(str::to_owned)) {
+        usage_err(e);
     }
     let addr = a
         .flag("addr")

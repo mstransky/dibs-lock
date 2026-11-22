@@ -1,8 +1,10 @@
 /** Runs against a real dibsd: `npm test` (needs target/debug/dibsd). */
 import * as assert from "assert";
-import { spawn } from "child_process";
+import { execFileSync, spawn } from "child_process";
+import { mkdtempSync, readFileSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
 import * as path from "path";
-import { Client, connect, DibsAborted, DibsBusy, DibsConflict, retryConflicts, DibsUnavailable, DibsWaitTimeout, Actor } from "../src";
+import { Client, connect, DibsAborted, DibsBusy, DibsConflict, DibsProtocolError, retryConflicts, DibsUnavailable, DibsWaitTimeout, Actor } from "../src";
 
 const root = path.resolve(__dirname, "..", "..", "..", "..");
 const exe = process.env.DIBSD ?? path.join(root, "target", "debug", process.platform === "win32" ? "dibsd.exe" : "dibsd");
@@ -214,6 +216,43 @@ async function main() {
           for (let i = 0; i < 40 && !lease.isLost; i++) await sleep(100);
           assert.ok(lease.isLost, "the lease reports lost once it cannot renew for a whole window");
         } finally { p2.kill(); }
+      },
+      async "a token is sent first and a wrong one is refused"() {
+        const dir = mkdtempSync(path.join(tmpdir(), "dibs-ts-"));
+        writeFileSync(path.join(dir, "auth.txt"), "s3cret-s3cret-s3cret alice team/" + String.fromCharCode(10));
+        const ep3 = `127.0.0.1:${40000 + Math.floor(Math.random() * 10000)}`;
+        const p3 = spawn(exe, ["--dev", "--listen", ep3, "--auth-file", path.join(dir, "auth.txt")], { stdio: "ignore" });
+        try {
+          const ok = { endpoints: [ep3], actor: as("alice", "code"), token: "s3cret-s3cret-s3cret", connectTimeoutMs: 300 };
+          for (let i = 0; i < 50; i++) { try { (await connect(ok)).close(); break; } catch { await sleep(100); } }
+          const a = await connect(ok);
+          const l = await a.hold("team/1");
+          assert.ok(l.token > 0);
+          await l.release();
+          await assert.rejects(a.hold("other/1"), (e: any) => e instanceof DibsProtocolError && e.code === "forbidden");
+          await assert.rejects(connect({ ...ok, token: "not-the-secret-at-all" }), (e: any) => e instanceof DibsProtocolError);
+          await assert.rejects(connect({ ...ok, token: undefined }).then((x) => x.status("team/1")), (e: any) => e instanceof DibsProtocolError && e.code === "unauthorized");
+          a.close();
+        } finally { p3.kill(); }
+      },
+      async "TLS with a trusted certificate"() {
+        const dir = mkdtempSync(path.join(tmpdir(), "dibs-ts-"));
+        const crt = path.join(dir, "s.pem"), key = path.join(dir, "s.key");
+        try {
+          execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=localhost",
+            "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost", "-keyout", key, "-out", crt], { stdio: "ignore" });
+        } catch { console.log("     (skipped: openssl not found)"); return; }
+        const ep4 = `127.0.0.1:${40000 + Math.floor(Math.random() * 10000)}`;
+        const p4 = spawn(exe, ["--dev", "--listen", ep4, "--tls-cert", crt, "--tls-key", key], { stdio: "ignore" });
+        try {
+          const trusted = { endpoints: [ep4], tls: { ca: readFileSync(crt) }, connectTimeoutMs: 500 };
+          for (let i = 0; i < 50; i++) { try { (await connect(trusted)).close(); break; } catch { await sleep(100); } }
+          const a = await connect({ ...trusted, actor: as("a") });
+          await a.hold("t/tls", async () => {});
+          a.close();
+          await assert.rejects(connect({ endpoints: [ep4], tls: true, connectTimeoutMs: 500 }).then((x) => x.status("t/x")), DibsUnavailable); // system CAs do not know it
+          await assert.rejects(connect({ endpoints: [ep4], connectTimeoutMs: 500 }).then((x) => x.status("t/x")), DibsUnavailable);             // plain client
+        } finally { p4.kill(); }
       },
       async "unavailable fails closed"() {
         await assert.rejects(connect({ endpoints: ["127.0.0.1:1"], connectTimeoutMs: 300 }), DibsUnavailable);

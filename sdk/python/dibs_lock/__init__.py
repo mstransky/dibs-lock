@@ -28,6 +28,7 @@ import json
 import os
 import random
 import socket
+import ssl
 import threading
 import time
 import uuid
@@ -97,13 +98,29 @@ class Actor:
         return f"Actor({self.id!r}, {self.kind!r})"
 
 
+def _tls_context(tls: "bool | str | ssl.SSLContext | None") -> Optional[ssl.SSLContext]:
+    """``None``/``False``: plain TCP (or ``$DIBS_TLS_CA``'s file when set). ``True``: TLS with the system CAs. A path:
+    TLS trusting that CA file. Or pass your own ``ssl.SSLContext`` (e.g. one that also loads a client certificate)."""
+    if isinstance(tls, ssl.SSLContext):
+        return tls
+    if tls is None:
+        tls = os.environ.get("DIBS_TLS_CA") or None
+    if not tls:
+        return None
+    return ssl.create_default_context(cafile=None if tls is True else tls)
+
+
 class _Conn:
     """One TCP connection, NDJSON, requests multiplexed by id, one reader thread."""
 
-    def __init__(self, endpoint: str, timeout: float):
+    def __init__(self, endpoint: str, timeout: float, token: Optional[str] = None,
+                 tls: Optional[ssl.SSLContext] = None):
         host, _, port = endpoint.rpartition(":")
+        host = host or "127.0.0.1"
         try:
-            self.sock = socket.create_connection((host or "127.0.0.1", int(port)), timeout=timeout)
+            self.sock = socket.create_connection((host, int(port)), timeout=timeout)
+            if tls is not None:
+                self.sock = tls.wrap_socket(self.sock, server_hostname=host)
         except OSError as e:
             raise DibsUnavailable(f"cannot connect to dibs at {endpoint}: {e}") from e
         self.sock.settimeout(None)
@@ -117,6 +134,12 @@ class _Conn:
         self.dead = False
         self.on_event: Optional[Callable[[dict], None]] = None
         threading.Thread(target=self._read, daemon=True, name="dibs-reader").start()
+        if token:  # must be the first request on the connection
+            try:
+                self.request({"op": "auth", "token": token}, timeout)
+            except DibsError:
+                self.close()
+                raise
 
     def _read(self) -> None:
         try:
@@ -393,7 +416,10 @@ class Client:
     """One multiplexed connection with lazy reconnect. Thread-safe."""
 
     def __init__(self, endpoints: "str | Iterable[str]" = "127.0.0.1:7878", actor: "Actor | str | None" = None,
-                 window: float = 30.0, connect_timeout: float = 2.0):
+                 window: float = 30.0, connect_timeout: float = 2.0, token: Optional[str] = None,
+                 tls: "bool | str | ssl.SSLContext | None" = None):
+        self.token = token or os.environ.get("DIBS_SECRET") or None
+        self._tls = _tls_context(tls)
         self.endpoints = [endpoints] if isinstance(endpoints, str) else list(endpoints)
         if actor is None:
             actor = Actor(os.environ.get("DIBS_ACTOR", f"{os.path.basename(os.sys.argv[0] or 'python')}-{os.getpid()}"),
@@ -416,7 +442,7 @@ class Client:
                 ep = self.endpoints[self._ep % len(self.endpoints)]
                 self._ep += 1
                 try:
-                    c = _Conn(ep, self.connect_timeout)
+                    c = _Conn(ep, self.connect_timeout, self.token, self._tls)
                 except DibsUnavailable as e:
                     last = e
                     continue
@@ -442,7 +468,7 @@ class Client:
                 ep = self.endpoints[self._ep % len(self.endpoints)]
                 self._ep += 1
             try:
-                return _Conn(ep, self.connect_timeout)
+                return _Conn(ep, self.connect_timeout, self.token, self._tls)
             except DibsUnavailable as e:
                 last = e
         raise last or DibsUnavailable("no dibs endpoint")

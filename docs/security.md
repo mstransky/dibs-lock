@@ -21,6 +21,21 @@ small and why the limits in [protocol.md](protocol.md#limits) matter as much as 
 Without TLS a secret travels in clear text and can be read by anyone on the path, so use TLS on any network you do not
 control, and keep the peer port on a private network either way.
 
+## Clients
+
+| Client | Secret | TLS |
+|---|---|---|
+| CLI (`dibs`) | `--secret-file FILE` or `$DIBS_SECRET` | `--tls-ca FILE` or `$DIBS_TLS_CA`; `--tls-cert` and `--tls-key` for a client certificate |
+| Python | `token=` or `$DIBS_SECRET` | `tls=` (`True`, a CA file or an `ssl.SSLContext`) or `$DIBS_TLS_CA` |
+| TypeScript | `token` or `$DIBS_SECRET` | `tls` (`true` or Node TLS options) or `$DIBS_TLS_CA` |
+| Java | `Security.token(...)` or `$DIBS_SECRET` | `Security.trust(path)`, `.tls()`, `.tls(context)` or `$DIBS_TLS_CA` |
+| .NET | `DibsClientOptions.Token` or `$DIBS_SECRET` | `DibsClientOptions.Tls` or `$DIBS_TLS_CA` |
+
+The environment variable is `DIBS_SECRET`, not `DIBS_TOKEN`: `dibs acquire --hold` gives its child `DIBS_TOKEN` as the
+fencing token, and it also passes on `DIBS_SECRET` and `DIBS_TLS_CA` so an SDK in the child connects the same way.
+Prefer a file or the environment to a command-line secret, which other users can see in the process list; the CLI has
+no `--secret` flag for that reason. Every client checks the server's certificate and its name against the CA you give.
+
 ## Setting up TLS
 
 ```sh
@@ -53,7 +68,7 @@ dibsd --listen 0.0.0.0:7878 --data /var/lib/dibs --auth-file /etc/dibs/auth.txt
 
 - Secrets are at least 16 characters; generate them (`openssl rand -hex 24`). The file is read at startup, so a change
   needs a restart. Give it mode 0600 and the `dibsd` user as owner.
-- A client sends `{"op":"auth","token":SECRET}` first. The SDKs and the CLI do not send it, or speak TLS, yet; until they do, use a client that writes the lines itself.
+- A client sends `{"op":"auth","token":SECRET}` first. All four SDKs and the CLI send it for you and speak TLS; see "Clients" below.
 - The name limits `actor.id`: `etl` may act as `etl` or `etl/job-7`, never as `backend`. This stops one client posing as
   another in the audit log and in `bypassed_by`.
 - Prefixes limit keys: `etl` above can use `import/1` but gets `forbidden` for `orders/1`, in `status_many` too.

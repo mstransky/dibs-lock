@@ -325,6 +325,8 @@ dependencies = [
 name = "dibs-cli"
 version = "0.2.1"
 dependencies = [
+ "rcgen",
+ "rustls",
  "serde_json",
 ]
 

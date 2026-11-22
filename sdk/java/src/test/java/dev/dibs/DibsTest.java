@@ -43,6 +43,31 @@ public final class DibsTest {
         }
     }
 
+    static java.nio.file.Path tempDir() {
+        try { return java.nio.file.Files.createTempDirectory("dibs-java-"); } catch (java.io.IOException e) { throw new RuntimeException(e); }
+    }
+
+    static String write(java.nio.file.Path dir, String name, String text) {
+        try { return java.nio.file.Files.writeString(dir.resolve(name), text).toString(); } catch (java.io.IOException e) { throw new RuntimeException(e); }
+    }
+
+    static Process serve(String exe, String listen, String... more) {
+        List<String> cmd = new ArrayList<>(List.of(exe, "--dev", "--listen", listen));
+        cmd.addAll(List.of(more));
+        try { return new ProcessBuilder(cmd).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start(); }
+        catch (java.io.IOException e) { throw new RuntimeException(e); }
+    }
+
+    /** Connect while the server is still starting; a refusal from the server itself is not retried. */
+    static Dibs connectRetry(String endpoint, Security security) {
+        DibsException last = null;
+        for (int i = 0; i < 50; i++) {
+            try { return Dibs.connect(new String[] {endpoint}, new Actor("alice", "code"), Duration.ofSeconds(30), Duration.ofMillis(500), security); }
+            catch (DibsException.Unavailable e) { last = e; sleep(100); }
+        }
+        throw last;
+    }
+
     static void sleep(long ms) {
         try { Thread.sleep(ms); } catch (InterruptedException e) { throw new RuntimeException(e); }
     }
@@ -298,6 +323,44 @@ public final class DibsTest {
                     for (int i = 0; i < 40 && !lease.lost().isDone(); i++) sleep(100);
                     check(lease.lost().isDone(), "lost once it cannot renew for a whole window");
                 } finally { p2.destroyForcibly(); }
+            });
+
+            test("a token is sent first and a wrong one is refused", () -> {
+                java.nio.file.Path dir = tempDir();
+                String ep3 = "127.0.0.1:" + (port + 2);
+                Process p3 = serve(exe, ep3, "--auth-file", write(dir, "auth.txt", "s3cret-s3cret-s3cret alice team/\n"));
+                try {
+                    Security good = Security.none().token("s3cret-s3cret-s3cret");
+                    Dibs a = connectRetry(ep3, good);
+                    try (Lease l = a.hold("team/1")) { check(l.token() > 0, "token"); }
+                    try { a.hold("other/1"); check(false, "outside the prefix"); }
+                    catch (DibsException.Protocol e) { check("forbidden".equals(e.code()), e.code()); }
+                    try { connectRetry(ep3, Security.none().token("not-the-secret-at-all")); check(false, "wrong token"); }
+                    catch (DibsException.Protocol expected) { /* ok */ }
+                    try { connectRetry(ep3, Security.none()).status("team/1"); check(false, "no token"); }
+                    catch (DibsException.Protocol e) { check("unauthorized".equals(e.code()), e.code()); }
+                } finally { p3.destroyForcibly(); }
+            });
+
+            test("TLS with a trusted certificate", () -> {
+                java.nio.file.Path dir = tempDir();
+                String crt = dir.resolve("s.pem").toString(), key = dir.resolve("s.key").toString();
+                try {
+                    Process o = new ProcessBuilder("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=localhost",
+                            "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost", "-keyout", key, "-out", crt)
+                            .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+                    if (o.waitFor() != 0) throw new java.io.IOException("openssl failed");
+                } catch (java.io.IOException | InterruptedException e) { System.out.println("      (skipped: no openssl)"); return; }
+                String ep4 = "127.0.0.1:" + (port + 3);
+                Process p4 = serve(exe, ep4, "--tls-cert", crt, "--tls-key", key);
+                try {
+                    Dibs a = connectRetry(ep4, Security.none().trust(java.nio.file.Path.of(crt)));
+                    try (Lease l = a.hold("t/tls")) { check(l.token() > 0, "token over TLS"); }
+                    try { Dibs.connect(new String[] {ep4}, new Actor("x", "code"), Duration.ofSeconds(30), Duration.ofSeconds(2), Security.none().tls()); check(false, "untrusted"); }
+                    catch (DibsException.Unavailable expected) { /* ok */ }
+                    try { Dibs.connect(new String[] {ep4}, new Actor("x", "code"), Duration.ofSeconds(30), Duration.ofSeconds(2), Security.none()).status("t/x"); check(false, "plain"); }
+                    catch (DibsException.Unavailable expected) { /* ok */ }
+                } finally { p4.destroyForcibly(); }
             });
 
             test("unavailable fails closed", () -> {

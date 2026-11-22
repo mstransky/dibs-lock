@@ -43,6 +43,7 @@ public final class Dibs implements AutoCloseable {
     private final Actor actor;
     private final Duration window;
     private final Duration connectTimeout;
+    private final Security security;
     private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(1, r -> {
         Thread t = new Thread(r, "dibs-heartbeat");
         t.setDaemon(true);
@@ -53,7 +54,8 @@ public final class Dibs implements AutoCloseable {
     private volatile Conn conn;
     private int next;
 
-    private Dibs(String[] endpoints, Actor actor, Duration window, Duration connectTimeout) {
+    private Dibs(String[] endpoints, Actor actor, Duration window, Duration connectTimeout, Security security) {
+        this.security = security;
         this.endpoints = endpoints;
         this.actor = actor;
         this.window = window;
@@ -73,8 +75,13 @@ public final class Dibs implements AutoCloseable {
         return connect(ep == null || ep.isEmpty() ? "127.0.0.1:7878" : ep);
     }
 
+    /** Secret and TLS come from {@link Security#fromEnv()}. */
     public static Dibs connect(String[] endpoints, Actor actor, Duration window, Duration connectTimeout) {
-        Dibs d = new Dibs(endpoints, actor, window, connectTimeout);
+        return connect(endpoints, actor, window, connectTimeout, Security.fromEnv());
+    }
+
+    public static Dibs connect(String[] endpoints, Actor actor, Duration window, Duration connectTimeout, Security security) {
+        Dibs d = new Dibs(endpoints, actor, window, connectTimeout, security);
         d.connection(); // a missing server fails at startup, not at the first write
         return d;
     }
@@ -273,7 +280,7 @@ public final class Dibs implements AutoCloseable {
     synchronized Conn dial() {
         DibsException last = null;
         for (int i = 0; i < endpoints.length; i++) {
-            try { return new Conn(endpoints[next++ % endpoints.length], connectTimeout); } catch (DibsException e) { last = e; }
+            try { return new Conn(endpoints[next++ % endpoints.length], connectTimeout, security); } catch (DibsException e) { last = e; }
         }
         throw last != null ? last : new DibsException.Unavailable("no dibs endpoint");
     }
@@ -295,7 +302,7 @@ public final class Dibs implements AutoCloseable {
         for (int i = 0; i < endpoints.length; i++) {
             String ep = endpoints[next++ % endpoints.length];
             try {
-                c = new Conn(ep, connectTimeout);
+                c = new Conn(ep, connectTimeout, security);
             } catch (DibsException e) {
                 last = e;
                 continue;
@@ -356,20 +363,42 @@ public final class Dibs implements AutoCloseable {
         /** Every pushed event, for observers. */
         volatile Consumer<Map<String, Object>> onEvent;
 
-        Conn(String endpoint, Duration timeout) {
+        Conn(String endpoint, Duration timeout, Security security) {
             int i = endpoint.lastIndexOf(':');
             String host = i > 0 ? endpoint.substring(0, i) : "127.0.0.1";
+            Socket s = null;
             try {
-                sock = new Socket();
-                sock.setTcpNoDelay(true);
-                sock.connect(new InetSocketAddress(host, Integer.parseInt(endpoint.substring(i + 1))), (int) timeout.toMillis());
+                s = new Socket();
+                s.setTcpNoDelay(true);
+                int port = Integer.parseInt(endpoint.substring(i + 1));
+                s.connect(new InetSocketAddress(host, port), (int) timeout.toMillis());
+                if (security.context() != null) {
+                    javax.net.ssl.SSLSocket ssl = (javax.net.ssl.SSLSocket) security.context().getSocketFactory().createSocket(s, host, port, true);
+                    javax.net.ssl.SSLParameters p = ssl.getSSLParameters();
+                    p.setEndpointIdentificationAlgorithm("HTTPS"); // check the host name against the certificate
+                    ssl.setSSLParameters(p);
+                    ssl.setSoTimeout((int) timeout.toMillis());
+                    ssl.startHandshake();
+                    ssl.setSoTimeout(0);
+                    s = ssl;
+                }
+                sock = s;
                 out = sock.getOutputStream();
             } catch (IOException | RuntimeException e) {
+                if (s != null) { try { s.close(); } catch (IOException ignored) { /* closing */ } }
                 throw new DibsException.Unavailable("cannot connect to dibs at " + endpoint + ": " + e.getMessage(), e);
             }
             Thread t = new Thread(this::read, "dibs-reader");
             t.setDaemon(true);
             t.start();
+            if (security.token() != null) { // must be the first request on the connection
+                try {
+                    request(new java.util.HashMap<>(Map.of("op", "auth", "token", security.token())));
+                } catch (RuntimeException e) {
+                    close();
+                    throw e;
+                }
+            }
         }
 
         private CompletableFuture<Map<String, Object>> grant(long token) {

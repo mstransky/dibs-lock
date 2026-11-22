@@ -14,6 +14,12 @@ fixtures disagree, the fixtures win, and the prose gets fixed.
 - **Claims survive reconnects.** They are server state, not connection
   state. After reconnecting, the client renews its live leases and
   re-`watch`es every subscription with `since = last seen seq`.
+- **Secret and TLS** (see [security.md](security.md)). Every SDK takes a secret and a TLS setting, and falls back to
+  `$DIBS_SECRET` and `$DIBS_TLS_CA` (a CA file; setting it turns TLS on). With a secret, `{"op":"auth","token":SECRET}`
+  is the first request on *every* connection, including reconnects and observers' own connections, and a refusal
+  is raised as the server's error (`unauthorized`), not retried as if the server were down. With TLS the host name
+  is checked against the certificate. `$DIBS_TOKEN` is not used for this: `dibs acquire --hold` sets it to the
+  fencing token for its child.
 - While disconnected beyond the lease window, the client fails closed:
   new `hold`s throw `DibsUnavailable`, and reads keep working (design rule 10).
 

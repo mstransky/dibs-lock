@@ -88,6 +88,15 @@ dibs.status("order/42")   # {"owner": {"actor": {"id": ...}}, "queue": [...]}, o
 for a present person), `autonomous` (an AI on its own), `code` (jobs and integrations). Without an
 actor the name comes from `$DIBS_ACTOR` (kind `$DIBS_ACTOR_KIND`, default `code`).
 
+## A server with a secret or TLS
+
+```python
+dibs.connect("db.internal:7878", token="...", tls="/etc/dibs/ca.pem")   # tls=True: system CAs; or an ssl.SSLContext
+```
+
+Without arguments the secret comes from `$DIBS_SECRET` and TLS from `$DIBS_TLS_CA` (a CA file). A wrong secret raises
+`DibsProtocolError` (`unauthorized`). See [docs/security.md](../../docs/security.md).
+
 ## Failure
 
 If Dibs cannot be reached, `hold` raises `DibsUnavailable`: refuse the write (for HTTP, a 503) and keep

@@ -18,6 +18,8 @@
  * write and keep reads working (fail closed).
  */
 import * as net from "net";
+import * as tls from "tls";
+import { readFileSync } from "fs";
 import { randomUUID } from "crypto";
 
 export const KINDS = ["human", "assisted", "autonomous", "code"] as const;
@@ -65,7 +67,14 @@ export interface ClientOptions {
   actor?: Actor;
   window?: number;
   connectTimeoutMs?: number;
+  /** The secret from the server's --auth-file; sent as the first request on every connection. Default: $DIBS_SECRET. */
+  token?: string;
+  /** TLS: `true` (system CAs), or options such as `{ ca }` to trust a private CA and `{ cert, key }` for a client
+   *  certificate. Default: on with `$DIBS_TLS_CA` (a CA file) when that is set. */
+  tls?: boolean | tls.ConnectionOptions;
 }
+
+interface Security { token?: string; tls?: tls.ConnectionOptions | null }
 
 type Msg = Record<string, any>;
 
@@ -89,14 +98,22 @@ class Conn {
     sock.on("error", die);
   }
 
-  static connect(endpoint: string, timeoutMs: number): Promise<Conn> {
+  static async connect(endpoint: string, timeoutMs: number, sec: Security = {}): Promise<Conn> {
+    const c = await Conn.open(endpoint, timeoutMs, sec.tls);
+    if (sec.token) {  // must be the first request on the connection
+      try { await c.request({ op: "auth", token: sec.token }, timeoutMs); } catch (e) { c.sock.destroy(); throw e; }
+    }
+    return c;
+  }
+
+  private static open(endpoint: string, timeoutMs: number, secure?: tls.ConnectionOptions | null): Promise<Conn> {
     const i = endpoint.lastIndexOf(":");
     const host = i > 0 ? endpoint.slice(0, i) : "127.0.0.1";
     const port = Number(endpoint.slice(i + 1));
     return new Promise((ok, fail) => {
-      const s = net.createConnection({ host, port });
+      const s: net.Socket = secure ? tls.connect({ ...secure, host, port }) : net.createConnection({ host, port });
       const t = setTimeout(() => { s.destroy(); fail(new DibsUnavailable(`cannot connect to dibs at ${endpoint}: timed out`)); }, timeoutMs);
-      s.once("connect", () => { clearTimeout(t); ok(new Conn(s)); });
+      s.once(secure ? "secureConnect" : "connect", () => { clearTimeout(t); ok(new Conn(s)); });
       s.once("error", (e) => { clearTimeout(t); fail(new DibsUnavailable(`cannot connect to dibs at ${endpoint}: ${e.message}`)); });
     });
   }
@@ -322,6 +339,7 @@ export class Client {
   private windowMs: number;
   private endpoints: string[];
   private connectTimeoutMs: number;
+  private sec: Security;
 
   constructor(o: ClientOptions = {}) {
     this.endpoints = o.endpoints ?? [process.env.DIBS_ENDPOINT ?? "127.0.0.1:7878"];
@@ -332,6 +350,9 @@ export class Client {
     checkKind(this.actor.kind);
     this.windowMs = (o.window ?? 30) * 1000;
     this.connectTimeoutMs = o.connectTimeoutMs ?? 2000;
+    const caFile = process.env.DIBS_TLS_CA;
+    const t = o.tls ?? (caFile ? { ca: readFileSync(caFile) } : false);
+    this.sec = { token: o.token ?? (process.env.DIBS_SECRET || undefined), tls: t === true ? {} : t || null };
   }
 
   /** @internal */
@@ -343,7 +364,7 @@ export class Client {
   async dial(): Promise<Conn> {
     let last: unknown;
     for (let i = 0; i < this.endpoints.length; i++) {
-      try { return await Conn.connect(this.endpoints[this.ep++ % this.endpoints.length], this.connectTimeoutMs); } catch (e) { last = e; }
+      try { return await Conn.connect(this.endpoints[this.ep++ % this.endpoints.length], this.connectTimeoutMs, this.sec); } catch (e) { last = e; }
     }
     throw last instanceof Error ? last : new DibsUnavailable("no dibs endpoint");
   }
@@ -356,7 +377,7 @@ export class Client {
         for (let i = 0; i < this.endpoints.length; i++) {
           const ep = this.endpoints[this.ep++ % this.endpoints.length];
           try {
-            const c = await Conn.connect(ep, this.connectTimeoutMs);
+            const c = await Conn.connect(ep, this.connectTimeoutMs, this.sec);
             for (const l of [...this.leases.values()]) {  // claims are server state: renew what we hold
               if (l.isLost) continue;
               try { await c.request({ op: "renew", key: l.key, token: l.token }, 2000); } catch (e) { if (e instanceof DibsProtocolError) l.fail(e.code); }
