@@ -2,7 +2,7 @@
 import * as assert from "assert";
 import { spawn } from "child_process";
 import * as path from "path";
-import { Client, connect, DibsAborted, DibsBusy, DibsUnavailable, DibsWaitTimeout, Actor } from "../src";
+import { Client, connect, DibsAborted, DibsBusy, DibsConflict, retryConflicts, DibsUnavailable, DibsWaitTimeout, Actor } from "../src";
 
 const root = path.resolve(__dirname, "..", "..", "..", "..");
 const exe = process.env.DIBSD ?? path.join(root, "target", "debug", process.platform === "win32" ? "dibsd.exe" : "dibsd");
@@ -117,6 +117,35 @@ async function main() {
         await la.release();
         await Promise.all([wb, wj, wp]);
         assert.deepEqual(order, ["job", "p", "b"]);
+      },
+      async "a delegated key goes to the chosen waiter and comes back to the delegator"() {
+        const a = await c(as("a")), b = await c(as("b")), x = await c(as("x"));
+        const la = await a.hold("t/10");
+        const order: string[] = [];
+        const wx = x.hold("t/10", async () => { order.push("x"); });                     // first in line
+        await sleep(150);
+        const wb = b.hold("t/10", async () => { order.push("b"); });                     // second
+        await sleep(150);
+        const q = await a.queue("t/10");
+        await la.delegate(q.find((e) => e.actor === "b")!.token);                        // "let b go first"
+        await wb;
+        assert.deepEqual(order, ["b"], "b went ahead of x");
+        assert.equal(la.isLost, false, "the delegator still owns it afterwards");
+        assert.equal((await a.status("t/10"))!.owner.actor.id, "a", "the key came back to a");
+        await la.release();
+        await wx;
+        assert.deepEqual(order, ["b", "x"]);
+      },
+      async "retryConflicts retries a failed version check with backoff and then gives up"() {
+        let tries = 0;
+        const v = await retryConflicts(async () => { if (++tries < 3) throw new DibsConflict("stale"); return tries; }, { baseMs: 5, capMs: 10 });
+        assert.equal(v, 3);
+        tries = 0;
+        await assert.rejects(retryConflicts(async () => { tries++; throw new DibsConflict("stale"); }, { attempts: 4, baseMs: 1, capMs: 2 }), DibsConflict);
+        assert.equal(tries, 4);
+        tries = 0;
+        await assert.rejects(retryConflicts(async () => { tries++; throw new Error("boom"); }, { baseMs: 1 }), /boom/);
+        assert.equal(tries, 1, "other errors are not retried");
       },
       async "a lease outlives its window while alive and frees when the holder dies"() {
         const a = await c(as("a"), 0.9), b = await c(as("b"));

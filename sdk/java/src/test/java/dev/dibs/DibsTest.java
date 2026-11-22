@@ -210,6 +210,42 @@ public final class DibsTest {
                 }
             });
 
+            test("a delegated key goes to the chosen waiter and comes back to the delegator", () -> {
+                Dibs a = as("a", "human"), b = as("b", "human"), x = as("x", "human");
+                Lease la = a.hold("t/10");
+                List<String> order = new CopyOnWriteArrayList<>();
+                Thread tx = new Thread(() -> { try (Lease l = x.hold("t/10")) { order.add("x"); } });
+                tx.start();
+                sleep(250);
+                Thread tb = new Thread(() -> { try (Lease l = b.hold("t/10")) { order.add("b"); } });
+                tb.start();
+                sleep(250);
+                long token = ((Number) a.queue("t/10").stream().filter(e -> e.get("actor").equals("b")).findFirst().get().get("token")).longValue();
+                la.delegate(token);                                                           // "let b go first"
+                try { tb.join(10000); } catch (InterruptedException e) { throw new RuntimeException(e); }
+                check(order.equals(List.of("b")), "b went ahead of x: " + order);
+                check(!la.lost().isDone(), "the delegator still owns it afterwards");
+                check(ownerId(a, "t/10").equals("a"), "the key came back to a");
+                la.close();
+                try { tx.join(10000); } catch (InterruptedException e) { throw new RuntimeException(e); }
+                check(order.equals(List.of("b", "x")), "then x: " + order);
+            });
+
+            test("retryConflicts retries a failed version check with backoff and then gives up", () -> {
+                int[] tries = {0};
+                int v = Dibs.retryConflicts(() -> { if (++tries[0] < 3) throw new DibsException.Conflict("stale"); return tries[0]; }, 5, 5, 10);
+                check(v == 3, "third try wins: " + v);
+                tries[0] = 0;
+                try {
+                    Dibs.retryConflicts(() -> { tries[0]++; throw new DibsException.Conflict("stale"); }, 4, 1, 2);
+                    check(false, "should give up");
+                } catch (DibsException.Conflict expected) { check(tries[0] == 4, "four tries: " + tries[0]); }
+                tries[0] = 0;
+                try {
+                    Dibs.retryConflicts(() -> { tries[0]++; throw new IllegalStateException("boom"); }, 5, 1, 2);
+                } catch (IllegalStateException expected) { check(tries[0] == 1, "other errors are not retried"); }
+            });
+
             test("a lease outlives its window while alive and frees when the holder dies", () -> {
                 Dibs a = Dibs.connect(new String[] {ep}, new Actor("a", "human"), Duration.ofMillis(900), Duration.ofSeconds(2));
                 Dibs b = as("b", "human");

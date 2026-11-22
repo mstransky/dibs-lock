@@ -38,6 +38,12 @@ public final class Lease implements AutoCloseable {
     /** Completes when the hold ended or the connection stayed down for a whole window. */
     public CompletableFuture<Void> lost() { return lost; }
 
+    /**
+     * Hand the key to a specific waiter ({@code token} from {@link Dibs#queue}) until it releases; then it returns to
+     * you. Keep this lease open: it renews as usual while the delegate works. A delegate cannot delegate again.
+     */
+    public void delegate(long toToken) { dibs.delegate(key, token, toToken); }
+
     /** Say which version (and fields) you committed; sent with the release. */
     public void report(Object version, String... fields) {
         Map<String, Object> c = new LinkedHashMap<>();

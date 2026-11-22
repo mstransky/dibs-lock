@@ -26,6 +26,7 @@ import inspect
 import itertools
 import json
 import os
+import random
 import socket
 import threading
 import time
@@ -35,7 +36,7 @@ from typing import Any, Callable, Iterable, Optional
 
 __all__ = [
     "Client", "Lease", "Actor", "connect", "hold", "ahold", "held", "status", "default_client",
-    "DibsError", "DibsUnavailable", "DibsBusy", "DibsWaitTimeout", "DibsCancelled", "DibsProtocolError", "DibsLeaseLost",
+    "DibsError", "DibsUnavailable", "DibsBusy", "DibsWaitTimeout", "DibsCancelled", "DibsProtocolError", "DibsLeaseLost", "DibsConflict", "retry_conflicts",
     "Observation", "observe",
 ]
 
@@ -56,6 +57,10 @@ class DibsWaitTimeout(DibsError):
 
 class DibsCancelled(DibsError):
     """The ``cancel`` event was set while waiting in line. The claim has left the queue."""
+
+
+class DibsConflict(DibsError):
+    """Raise this from your write when your own version check fails; :func:`retry_conflicts` retries on it."""
 
 
 class DibsLeaseLost(DibsError):
@@ -225,6 +230,11 @@ class Lease:
     @property
     def is_lost(self) -> bool:
         return self._lost.is_set()
+
+    def delegate(self, to_token: int) -> None:
+        """Hand the key to a specific waiter (``token`` from ``Client.queue(key)``) until it releases; then it returns
+        to you. Keep this lease open: it renews as usual while the delegate works. A delegate cannot delegate again."""
+        self._client.delegate(self.key, self.token, to_token)
 
     def report(self, version: Any, fields: Iterable[str] = ()) -> None:
         """Say which version (and fields) you committed; sent with the release."""
@@ -543,6 +553,10 @@ class Client:
         """The key's record (``owner``, ``queue``, ``viewers``), or ``None`` when nobody holds it."""
         return self._request({"op": "status", "key": key}).get("record")
 
+    def delegate(self, key: str, token: int, to: int) -> None:
+        """Hand the key you hold (``token``) to the waiter ``to`` until it releases. Prefer ``lease.delegate(to)``."""
+        self._request({"op": "delegate", "key": key, "token": token, "to": to})
+
     def queue(self, key: str) -> list:
         """The waiters in promotion order (who gets the key next): ``{token, actor, class, urgency, effective, why}``,
         ``why`` being ``urgent``, ``aged``, ``cut_in`` or ``fifo``. ``status(key)["queue"]`` is the same people in
@@ -650,3 +664,18 @@ def held(template: str, **kw) -> Callable:
         return wrapper
 
     return wrap
+
+
+def retry_conflicts(fn: Callable[[], Any], attempts: int = 5, base: float = 0.05, cap: float = 2.0,
+                    retry_on: Callable[[BaseException], bool] = lambda e: isinstance(e, DibsConflict)) -> Any:
+    """Call ``fn`` again when your version check fails, sleeping a random time between 0 and ``min(cap, base * 2**try)``
+    seconds (full jitter, so callers that collided do not collide again). ``fn`` must read afresh each time.
+    Other errors, and the last conflict, are raised. A lost ack (:class:`DibsUnavailable`) is deliberately not
+    retried: ask ``client.outcome(lease.idempotency_key)`` first, because the write may have applied."""
+    for i in itertools.count():
+        try:
+            return fn()
+        except Exception as e:
+            if i + 1 >= attempts or not retry_on(e):
+                raise
+            time.sleep(random.uniform(0, min(cap, base * 2 ** i)))

@@ -66,6 +66,11 @@ and `watch` (anonymous, without presence).
 version-check failures. It uses full-jitter backoff and checks `outcome()`
 before retrying a write whose ack was lost.
 
+Built so far (TypeScript `retryConflicts`, Python `retry_conflicts`, Java `Dibs.retryConflicts`): it retries only
+errors the caller raises as `DibsConflict` (their own version check failed), with full-jitter backoff, and never
+retries `DibsUnavailable` on its own. After a lost ack the caller asks `outcome(lease.idempotencyKey)` first,
+because the write may have applied. An automatic `outcome()` check inside the helper is not built yet.
+
 ## Errors
 
 `DibsUnavailableException` (fail closed) · `DibsWaitTimeoutException` ·

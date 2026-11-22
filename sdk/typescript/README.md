@@ -54,6 +54,19 @@ await dibs.queue("note/1");            // [{ token, actor, urgency, effective, w
 await dibs.reprioritize("note/1", token, "high");   // anyone may; only queued claims
 ```
 
+## Let a waiter go first, and retry a failed version check
+
+```ts
+await lease.delegate(token);     // hand the key to that waiter (token from queue()); it comes back to you when it releases
+
+await retryConflicts(async () => {                    // full-jitter backoff, 5 tries by default
+  await dibs.hold(key, async () => {
+    const note = await load(id);                      // read afresh on every try
+    if (!(await saveIfVersion(note.version))) throw new DibsConflict("stale");   // your version check failed
+  });
+});
+```
+
 ## See who has it
 
 ```ts

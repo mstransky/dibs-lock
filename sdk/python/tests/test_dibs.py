@@ -159,6 +159,60 @@ class Tests(Dibsd):
             t.join(10)
         self.assertEqual(order, ["job", "p", "b"])
 
+    def test_a_delegated_key_goes_to_the_chosen_waiter_and_comes_back_to_the_delegator(self):
+        a, b, x = self.client("a"), self.client("b"), self.client("x")
+        la = a.hold("t/10")
+        order = []
+
+        def waiter(c, name):
+            def run():
+                with c.hold("t/10"):
+                    order.append(name)
+            t = threading.Thread(target=run)
+            t.start()
+            time.sleep(0.15)
+            return t
+
+        tx = waiter(x, "x")                                        # first in line
+        tb = waiter(b, "b")                                        # second
+        la.delegate(next(e["token"] for e in a.queue("t/10") if e["actor"] == "b"))   # "let b go first"
+        tb.join(10)
+        self.assertEqual(order, ["b"])                             # b went ahead of x
+        self.assertFalse(la.is_lost)                               # the delegator still owns it afterwards
+        self.assertEqual(a.status("t/10")["owner"]["actor"]["id"], "a")
+        la.release()
+        tx.join(10)
+        self.assertEqual(order, ["b", "x"])
+
+    def test_retry_conflicts_retries_a_failed_version_check_with_backoff_and_then_gives_up(self):
+        calls = []
+
+        def flaky():
+            calls.append(1)
+            if len(calls) < 3:
+                raise dibs.DibsConflict("stale")
+            return len(calls)
+
+        self.assertEqual(dibs.retry_conflicts(flaky, base=0.005, cap=0.01), 3)
+        calls.clear()
+
+        def always():
+            calls.append(1)
+            raise dibs.DibsConflict("stale")
+
+        with self.assertRaises(dibs.DibsConflict):
+            dibs.retry_conflicts(always, attempts=4, base=0.001, cap=0.002)
+        self.assertEqual(len(calls), 4)
+        calls.clear()
+
+        def boom():
+            calls.append(1)
+            raise ValueError("boom")
+
+        with self.assertRaises(ValueError):
+            dibs.retry_conflicts(boom, base=0.001)
+        self.assertEqual(len(calls), 1)                            # other errors are not retried
+
     def test_lease_outlives_its_window_while_alive_and_frees_when_the_holder_dies(self):
         a, b = self.client("a", window=0.9), self.client("b")
         la = a.hold("t/5")

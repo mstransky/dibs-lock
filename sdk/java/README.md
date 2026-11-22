@@ -53,6 +53,20 @@ dibs.reprioritize("note/1", token, "high");                    // anyone may; on
 dibs.statusMany(List.of("note/1", "note/2"));                  // records of the keys that are held
 ```
 
+## Let a waiter go first, and retry a failed version check
+
+```java
+lease.delegate(token);           // hand the key to that waiter (token from queue()); it comes back to you when it releases
+
+Dibs.retryConflicts(() -> {      // full-jitter backoff, 5 tries by default
+    try (Lease l = dibs.hold(key)) {
+        Note note = load(id);                          // read afresh on every try
+        if (!saveIfVersion(note.version)) throw new DibsException.Conflict("stale");   // your version check failed
+        return note;
+    }
+});
+```
+
 ## See who has it
 
 ```java

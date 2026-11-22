@@ -11,6 +11,11 @@ public class DibsException extends RuntimeException {
         public Unavailable(String m, Throwable c) { super(m, c); }
     }
 
+    /** Throw this from your write when your own version check fails; {@link Dibs#retryConflicts} retries on it. */
+    public static final class Conflict extends DibsException {
+        public Conflict(String m) { super(m); }
+    }
+
     public static final class WaitTimeout extends DibsException {
         public WaitTimeout(String m) { super(m); }
     }

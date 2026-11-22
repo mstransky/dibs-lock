@@ -30,6 +30,8 @@ export class DibsUnavailable extends DibsError {}
 export class DibsWaitTimeout extends DibsError {}
 /** The caller's AbortSignal fired while waiting in line. The claim has left the queue. */
 export class DibsAborted extends DibsError {}
+/** Throw this from your write when your own version check fails; `retryConflicts` retries on it. */
+export class DibsConflict extends DibsError {}
 export class DibsProtocolError extends DibsError {
   constructor(public code: string, message = "", public hint = "") { super(`${code}: ${message} ${hint}`.trim()); }
 }
@@ -195,6 +197,12 @@ export class Lease {
     this.timer.unref?.();
   }
   /** @internal */ stop() { if (this.timer) clearInterval(this.timer); }
+
+  /**
+   * Hand the key to a specific waiter (`token` from `queue(key)`) until it releases, then it returns to you.
+   * Keep this lease open: it renews as usual while the delegate works. A delegate cannot delegate again.
+   */
+  async delegate(toToken: number): Promise<void> { await this.client.delegate(this.key, this.token, toToken); }
 
   async release() {
     if (this.released) return;
@@ -455,6 +463,11 @@ export class Client {
     await this.send({ op: "reprioritize", key, token, urgency, actor: by ?? this.actor });
   }
 
+  /** Hand the key you hold (`token`) to the waiter `to` until it releases. Prefer `lease.delegate(to)`. */
+  async delegate(key: string, token: number, to: number): Promise<void> {
+    await this.send({ op: "delegate", key, token, to });
+  }
+
   /**
    * The waiters in promotion order (who gets the key next): `{ token, actor, class, urgency, effective, why }`,
    * `why` being `urgent`, `aged`, `cut_in` or `fifo`. `status(key).queue` is the same people in arrival order.
@@ -525,4 +538,32 @@ function checkKind(kind: string) {
 export async function connect(endpoint?: string | ClientOptions, actor?: Actor): Promise<Client> {
   const o: ClientOptions = typeof endpoint === "object" ? endpoint : { endpoints: endpoint ? [endpoint] : undefined, actor };
   return new Client(o).open();
+}
+
+export interface RetryOptions {
+  /** Tries in all, the first included. Default 5. */
+  attempts?: number;
+  /** First back-off ceiling in ms; it doubles per attempt up to `capMs`. Default 50. */
+  baseMs?: number;
+  /** Largest back-off ceiling in ms. Default 2000. */
+  capMs?: number;
+  /** Which errors to retry. Default: `DibsConflict` (your own version check failed). */
+  retryOn?: (e: unknown) => boolean;
+}
+
+/**
+ * Run `fn` again when your version check fails, sleeping a random time between 0 and min(capMs, baseMs * 2^try)
+ * (full jitter, so callers that collided do not collide again). `fn` must read afresh each time, e.g. re-read the
+ * record inside the hold. Other errors, and the last conflict, are thrown. A lost ack (`DibsUnavailable`) is
+ * deliberately not retried: ask `client.outcome(lease.idempotencyKey)` first, because the write may have applied.
+ */
+export async function retryConflicts<T>(fn: () => Promise<T>, o: RetryOptions = {}): Promise<T> {
+  const attempts = o.attempts ?? 5, base = o.baseMs ?? 50, cap = o.capMs ?? 2000;
+  const retryOn = o.retryOn ?? ((e: unknown) => e instanceof DibsConflict);
+  for (let i = 0; ; i++) {
+    try { return await fn(); } catch (e) {
+      if (i + 1 >= attempts || !retryOn(e)) throw e;
+      await new Promise((res) => setTimeout(res, Math.random() * Math.min(cap, base * 2 ** i)));
+    }
+  }
 }

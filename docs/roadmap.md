@@ -201,10 +201,10 @@ searching each SDK's source, so a "?" means the search found nothing and I did n
 - [x] **Urgency, `reprioritize`, promotion-order `queue()`**: now in TypeScript, Python and Java
   (each tested against a real `dibsd`); .NET has urgency and `reprioritize` (`queue()` not checked).
 - [x] **`statusMany` and `principal`**: now in all four SDKs (Java added both).
-- [ ] **`delegate(toToken)`**: not found in TypeScript, Python or Java (.NET: ? only matched the C#
-  keyword).
-- [ ] **`retryConflicts(fn, attempts, baseMs, capMs)`**: not found in TypeScript, Python or Java
-  (.NET: ?).
+- [x] **`delegate(toToken)`**: now in TypeScript, Python and Java (tested: the waiter goes first and the key
+  comes back to the delegator). .NET: ? not checked.
+- [x] **`retryConflicts(fn, attempts, baseMs, capMs)`**: now in TypeScript, Python and Java, with `DibsConflict`
+  for your failed version check. It does not retry a lost ack by itself; see `docs/sdk-spec.md`. .NET: ? not checked.
 - [ ] **`set_policy`** (per-actor fail-open override, ADR 0009): in no SDK.
 - [ ] **Web middleware** for the other stacks: Express (TypeScript), Spring filter (Java), ASGI/WSGI
   (Python). Only ASP.NET exists.

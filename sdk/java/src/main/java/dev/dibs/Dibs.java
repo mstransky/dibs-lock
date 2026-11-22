@@ -181,6 +181,36 @@ public final class Dibs implements AutoCloseable {
         return r instanceof Map ? (Map<String, Object>) r : new java.util.HashMap<>();
     }
 
+    /** Hand the key you hold ({@code token}) to the waiter {@code to} until it releases. Prefer {@link Lease#delegate}. */
+    public void delegate(String key, long token, long to) {
+        send(map("op", "delegate", "key", key, "token", token, "to", to));
+    }
+
+    /** {@link #retryConflicts(Supplier, int, long, long)} with 5 tries, backing off from 50 ms up to 2 s. */
+    public static <T> T retryConflicts(Supplier<T> fn) { return retryConflicts(fn, 5, 50, 2000); }
+
+    /**
+     * Run {@code fn} again when your version check fails ({@link DibsException.Conflict}), sleeping a random time between
+     * 0 and min(capMs, baseMs * 2^try) (full jitter, so callers that collided do not collide again). {@code fn} must
+     * read afresh each time. Other exceptions, and the last conflict, are thrown. A lost ack
+     * ({@link DibsException.Unavailable}) is deliberately not retried: ask {@link #outcome} first, the write may have applied.
+     */
+    public static <T> T retryConflicts(Supplier<T> fn, int attempts, long baseMs, long capMs) {
+        for (int i = 0; ; i++) {
+            try {
+                return fn.get();
+            } catch (DibsException.Conflict e) {
+                if (i + 1 >= attempts) throw e;
+                try {
+                    Thread.sleep((long) (Math.random() * Math.min(capMs, baseMs * (1L << Math.min(i, 20)))));
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                }
+            }
+        }
+    }
+
     /**
      * The waiters in promotion order (who gets the key next): maps with {@code token, actor, class, urgency,
      * effective, why}, {@code why} being {@code urgent}, {@code aged}, {@code cut_in} or {@code fifo}.

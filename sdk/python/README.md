@@ -54,6 +54,19 @@ dibs.queue("note/1")                   # [{token, actor, urgency, effective, why
 dibs.reprioritize("note/1", token, "high")   # anyone may; only queued claims
 ```
 
+## Let a waiter go first, and retry a failed version check
+
+```python
+lease.delegate(token)            # hand the key to that waiter (token from queue()); it comes back to you when it releases
+
+def save():
+    with dibs.hold(key):
+        note = load(id)                                # read afresh on every try
+        if not save_if_version(note.version):
+            raise dibs.DibsConflict("stale")           # your version check failed
+dibs.retry_conflicts(save)                             # full-jitter backoff, 5 tries by default
+```
+
 ## See who has it
 
 ```python
