@@ -30,6 +30,22 @@ var rec = await dibs.StatusAsync($"order/{id}");   // JSON null when nobody hold
 If Dibs cannot be reached, `HoldAsync` throws `DibsUnavailableException`: refuse the write
 (HTTP 503) and keep reads working.
 
+## Who is next, let a waiter go first, retry a failed version check
+
+```csharp
+var line = await dibs.QueueAsync(key);                       // waiters in promotion order, each with a token and a why
+await dibs.ReprioritizeAsync(key, token, Urgency.High);      // move a queued waiter up (audited)
+await lease.DelegateAsync(token);                            // hand the key to that waiter; it comes back to you
+
+await DibsRetry.RetryConflictsAsync(async () =>              // full-jitter backoff, 5 tries by default
+{
+    await using var l = await dibs.HoldAsync(key);
+    var note = await LoadAsync(id);                          // read afresh on every try
+    if (!await SaveIfVersionAsync(note.Version)) throw new DibsConflictException("stale");
+    return note;
+});
+```
+
 ## Web apps
 
 `Dibs.AspNetCore` (`dibs-lock-aspnetcore`) wraps all of the above as `AddDibs` plus

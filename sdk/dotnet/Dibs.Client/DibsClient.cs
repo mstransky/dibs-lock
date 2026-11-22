@@ -19,6 +19,12 @@ public interface IDibsClient : IAsyncDisposable
     /// <summary>The key's record, or a JSON null element if the key is idle.</summary>
     Task<JsonElement> StatusAsync(string key, CancellationToken ct = default);
     Task<IReadOnlyDictionary<string, JsonElement>> StatusManyAsync(IEnumerable<string> keys, CancellationToken ct = default);
+    /// <summary>The waiters in promotion order (who gets the key next): <c>{token, actor, class, urgency, effective, why}</c>,
+    /// <c>why</c> being urgent, aged, cut_in or fifo. <c>StatusAsync(key)</c>'s queue is the same people in arrival order.</summary>
+    Task<JsonElement> QueueAsync(string key, CancellationToken ct = default);
+    /// <summary>Change a waiter's urgency (any caller may; <paramref name="token"/> comes from <see cref="QueueAsync"/>).
+    /// Only queued claims can be changed: anything else is a <see cref="DibsProtocolException"/> with code not_queued.</summary>
+    Task ReprioritizeAsync(string key, long token, Urgency urgency, DibsActor? by = null, CancellationToken ct = default);
     /// <summary>The recorded outcome of a release, or null if unknown or expired.</summary>
     Task<JsonElement?> OutcomeAsync(string idempotencyKey, CancellationToken ct = default);
 }
@@ -331,6 +337,15 @@ public sealed class DibsClient : IDibsClient
 
     public async Task<IReadOnlyDictionary<string, JsonElement>> StatusManyAsync(IEnumerable<string> keys, CancellationToken ct = default) =>
         await CallAsync(c => c.StatusManyAsync(keys, ct), _opt.ConnectTimeout, ct);
+
+    public Task<JsonElement> QueueAsync(string key, CancellationToken ct = default) =>
+        CallAsync(c => c.QueueAsync(key, ct), _opt.ConnectTimeout, ct);
+
+    public Task ReprioritizeAsync(string key, long token, Urgency urgency, DibsActor? by = null, CancellationToken ct = default) =>
+        CallAsync(c => c.ReprioritizeAsync(key, token, urgency == Urgency.High ? "high" : "normal", by ?? Actor, ct), _opt.ConnectTimeout, ct);
+
+    internal Task DelegateAsync(string key, long token, long to, CancellationToken ct) =>
+        CallAsync(c => c.DelegateAsync(key, token, to, ct), _opt.ConnectTimeout, ct);
 
     public Task<JsonElement?> OutcomeAsync(string idempotencyKey, CancellationToken ct = default) =>
         CallAsync(c => c.OutcomeAsync(idempotencyKey, ct), _opt.ConnectTimeout, ct);

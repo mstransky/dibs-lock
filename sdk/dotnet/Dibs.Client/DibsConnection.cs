@@ -180,6 +180,13 @@ public sealed class DibsConnection : IAsyncDisposable
     public async Task<JsonElement> StatusAsync(string key, CancellationToken ct = default) =>
         (await RequestAsync(new JsonObject { ["op"] = "status", ["key"] = key }, ct)).GetProperty("record");
 
+    /// <summary>The waiters in promotion order: <c>{token, actor, class, urgency, effective, why}</c>.</summary>
+    public async Task<JsonElement> QueueAsync(string key, CancellationToken ct = default)
+    {
+        var r = await RequestAsync(new JsonObject { ["op"] = "status", ["key"] = key }, ct);
+        return r.TryGetProperty("queue", out var q) ? q.Clone() : JsonDocument.Parse("[]").RootElement.Clone();
+    }
+
     public async Task<Dictionary<string, JsonElement>> StatusManyAsync(IEnumerable<string> keys, CancellationToken ct = default)
     {
         var r = await RequestAsync(new JsonObject { ["op"] = "status_many", ["keys"] = Strings(keys) }, ct);

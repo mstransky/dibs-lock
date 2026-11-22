@@ -104,4 +104,7 @@ public sealed class DibsBusyException(string key, DibsActor? owner, long expires
     public int QueueDepth { get; } = queueDepth;
 }
 
+/// <summary>Throw this from your write when your own version check fails; <see cref="DibsRetry.RetryConflictsAsync{T}"/> retries on it.</summary>
+public sealed class DibsConflictException(string message) : DibsException(message);
+
 public sealed class DibsWaitTimeoutException(string key) : DibsException($"timed out waiting for '{key}'");

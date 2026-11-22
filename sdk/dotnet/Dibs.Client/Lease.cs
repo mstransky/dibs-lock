@@ -101,6 +101,10 @@ public sealed class Lease : IAsyncDisposable
         catch (DibsException) { }
     }
 
+    /// <summary>Hand the key to a specific waiter (<c>token</c> from <c>QueueAsync</c>) until it releases; then it returns
+    /// to you. Keep this lease open: it renews as usual while the delegate works. A delegate cannot delegate again.</summary>
+    public Task DelegateAsync(long toToken, CancellationToken ct = default) => _client.DelegateAsync(Key, Token, toToken, ct);
+
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;

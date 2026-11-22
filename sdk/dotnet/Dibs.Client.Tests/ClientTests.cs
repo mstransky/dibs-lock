@@ -208,6 +208,74 @@ public class ClientTests : IClassFixture<ServerFixture>
     }
 
     [Fact]
+    public async Task Queue_shows_promotion_order_and_a_waiter_can_be_reprioritized()
+    {
+        var key = Key();
+        await using var a = await NewClient("a");
+        await using var b = await NewClient("b");
+        await using var c = await NewClient("c");
+        await using var first = await a.HoldAsync(key, Opts());
+        var tb = b.HoldAsync(key, Opts());
+        await Wait.Until(() => QueueLength(a.StatusAsync(key).Result) == 1);
+        var tc = c.HoldAsync(key, Opts());
+        await Wait.Until(() => QueueLength(a.StatusAsync(key).Result) == 2);
+        var q = await a.QueueAsync(key);
+        Assert.Equal(["b", "c"], q.EnumerateArray().Select(e => e.GetProperty("actor").GetString()!).ToArray());
+        var cToken = q.EnumerateArray().First(e => e.GetProperty("actor").GetString() == "c").GetProperty("token").GetInt64();
+        await a.ReprioritizeAsync(key, cToken, Urgency.High);
+        q = await a.QueueAsync(key);
+        Assert.Equal(["c", "b"], q.EnumerateArray().Select(e => e.GetProperty("actor").GetString()!).ToArray());
+        await first.DisposeAsync();
+        await using var got = await tc.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.False(tb.IsCompleted);
+        await got.DisposeAsync();
+        await using var last = await tb.WaitAsync(TimeSpan.FromSeconds(3));
+    }
+
+    [Fact]
+    public async Task A_delegated_key_goes_to_the_chosen_waiter_and_comes_back_to_the_delegator()
+    {
+        var key = Key();
+        await using var a = await NewClient("a");
+        await using var b = await NewClient("b");
+        await using var x = await NewClient("x");
+        await using var la = await a.HoldAsync(key, Opts());
+        var tx = x.HoldAsync(key, Opts());
+        await Wait.Until(() => QueueLength(a.StatusAsync(key).Result) == 1);
+        var tb = b.HoldAsync(key, Opts());
+        await Wait.Until(() => QueueLength(a.StatusAsync(key).Result) == 2);
+        var bToken = (await a.QueueAsync(key)).EnumerateArray().First(e => e.GetProperty("actor").GetString() == "b").GetProperty("token").GetInt64();
+        await la.DelegateAsync(bToken);                                     // "let b go first"
+        await using var lb = await tb.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.False(tx.IsCompleted);                                       // b went ahead of x
+        await lb.DisposeAsync();
+        Assert.Equal("a", (await a.StatusAsync(key)).GetProperty("owner").GetProperty("actor").GetProperty("id").GetString());
+        await la.DisposeAsync();
+        await using var lx = await tx.WaitAsync(TimeSpan.FromSeconds(3));
+    }
+
+    [Fact]
+    public async Task RetryConflicts_retries_a_failed_version_check_with_backoff_and_then_gives_up()
+    {
+        var tries = 0;
+        var v = await DibsRetry.RetryConflictsAsync(() =>
+        {
+            if (++tries < 3) throw new DibsConflictException("stale");
+            return Task.FromResult(tries);
+        }, 5, TimeSpan.FromMilliseconds(5), TimeSpan.FromMilliseconds(10));
+        Assert.Equal(3, v);
+
+        tries = 0;
+        await Assert.ThrowsAsync<DibsConflictException>(() => DibsRetry.RetryConflictsAsync<int>(() => { tries++; throw new DibsConflictException("stale"); },
+            4, TimeSpan.FromMilliseconds(1), TimeSpan.FromMilliseconds(2)));
+        Assert.Equal(4, tries);
+
+        tries = 0;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DibsRetry.RetryConflictsAsync<int>(() => { tries++; throw new InvalidOperationException("boom"); }));
+        Assert.Equal(1, tries);                                             // other errors are not retried
+    }
+
+    [Fact]
     public async Task Urgent_waiter_is_promoted_first()
     {
         var key = Key();
