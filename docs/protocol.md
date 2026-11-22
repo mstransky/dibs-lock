@@ -229,6 +229,13 @@ generated from `crates/dibs-core/src/errors.rs`.
 
 ## Events
 
+**Who hears what.** `granted`, `reverted` and `ended` go to the connection that holds or waits with that
+`token` and to every connection that `watch`es or `observe`s the key. A connection that only holds or waits does
+not hear them for other tokens: a hand-off costs one message to the new owner, not one to each waiter (with 200
+waiters on one key that was the main cost). Everything else (`changed`, `queue_changed`, `reprioritized`,
+`viewer_joined`, `viewer_left`) goes to every subscriber of the key. A client that needs to see other actors'
+grants, such as a UI, uses `watch`.
+
 | `event` | Fields | Meaning |
 |---|---|---|
 | `granted` | `seq`, `key`, `token`, `expires_at`, `cut_in`, `why?` | `token` owns `key`; must `renew` before `expires_at`. `why` = `urgent`/`aged`/`cut_in`/`fifo` (absent for a delegation) |

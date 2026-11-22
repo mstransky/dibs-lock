@@ -10,9 +10,7 @@
 {"conn":"bob","expect_none":true}
 {"clock":1000}
 {"conn":"alice","expect":{"event":"ended","key":"k","token":"$t1","reason":"expired"}}
-{"conn":"alice","expect":{"event":"granted","key":"k","token":"$t2","expires_at":2000,"cut_in":false,"why":"fifo"}}
 {"conn":"alice","expect":{"event":"queue_changed","key":"k","depth":0,"queue":[]}}
-{"conn":"bob","expect":{"event":"ended","key":"k","token":"$t1","reason":"expired"}}
 {"conn":"bob","expect":{"event":"granted","key":"k","token":"$t2","expires_at":2000,"cut_in":false,"why":"fifo"}}
 {"conn":"bob","expect":{"event":"queue_changed","key":"k","depth":0,"queue":[]}}
 {"note":"alice's token is gone"}

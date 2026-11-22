@@ -20,11 +20,7 @@
 {"conn":"alice","send":{"id":2,"op":"release","key":"k","token":"$t1"}}
 {"conn":"alice","expect":{"id":2,"result":"ok"}}
 {"conn":"alice","expect":{"event":"ended","key":"k","token":"$t1","reason":"released"}}
-{"conn":"alice","expect":{"event":"granted","key":"k","token":"$t2","expires_at":6000,"cut_in":false,"why":"aged"}}
 {"conn":"alice","expect":{"event":"queue_changed","key":"k","depth":1,"queue":[{"token":"$t3","why":"fifo"}]}}
-{"conn":"bob","expect":{"event":"ended","key":"k","token":"$t1","reason":"released"}}
 {"conn":"bob","expect":{"event":"granted","key":"k","token":"$t2","expires_at":6000,"cut_in":false,"why":"aged"}}
 {"conn":"bob","expect":{"event":"queue_changed","key":"k","depth":1,"queue":[{"token":"$t3","why":"fifo"}]}}
-{"conn":"carol","expect":{"event":"ended","key":"k","token":"$t1","reason":"released"}}
-{"conn":"carol","expect":{"event":"granted","key":"k","token":"$t2","expires_at":6000,"cut_in":false,"why":"aged"}}
 {"conn":"carol","expect":{"event":"queue_changed","key":"k","depth":1,"queue":[{"token":"$t3","why":"fifo"}]}}

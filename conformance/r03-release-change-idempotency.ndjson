@@ -20,7 +20,6 @@
 {"conn":"bob","send":{"id":1,"op":"acquire","key":"k","actor":{"id":"bob","kind":"human"},"window_ms":100}}
 {"conn":"bob","expect":{"expires_at":100,"id":1,"result":"owner","token":"$t2"}}
 {"clock":100}
-{"conn":"alice","expect":{"event":"ended","key":"k","token":"$t2","reason":"expired"}}
 {"conn":"bob","expect":{"event":"ended","key":"k","token":"$t2","reason":"expired"}}
 {"conn":"watcher","expect":{"event":"ended","key":"k","token":"$t2","reason":"expired"}}
 {"conn":"bob","send":{"id":2,"op":"release","key":"k","token":"$t2","change":{"version":"v3","fields":["title"]},"idempotency_key":"w2"}}

@@ -12,11 +12,9 @@
 {"conn":"carol","expect":{"event":"queue_changed","key":"k","depth":2,"queue":[{"token":"$t2","why":"fifo"},{"token":"$t3","why":"fifo"}]}}
 {"conn":"alice","send":{"id":2,"op":"delegate","key":"k","token":"$t1","to":"$t2"}}
 {"conn":"alice","expect":{"id":2,"result":"ok"}}
-{"conn":"alice","expect":{"event":"granted","key":"k","token":"$t2","expires_at":5000,"cut_in":false}}
 {"conn":"alice","expect":{"event":"queue_changed","key":"k","depth":1,"queue":[{"token":"$t3","why":"fifo"}]}}
 {"conn":"bob","expect":{"event":"granted","key":"k","token":"$t2","expires_at":5000,"cut_in":false}}
 {"conn":"bob","expect":{"event":"queue_changed","key":"k","depth":1,"queue":[{"token":"$t3","why":"fifo"}]}}
-{"conn":"carol","expect":{"event":"granted","key":"k","token":"$t2","expires_at":5000,"cut_in":false}}
 {"conn":"carol","expect":{"event":"queue_changed","key":"k","depth":1,"queue":[{"token":"$t3","why":"fifo"}]}}
 {"note":"suspended delegator renews with ok and does not expire"}
 {"conn":"alice","send":{"id":3,"op":"renew","key":"k","token":"$t1"}}
@@ -29,13 +27,9 @@
 {"conn":"bob","send":{"id":3,"op":"delegate","key":"k","token":"$t2","to":"$t3"}}
 {"conn":"bob","expect":{"code":"nested_delegation","id":3,"result":"error"}}
 {"conn":"bob","send":{"id":4,"op":"release","key":"k","token":"$t2"}}
-{"conn":"alice","expect":{"event":"ended","key":"k","token":"$t2","reason":"released"}}
 {"conn":"alice","expect":{"event":"reverted","key":"k","token":"$t1","expires_at":3000}}
 {"conn":"bob","expect":{"id":4,"result":"ok"}}
 {"conn":"bob","expect":{"event":"ended","key":"k","token":"$t2","reason":"released"}}
-{"conn":"bob","expect":{"event":"reverted","key":"k","token":"$t1","expires_at":3000}}
-{"conn":"carol","expect":{"event":"ended","key":"k","token":"$t2","reason":"released"}}
-{"conn":"carol","expect":{"event":"reverted","key":"k","token":"$t1","expires_at":3000}}
 {"note":"alice owns again with a fresh lease from now (2000 + 1000)"}
 {"conn":"alice","send":{"id":4,"op":"renew","key":"k","token":"$t1"}}
 {"conn":"alice","expect":{"expires_at":3000,"id":4,"result":"owner","token":"$t1"}}

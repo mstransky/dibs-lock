@@ -6,7 +6,7 @@
 //! Cluster (`--node-id` + `--peers`): every command is a Raft log entry
 //! (ADR 0008); the engine is the same, driven by the replicated log.
 
-use dibs_core::{wants, Command, Config, Engine, Event, Millis, Policy, Reply};
+use dibs_core::{wants, Command, Config, Engine, Event, Millis, Policy, Reply, Token};
 use dibs_raft::openraft::async_runtime::watch::WatchReceiver;
 use dibs_raft::openraft::errors::{ClientWriteError, LinearizableReadError, RaftError};
 use dibs_raft::openraft::impls::ProgressResponder;
@@ -299,6 +299,13 @@ struct Hub {
     /// Holding, waiting or `watch` removes the entry: that connection hears
     /// every event.
     viewer_only: HashMap<(String, ConnId), Vec<String>>,
+    /// `(key, conn)` pairs that `watch` or `observe` the key: they hear every
+    /// `granted`, `reverted` and `ended`. A connection that only holds or waits
+    /// hears those for its own tokens (see `claims`), so a hand-off costs one
+    /// message to the new owner instead of one to every waiter.
+    watching: HashSet<(String, ConnId)>,
+    /// Which connection holds or waits with each token.
+    claims: HashMap<(String, Token), ConnId>,
     /// Cluster: writes answered `unavailable` after their deadline, as
     /// `(conn, request id)`. If one commits later its reply is not sent.
     abandoned: HashSet<(ConnId, String)>,
@@ -326,14 +333,35 @@ impl Hub {
         }
     }
 
-    fn publish(&self, events: &[Event]) {
+    fn publish(&mut self, events: &[Event]) {
+        self.publish_to_subscribers(events);
+        // A claim that ended has no more events to deliver.
+        for e in events {
+            if let Event::Ended { key, token, .. } = e {
+                self.claims.remove(&(key.clone(), *token));
+            }
+        }
+    }
+
+    fn publish_to_subscribers(&self, events: &[Event]) {
         for e in events {
             self.metrics.observe(e);
             let Some(ids) = self.subs.get(e.key()) else {
                 continue;
             };
             let line = serde_json::to_string(e).expect("events serialize");
+            let own = match e {
+                Event::Granted { key, token, .. }
+                | Event::Reverted { key, token, .. }
+                | Event::Ended { key, token, .. } => Some(self.claims.get(&(key.clone(), *token))),
+                _ => None,
+            };
             for id in ids {
+                if let Some(owner) = own {
+                    if owner != Some(id) && !self.watching.contains(&(e.key().to_owned(), *id)) {
+                        continue;
+                    }
+                }
                 if let Event::Changed { key, change, .. } = e {
                     if let Some(f) = self.viewer_only.get(&(key.clone(), *id)) {
                         if !wants(f, &change.fields) {
@@ -351,9 +379,14 @@ impl Hub {
     /// Holding, waiting or observing is itself a subscription. In a cluster
     /// this runs when the command is applied, so a follower that only refuses
     /// the command never subscribes the connection.
-    fn subscribe_for(&mut self, cmd: &Command, conn: ConnId) {
+    fn subscribe_for(&mut self, cmd: &Command, reply: &Reply, conn: ConnId) {
         match cmd {
-            Command::Acquire { key, .. } => self.subscribe(key, conn),
+            Command::Acquire { key, .. } => {
+                self.subscribe(key, conn);
+                if let Reply::Owner { token, .. } | Reply::Queued { token, .. } = reply {
+                    self.claims.insert((key.clone(), *token), conn);
+                }
+            }
             Command::Observe { key, fields, .. } => self.subscribe_viewer(key, conn, fields),
             _ => {}
         }
@@ -367,6 +400,7 @@ impl Hub {
 
     /// Viewer subscription: filtered unless the connection already has a full one.
     fn subscribe_viewer(&mut self, key: &str, conn: ConnId, fields: &[String]) {
+        self.watching.insert((key.to_owned(), conn));
         let fresh = self.subs.entry(key.to_owned()).or_default().insert(conn);
         let entry = (key.to_owned(), conn);
         if fresh {
@@ -385,6 +419,7 @@ impl Hub {
     }
 
     fn unsubscribe(&mut self, key: &str, conn: ConnId) {
+        self.watching.remove(&(key.to_owned(), conn));
         self.viewer_only.remove(&(key.to_owned(), conn));
         if let Some(set) = self.subs.get_mut(key) {
             set.remove(&conn);
@@ -399,6 +434,8 @@ impl Hub {
         self.kick.remove(&conn);
         self.abandoned.retain(|(c, _)| *c != conn);
         self.viewer_only.retain(|(_, c), _| *c != conn);
+        self.watching.retain(|(_, c)| *c != conn);
+        self.claims.retain(|_, c| *c != conn);
         self.subs.retain(|_, set| {
             set.remove(&conn);
             !set.is_empty()
@@ -508,6 +545,7 @@ impl Hub {
                     }
                 }
                 self.subscribe(&k, conn);
+                self.watching.insert((k.clone(), conn));
                 return Value::Null;
             }
             ("unwatch", Some(k)) => {
@@ -534,7 +572,7 @@ impl Hub {
                     }
                     let (reply, events) = self.engine.apply(cmd.clone(), now);
                     if !matches!(reply, Reply::Busy { .. }) {
-                        self.subscribe_for(&cmd, conn);
+                        self.subscribe_for(&cmd, &reply, conn);
                     }
                     self.audit(now, Some(&cmd), Some(&reply), &events);
                     self.dirty = true;
@@ -744,7 +782,7 @@ async fn start_cluster(hub: &Arc<Mutex<Hub>>, opts: &Opts) {
                     return;
                 }
                 if !matches!(resp.reply, Reply::Busy { .. }) {
-                    h.subscribe_for(&req.cmd, o.conn);
+                    h.subscribe_for(&req.cmd, &resp.reply, o.conn);
                 }
                 if h.abandoned.remove(&(o.conn, o.id.to_string())) {
                     // The client was already told `unavailable`.

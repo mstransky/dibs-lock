@@ -24,5 +24,4 @@
 {"conn":"alice2","expect":{"event":"changed","key":"k","seq":4,"change":{"version":"v2"}}}
 {"note":"bob is granted; the dropped connection did not stall the line"}
 {"conn":"bob","expect":{"event":"changed","key":"k","seq":4}}
-{"conn":"bob","expect":{"event":"ended","key":"k","token":"$t2","reason":"released"}}
 {"conn":"bob","expect":{"event":"granted","key":"k","token":"$t3"}}

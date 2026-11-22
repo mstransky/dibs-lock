@@ -19,14 +19,8 @@
 {"conn":"alice","send":{"id":2,"op":"release","key":"k","token":"$t1"}}
 {"conn":"alice","expect":{"id":2,"result":"ok"}}
 {"conn":"alice","expect":{"event":"ended","key":"k","token":"$t1","reason":"released"}}
-{"conn":"alice","expect":{"event":"granted","key":"k","token":"$t4","expires_at":5000,"cut_in":false,"why":"urgent"}}
 {"conn":"alice","expect":{"event":"queue_changed","key":"k","depth":2,"queue":[{"token":"$t3","why":"cut_in"},{"token":"$t2","why":"fifo"}]}}
-{"conn":"bob","expect":{"event":"ended","key":"k","token":"$t1","reason":"released"}}
-{"conn":"bob","expect":{"event":"granted","key":"k","token":"$t4","expires_at":5000,"cut_in":false,"why":"urgent"}}
 {"conn":"bob","expect":{"event":"queue_changed","key":"k","depth":2,"queue":[{"token":"$t3","why":"cut_in"},{"token":"$t2","why":"fifo"}]}}
-{"conn":"carol","expect":{"event":"ended","key":"k","token":"$t1","reason":"released"}}
-{"conn":"carol","expect":{"event":"granted","key":"k","token":"$t4","expires_at":5000,"cut_in":false,"why":"urgent"}}
 {"conn":"carol","expect":{"event":"queue_changed","key":"k","depth":2,"queue":[{"token":"$t3","why":"cut_in"},{"token":"$t2","why":"fifo"}]}}
-{"conn":"dave","expect":{"event":"ended","key":"k","token":"$t1","reason":"released"}}
 {"conn":"dave","expect":{"event":"granted","key":"k","token":"$t4","expires_at":5000,"cut_in":false,"why":"urgent"}}
 {"conn":"dave","expect":{"event":"queue_changed","key":"k","depth":2,"queue":[{"token":"$t3","why":"cut_in"},{"token":"$t2","why":"fifo"}]}}

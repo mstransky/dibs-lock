@@ -51,6 +51,14 @@ With 20 clients it changes nothing, as the line is shorter than the cap. The eve
 remaining cost is that every hand-off still sends `ended`, `granted` and `queue_changed` to every waiter.
 Runs vary by about 30% on a laptop, so read these as an order of magnitude.
 
+## `granted`, `reverted` and `ended` only to the token's owner and to watchers
+
+Events per cycle fell by half (20 clients 78.7 to 40.9, 200 clients 532 to 264, default cap) but throughput moved
+little (20 clients about 1,470 to 1,600 cycles/s; 200 clients about 107). What is left is `queue_changed`, sent to
+every waiter on every hand-off, which is the same O(N) fan-out that a waiter needs to learn its new position.
+Cutting it further means a waiter would no longer get a push for every move of the line, so it is a separate
+decision.
+
 ## Not measured yet
 
 3 nodes (flush and `--no-flush`), a real network, 2,000 clients, snapshot pauses, tick cost with many keys, and a

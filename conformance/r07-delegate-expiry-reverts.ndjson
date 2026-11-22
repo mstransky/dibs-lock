@@ -7,12 +7,9 @@
 {"conn":"bob","expect":{"event":"queue_changed","key":"k","depth":1,"queue":[{"token":"$t2","why":"fifo"}]}}
 {"conn":"alice","send":{"id":2,"op":"delegate","key":"k","token":"$t1","to":"$t2"}}
 {"conn":"alice","expect":{"id":2,"result":"ok"}}
-{"conn":"alice","expect":{"event":"granted","key":"k","token":"$t2","expires_at":500,"cut_in":false}}
 {"conn":"alice","expect":{"event":"queue_changed","key":"k","depth":0,"queue":[]}}
 {"conn":"bob","expect":{"event":"granted","key":"k","token":"$t2","expires_at":500,"cut_in":false}}
 {"conn":"bob","expect":{"event":"queue_changed","key":"k","depth":0,"queue":[]}}
 {"clock":500}
-{"conn":"alice","expect":{"event":"ended","key":"k","token":"$t2","reason":"not_acked"}}
 {"conn":"alice","expect":{"event":"reverted","key":"k","token":"$t1","expires_at":1500}}
 {"conn":"bob","expect":{"event":"ended","key":"k","token":"$t2","reason":"not_acked"}}
-{"conn":"bob","expect":{"event":"reverted","key":"k","token":"$t1","expires_at":1500}}

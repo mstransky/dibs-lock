@@ -15,13 +15,9 @@
 {"conn":"alice","send":{"id":2,"op":"release","key":"strict/1","token":"$t1"}}
 {"conn":"alice","expect":{"id":2,"result":"ok"}}
 {"conn":"alice","expect":{"event":"ended","key":"strict/1","token":"$t1","reason":"released"}}
-{"conn":"alice","expect":{"event":"granted","key":"strict/1","token":"$t2","expires_at":5000,"cut_in":false,"why":"fifo"}}
 {"conn":"alice","expect":{"event":"queue_changed","key":"strict/1","depth":1,"queue":[{"token":"$t3","why":"fifo"}]}}
-{"conn":"bob","expect":{"event":"ended","key":"strict/1","token":"$t1","reason":"released"}}
 {"conn":"bob","expect":{"event":"granted","key":"strict/1","token":"$t2","expires_at":5000,"cut_in":false,"why":"fifo"}}
 {"conn":"bob","expect":{"event":"queue_changed","key":"strict/1","depth":1,"queue":[{"token":"$t3","why":"fifo"}]}}
-{"conn":"carol","expect":{"event":"ended","key":"strict/1","token":"$t1","reason":"released"}}
-{"conn":"carol","expect":{"event":"granted","key":"strict/1","token":"$t2","expires_at":5000,"cut_in":false,"why":"fifo"}}
 {"conn":"carol","expect":{"event":"queue_changed","key":"strict/1","depth":1,"queue":[{"token":"$t3","why":"fifo"}]}}
 {"note":"without the policy, short work cuts in again"}
 {"conn":"admin","send":{"id":2,"op":"set_policy","prefix":"strict/","policy":null}}
@@ -43,11 +39,7 @@
 {"conn":"alice","send":{"id":4,"op":"release","key":"strict/2","token":"$t4"}}
 {"conn":"alice","expect":{"id":4,"result":"ok"}}
 {"conn":"alice","expect":{"event":"ended","key":"strict/2","token":"$t4","reason":"released"}}
-{"conn":"alice","expect":{"event":"granted","key":"strict/2","token":"$t6","expires_at":5000,"cut_in":true,"why":"cut_in"}}
 {"conn":"alice","expect":{"event":"queue_changed","key":"strict/2","depth":1,"queue":[{"token":"$t5","why":"fifo"}]}}
-{"conn":"bob","expect":{"event":"ended","key":"strict/2","token":"$t4","reason":"released"}}
-{"conn":"bob","expect":{"event":"granted","key":"strict/2","token":"$t6","expires_at":5000,"cut_in":true,"why":"cut_in"}}
 {"conn":"bob","expect":{"event":"queue_changed","key":"strict/2","depth":1,"queue":[{"token":"$t5","why":"fifo"}]}}
-{"conn":"carol","expect":{"event":"ended","key":"strict/2","token":"$t4","reason":"released"}}
 {"conn":"carol","expect":{"event":"granted","key":"strict/2","token":"$t6","expires_at":5000,"cut_in":true,"why":"cut_in"}}
 {"conn":"carol","expect":{"event":"queue_changed","key":"strict/2","depth":1,"queue":[{"token":"$t5","why":"fifo"}]}}

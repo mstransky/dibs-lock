@@ -16,8 +16,6 @@
 {"conn":"alice","send":{"id":2,"op":"release","key":"k","token":"$t1"}}
 {"conn":"alice","expect":{"id":2,"result":"ok"}}
 {"conn":"alice","expect":{"event":"ended","key":"k","token":"$t1","reason":"released"}}
-{"conn":"alice","expect":{"event":"granted","key":"k","token":"$t2","expires_at":1300,"cut_in":false,"why":"fifo"}}
 {"conn":"alice","expect":{"event":"queue_changed","key":"k","depth":0,"queue":[]}}
-{"conn":"carol","expect":{"event":"ended","key":"k","token":"$t1","reason":"released"}}
 {"conn":"carol","expect":{"event":"granted","key":"k","token":"$t2","expires_at":1300,"cut_in":false,"why":"fifo"}}
 {"conn":"carol","expect":{"event":"queue_changed","key":"k","depth":0,"queue":[]}}
