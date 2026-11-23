@@ -491,8 +491,9 @@ linearizable reads, simultaneous-owner check in the 20-way test (see M3).
   sends 3,000 garbage, truncated and type-mutated requests and checks that every one gets a JSON answer and the server
   lives; it found a panic (`window_ms` of `u64::MAX` overflowed `now + window_ms`, which in a cluster would have
   stopped every node on one command), fixed by the window cap and saturating arithmetic. *Slow readers ✅:* `--max-outbound-bytes` (default 16 MiB per connection) closes a client that stopped
-  reading; the test shows the server holding 8.7 MB for a stalled client without it. *Still open:* a connection cap and per-connection request rate, and
-  `cargo fuzz` targets.
+  reading; the test shows the server holding 8.7 MB for a stalled client without it. *Connection cap and rate ✅:* `--max-connections` (default 10000), `--max-connections-per-ip`,
+  `--max-requests-per-sec` with `--request-burst` (a refused request is not run, `retry_after_ms` says when to resend). *Still open:* the SDKs
+  do not yet back off on `rate_limited`, and `cargo fuzz` targets.
 - Dependency and supply-chain checks in CI (`cargo audit`, `cargo deny`),
   `cargo fuzz` targets, no `unsafe` outside reviewed spots; an external
   review before the first public release.

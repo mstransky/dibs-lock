@@ -31,6 +31,8 @@ pub struct Metrics {
     viewers_joined: AtomicU64,
     requests: AtomicU64,
     slow_readers_closed: AtomicU64,
+    connections_refused: AtomicU64,
+    rate_limited: AtomicU64,
     auth_failed: AtomicU64,
     tick_lag_ms: AtomicU64,
     tick_lag_max_ms: AtomicU64,
@@ -89,6 +91,14 @@ impl Metrics {
 
     pub fn slow_reader_closed(&self) {
         self.slow_readers_closed.fetch_add(1, Relaxed);
+    }
+
+    pub fn connection_refused(&self) {
+        self.connections_refused.fetch_add(1, Relaxed);
+    }
+
+    pub fn rate_limited(&self) {
+        self.rate_limited.fetch_add(1, Relaxed);
     }
 }
 
@@ -199,6 +209,18 @@ fn render_metrics(hub: &Hub) -> String {
         "slow_readers_closed_total",
         "Connections closed because they stopped reading and --max-outbound-bytes piled up.",
         g(&m.slow_readers_closed),
+    );
+    counter(
+        &mut o,
+        "connections_refused_total",
+        "Connections closed at accept because --max-connections or --max-connections-per-ip was reached.",
+        g(&m.connections_refused),
+    );
+    counter(
+        &mut o,
+        "rate_limited_total",
+        "Requests refused because a connection went over --max-requests-per-sec.",
+        g(&m.rate_limited),
     );
     counter(
         &mut o,

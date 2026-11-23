@@ -161,7 +161,7 @@ Metrics, all prefixed `dibs_`: gauges `active_keys`, `owned_keys`,
 `unacknowledged_owners`, `queue_depth`, `queue_depth_max`, `viewers`,
 `connections`, `uptime_seconds`, `tick_lag_ms` (how late the last expiry tick ran),
 `tick_lag_max_ms`, and with `--data` `snapshot_age_seconds` and
-`snapshot_duration_ms` (after the first successful snapshot); counters `requests_total`, `slow_readers_closed_total`, `grants_total`,
+`snapshot_duration_ms` (after the first successful snapshot); counters `requests_total`, `slow_readers_closed_total`, `connections_refused_total`, `rate_limited_total`, `grants_total`,
 `cut_in_grants_total`, `reverts_total`, `claims_ended_total{reason}`
 (`released`/`left`/`expired`/`not_acked`), `changes_total`,
 `queue_changes_total`, `reprioritizations_total`, `viewers_joined_total`,
@@ -202,6 +202,9 @@ What one client can make the server hold or read, all set by flags:
 | `--max-subscriptions` | 10000 | `error{too_many_subscriptions}` for a `watch`, `acquire` or `observe` on a key the connection does not already follow. Unwatching or ending a claim frees a place; a key already followed is free. |
 | `--max-window-ms` | 86400000 | `error{invalid_window}` for an `acquire` or `observe` window above it (a lease that long would keep a key from everyone else). |
 | `--max-outbound-bytes` | 16777216 | A client that stops reading is closed once the server holds this many bytes of events and replies for it (no error line is sent, it cannot be read anyway). The client reconnects and resumes with `watch since`. Counted in `dibs_slow_readers_closed_total`. 0 = no limit. |
+| `--max-connections` | 10000 | A new connection gets `error{too_many_connections}` and is closed (a TLS client only sees the close: it has not begun a handshake). Connections already open are not touched. Counted in `dibs_connections_refused_total`. 0 = no limit. |
+| `--max-connections-per-ip` | 0 (off) | The same, for one remote address. Off by default: behind a proxy or NAT every client shares an address. |
+| `--max-requests-per-sec` | 0 (off) | One connection may send this many requests a second, with `--request-burst` (default: one second's worth) at once. A request over it is not run: it gets `error{rate_limited}` with `retry_after_ms`, and the connection stays open. Counted in `dibs_rate_limited_total`. Every request counts, `ping` and a failed `auth` too, so it also slows down guessing a secret on one connection. |
 | `--max-queue` | 1024 | `queue_full` (or `busy` with `wait:false`). |
 | `--idle-timeout-ms` | 0 (off) | The connection is closed after this long without a request. Set it above your longest `watch` silence, or have watchers send `ping`. |
 
@@ -266,6 +269,8 @@ generated from `crates/dibs-core/src/errors.rs`.
 | `too_many_keys` | status_many takes at most --max-status-keys keys per request; split the list and ask again. |
 | `too_many_subscriptions` | this connection already follows --max-subscriptions keys; leave or unwatch some, or use another connection. |
 | `line_too_long` | a request line was longer than --max-line-bytes; the server closed the connection. Send smaller requests. |
+| `too_many_connections` | the server is at --max-connections (or --max-connections-per-ip for your address) and closed this connection; retry later with backoff, and share one connection per process. |
+| `rate_limited` | this connection sent more than --max-requests-per-sec; the request was not run. Wait `retry_after_ms` and send it again. |
 | `not_leader` | this node is a follower; reconnect to the address in `leader` (or try the next node) and resend. |
 | `unavailable` | the cluster did not confirm the command, so it may or may not have applied; ask `outcome` with your idempotency key, and fail closed meanwhile. |
 <!-- errors:end -->

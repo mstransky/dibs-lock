@@ -66,6 +66,14 @@ pub const ERRORS: &[ErrorInfo] = &[
         hint: "a request line was longer than --max-line-bytes; the server closed the connection. Send smaller requests.",
     },
     ErrorInfo {
+        code: "too_many_connections",
+        hint: "the server is at --max-connections (or --max-connections-per-ip for your address) and closed this connection; retry later with backoff, and share one connection per process.",
+    },
+    ErrorInfo {
+        code: "rate_limited",
+        hint: "this connection sent more than --max-requests-per-sec; the request was not run. Wait `retry_after_ms` and send it again.",
+    },
+    ErrorInfo {
         code: "not_leader",
         hint: "this node is a follower; reconnect to the address in `leader` (or try the next node) and resend.",
     },

@@ -383,6 +383,8 @@ The middleware's 400 (`code: "bad_actor_kind"`: `X-Dibs-Actor-Kind` is not one o
 | `too_many_keys` | status_many takes at most --max-status-keys keys per request; split the list and ask again. |
 | `too_many_subscriptions` | this connection already follows --max-subscriptions keys; leave or unwatch some, or use another connection. |
 | `line_too_long` | a request line was longer than --max-line-bytes; the server closed the connection. Send smaller requests. |
+| `too_many_connections` | the server is at --max-connections (or --max-connections-per-ip for your address) and closed this connection; retry later with backoff, and share one connection per process. |
+| `rate_limited` | this connection sent more than --max-requests-per-sec; the request was not run. Wait `retry_after_ms` and send it again. |
 | `not_leader` | this node is a follower; reconnect to the address in `leader` (or try the next node) and resend. |
 | `unavailable` | the cluster did not confirm the command, so it may or may not have applied; ask `outcome` with your idempotency key, and fail closed meanwhile. |
 <!-- errors:end -->

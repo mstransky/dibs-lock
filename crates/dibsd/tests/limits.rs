@@ -78,6 +78,18 @@ impl Client {
         }
     }
 
+    /// Whether a ping is answered `ok` (a connection that was turned away gets an error line, or just a close).
+    fn call_or_refused(&mut self, req: Value) -> bool {
+        self.send_raw(
+            format!(
+                "{req}
+"
+            )
+            .as_bytes(),
+        );
+        matches!(self.next(), Some(v) if v["result"] == "ok")
+    }
+
     /// Send a request and read until the reply with its `id` (events in between are skipped).
     fn call(&mut self, req: Value) -> Value {
         let id = req["id"].clone();
@@ -397,4 +409,110 @@ fn a_client_that_stops_reading_is_closed_and_others_are_unaffected() {
     // And it can come back.
     let mut again = Client::new(&s);
     assert_eq!(again.call(json!({"id": 1, "op": "ping"}))["result"], "ok");
+}
+
+#[test]
+fn connections_over_the_cap_are_told_and_closed_and_a_freed_place_is_reusable() {
+    let s = start(&["--max-connections", "2", "--admin-listen", "127.0.0.1:0"]);
+    let mut a = Client::new(&s);
+    let mut b = Client::new(&s);
+    assert_eq!(a.call(json!({"id": 1, "op": "ping"}))["result"], "ok");
+    assert_eq!(b.call(json!({"id": 1, "op": "ping"}))["result"], "ok");
+
+    let mut c = Client::new(&s);
+    let v = c.next().expect("an error line before the close");
+    assert_eq!(code(&v), "too_many_connections", "{v}");
+    assert!(v["hint"].is_string(), "{v}");
+    assert!(c.next().is_none(), "then it is closed");
+    // The two that were in are untouched.
+    assert_eq!(a.call(json!({"id": 2, "op": "ping"}))["result"], "ok");
+    assert!(
+        metrics(&s).contains("dibs_connections_refused_total 1"),
+        "{}",
+        metrics(&s)
+    );
+
+    drop(b);
+    let mut now_in = false;
+    for _ in 0..50 {
+        let mut d = Client::new(&s);
+        if d.call_or_refused(json!({"id": 1, "op": "ping"})) {
+            now_in = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(now_in, "the place b held was never freed");
+}
+
+#[test]
+fn one_address_cannot_take_more_than_its_share() {
+    let s = start(&["--max-connections-per-ip", "2"]);
+    let mut a = Client::new(&s);
+    let mut b = Client::new(&s);
+    assert_eq!(a.call(json!({"id": 1, "op": "ping"}))["result"], "ok");
+    assert_eq!(b.call(json!({"id": 1, "op": "ping"}))["result"], "ok");
+    let mut c = Client::new(&s);
+    let v = c.next().expect("refused");
+    assert_eq!(code(&v), "too_many_connections", "{v}");
+    assert!(v["message"].as_str().unwrap().contains("this address"));
+}
+
+#[test]
+fn a_connection_that_goes_over_the_rate_is_refused_and_not_closed() {
+    let s = start(&[
+        "--max-requests-per-sec",
+        "5",
+        "--request-burst",
+        "5",
+        "--admin-listen",
+        "127.0.0.1:0",
+    ]);
+    let mut c = Client::new(&s);
+    let mut refused = None;
+    for i in 1..=50 {
+        let r = c.call(json!({"id": i, "op": "ping"}));
+        if r["result"] == "error" {
+            refused = Some(r);
+            break;
+        }
+    }
+    let r = refused.expect("50 pings in a row should go over 5 a second");
+    assert_eq!(code(&r), "rate_limited", "{r}");
+    assert!(r["retry_after_ms"].as_u64().unwrap() <= 200, "{r}");
+    assert!(r["id"].is_number(), "the refusal answers its request: {r}");
+
+    // Another connection has its own allowance, and this one recovers when it waits.
+    let mut other = Client::new(&s);
+    assert_eq!(other.call(json!({"id": 1, "op": "ping"}))["result"], "ok");
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(c.call(json!({"id": 99, "op": "ping"}))["result"], "ok");
+    assert!(
+        metrics(&s).contains("dibs_rate_limited_total"),
+        "{}",
+        metrics(&s)
+    );
+}
+
+#[test]
+fn a_refused_request_is_not_run() {
+    let s = start(&["--max-requests-per-sec", "2", "--request-burst", "2"]);
+    let mut c = Client::new(&s);
+    let mut results = Vec::new();
+    for i in 1..=6 {
+        results.push(
+            c.call(json!({"id": i, "op": "acquire", "key": format!("k{i}"),
+            "actor": {"id": "a", "kind": "code"}, "window_ms": 60000, "wait": false}))["result"]
+                .as_str()
+                .unwrap()
+                .to_string(),
+        );
+    }
+    assert_eq!(&results[..2], ["owner", "owner"], "{results:?}");
+    assert!(results[2..].iter().any(|r| r == "error"), "{results:?}");
+    std::thread::sleep(Duration::from_millis(1500));
+    // A key whose acquire was refused is still free.
+    let refused = results.iter().rposition(|r| r == "error").unwrap() + 1;
+    let r = c.call(json!({"id": 100, "op": "status", "key": format!("k{refused}")}));
+    assert!(r["owner"].is_null(), "{r}");
 }

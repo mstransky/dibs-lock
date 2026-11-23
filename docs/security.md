@@ -82,12 +82,12 @@ For a cluster, every node needs the same `--auth-file` (a client may reconnect t
 | Threat | What happens | Status |
 |---|---|---|
 | Unauthenticated client | Every op but `ping` returns `unauthorized` | Tested (`crates/dibsd/tests/auth.rs`) |
-| Guessing a secret | Compared in constant time over all entries; each miss is counted in `dibs_auth_failures_total`. No lockout or delay yet, so use long random secrets and alert on the counter | **Accepted risk** until rate limits exist |
+| Guessing a secret | Compared in constant time over all entries; each miss is counted in `dibs_auth_failures_total`. No lockout or delay yet, so use long random secrets and alert on the counter | **Accepted risk**: `--max-requests-per-sec` slows guessing on one connection, `--max-connections-per-ip` bounds the connections one address can use, but there is no lockout |
 | Client acts as another | `forbidden` for an `actor.id` outside its name | Tested |
 | Client touches other keys | `forbidden` outside its prefixes | Tested |
 | Client uses another client's token number | Tokens are small increasing integers. Another client with access to the same keys can `release` or `renew` with a guessed token. The version check still protects the data, and the audit log shows who sent it | **Accepted risk** (ADR 0003); bind tokens to the connection's name if this matters to you |
 | `outcome` reads a result by idempotency key | Not limited by prefix. Keys are your choice: make them unguessable (a UUID) | **Accepted risk** |
-| Flooding: huge lines, many keys, a client that stops reading, idle connections | Limits close or refuse them | Tested (`limits.rs`). Open: a cap on connections and a request rate |
+| Flooding: huge lines, many keys, a client that stops reading, idle connections | Limits close or refuse them | Tested (`limits.rs`): `--max-connections` (default 10000), `--max-connections-per-ip` and `--max-requests-per-sec` (both off until you set them: they depend on whether clients share an address) |
 | Rogue peer | Without the secret (or, with `--peer-tls-*`, a certificate from the node CA) the connection is closed before any Raft message is read | Tested (`crates/dibs-raft/tests/tcp.rs`, `crates/dibsd/tests/tls.rs`) |
 | Someone on the network path | Without TLS: can read secrets and traffic. With TLS: cannot | Tested (`tls.rs`); on by flag, not by default |
 | A server that is not Dibs | A client that checks the certificate refuses it | Depends on the client doing the check |

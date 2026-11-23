@@ -28,6 +28,7 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 mod admin;
 mod audit;
 mod auth;
+mod guard;
 mod tls;
 
 type ConnId = u64;
@@ -46,6 +47,14 @@ struct Limits {
     /// Bytes the server may hold for one connection that is not reading; past it the connection is closed.
     /// 0 = no limit.
     max_outbound_bytes: usize,
+    /// Most client connections at once; past it a new one gets `too_many_connections` and is closed. 0 = no limit.
+    max_connections: usize,
+    /// The same for one remote address. 0 = no limit.
+    max_connections_per_ip: usize,
+    /// Requests per second one connection may send; past it a request gets `rate_limited`. 0 = no limit.
+    max_requests_per_sec: u64,
+    /// Requests a connection may send at once before the rate applies. 0 = one second's worth.
+    request_burst: u64,
 }
 
 impl Default for Limits {
@@ -56,6 +65,10 @@ impl Default for Limits {
             max_subscriptions: 10_000,
             idle_timeout_ms: 0,
             max_outbound_bytes: 16 << 20,
+            max_connections: 10_000,
+            max_connections_per_ip: 0,
+            max_requests_per_sec: 0,
+            request_burst: 0,
         }
     }
 }
@@ -190,6 +203,10 @@ fn parse_opts() -> Result<Opts, String> {
             "--max-subscriptions" => o.limits.max_subscriptions = num(val()?)? as usize,
             "--max-outbound-bytes" => o.limits.max_outbound_bytes = num(val()?)? as usize,
             "--idle-timeout-ms" => o.limits.idle_timeout_ms = num(val()?)?,
+            "--max-connections" => o.limits.max_connections = num(val()?)? as usize,
+            "--max-connections-per-ip" => o.limits.max_connections_per_ip = num(val()?)? as usize,
+            "--max-requests-per-sec" => o.limits.max_requests_per_sec = num(val()?)?,
+            "--request-burst" => o.limits.request_burst = num(val()?)?,
             "--max-window-ms" => o.config.max_window_ms = num(val()?)?,
             "--event-queue-max" => o.config.event_queue_max = num(val()?)? as usize,
             "--change-log-len" => o.config.change_log_len = num(val()?)? as usize,
@@ -198,7 +215,7 @@ fn parse_opts() -> Result<Opts, String> {
                 println!(
                     "dibsd [--dev [--manual-clock]] [--listen ADDR] [--data DIR] [--tick-ms N] [--snapshot-ms N]\n      \
                      [--cutin-cap-ms N] [--outcome-ttl-ms N] [--max-queue N] [--event-queue-max N]\n      \
-                     [--tls-cert FILE --tls-key FILE [--tls-client-ca FILE]] [--auth-file FILE] [--peer-secret-file FILE] [--peer-tls-cert FILE --peer-tls-key FILE --peer-tls-ca FILE] [--max-window-ms N] [--max-line-bytes N] [--max-status-keys N] [--max-subscriptions N] [--max-outbound-bytes N] [--idle-timeout-ms N]\n      \
+                     [--tls-cert FILE --tls-key FILE [--tls-client-ca FILE]] [--auth-file FILE] [--peer-secret-file FILE] [--peer-tls-cert FILE --peer-tls-key FILE --peer-tls-ca FILE] [--max-window-ms N] [--max-line-bytes N] [--max-status-keys N] [--max-subscriptions N] [--max-outbound-bytes N] [--idle-timeout-ms N] [--max-connections N] [--max-connections-per-ip N] [--max-requests-per-sec N] [--request-burst N]\n      \
                      [--change-log-len N] [--change-log-ttl-ms N]\n      \
                      [--age-to-high-ms N] [--policy FILE] [--admin-listen ADDR] [--audit-log FILE|-]\n      \
                      [--node-id N --peers ID=PEER@CLIENT,... --data DIR [--no-flush]]"
@@ -933,6 +950,7 @@ where
     });
     let mut rd = BufReader::new(rd);
     let idle = Duration::from_millis(limits.idle_timeout_ms);
+    let mut bucket = guard::Bucket::new(limits.max_requests_per_sec, limits.request_burst);
     loop {
         let next = async {
             if idle.is_zero() {
@@ -958,6 +976,14 @@ where
             _ = kick.notified() => break,
         };
         if line.trim().is_empty() {
+            continue;
+        }
+        if let Err(retry_after_ms) = bucket.take() {
+            hub.lock().unwrap().metrics.rate_limited();
+            out.send(annotate(json!({"id": request_id(&line), "result": "error", "code": "rate_limited",
+                "retry_after_ms": retry_after_ms,
+                "message": format!("more than {} requests a second on one connection", limits.max_requests_per_sec)}))
+            .to_string());
             continue;
         }
         if let Some(refusal) = read_barrier(&hub, &line).await {
@@ -1392,12 +1418,50 @@ fn tls_acceptor(opts: &Opts) -> Option<tokio_rustls::TlsAcceptor> {
     }
 }
 
+/// The `id` of a request line, for an error that answers it without running it (`null` if the line has none).
+fn request_id(line: &str) -> Value {
+    #[derive(serde::Deserialize)]
+    struct OnlyId {
+        id: Option<Value>,
+    }
+    serde_json::from_str::<OnlyId>(line)
+        .ok()
+        .and_then(|r| r.id)
+        .unwrap_or(Value::Null)
+}
+
+/// Tell a client it was turned away, if it can be told: a TLS client has not started a handshake, so it only sees the close.
+async fn refuse(mut stream: tokio::net::TcpStream, why: guard::Refused, limits: Limits, tls: bool) {
+    if !tls {
+        let message = match why {
+            guard::Refused::Total => {
+                format!("the server holds {} connections", limits.max_connections)
+            }
+            guard::Refused::PerAddress => format!(
+                "this address already has {} connections",
+                limits.max_connections_per_ip
+            ),
+        };
+        let line = annotate(
+            json!({"result": "error", "code": "too_many_connections", "message": message}),
+        );
+        let _ = tokio::time::timeout(
+            Duration::from_secs(1),
+            stream.write_all(format!("{line}\n").as_bytes()),
+        )
+        .await;
+    }
+    let _ = stream.shutdown().await;
+}
+
 async fn serve(
     hub: Arc<Mutex<Hub>>,
     listen: &str,
     admin: Option<String>,
     tls: Option<tokio_rustls::TlsAcceptor>,
 ) {
+    let limits = hub.lock().unwrap().limits;
+    let gate = guard::Admission::new(limits.max_connections, limits.max_connections_per_ip);
     let listener = TcpListener::bind(listen).await.expect("bind");
     let bound = listener.local_addr().expect("local addr");
     println!("dibsd: listening on {bound}");
@@ -1407,15 +1471,27 @@ async fn serve(
     }
     loop {
         match listener.accept().await {
-            Ok((stream, _)) => {
+            Ok((stream, peer)) => {
                 let _ = stream.set_nodelay(true);
                 let hub = hub.clone();
+                let permit = match gate.admit(peer.ip()) {
+                    Ok(p) => p,
+                    Err(why) => {
+                        hub.lock().unwrap().metrics.connection_refused();
+                        tokio::spawn(refuse(stream, why, limits, tls.is_some()));
+                        continue;
+                    }
+                };
                 match tls.clone() {
                     None => {
-                        tokio::spawn(serve_conn(hub, stream));
+                        tokio::spawn(async move {
+                            serve_conn(hub, stream).await;
+                            drop(permit);
+                        });
                     }
                     Some(acceptor) => {
                         tokio::spawn(async move {
+                            let _permit = permit;
                             // A client that never finishes the handshake must not hold a task for ever.
                             match tokio::time::timeout(
                                 Duration::from_secs(10),
