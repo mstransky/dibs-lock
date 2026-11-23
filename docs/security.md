@@ -45,7 +45,11 @@ dibsd --listen 0.0.0.0:7878 --data /var/lib/dibs --auth-file /etc/dibs/auth.txt 
 
 - PEM files; the certificate may be a chain, leaf first. Clients check it against their trusted CA and the host name
   they connect to, as with any TLS server. The key file should be readable only by the `dibsd` user.
-- Certificates are read at startup; renew by restarting a node (one at a time in a cluster).
+- Renewing: replace the files. `dibsd` checks them every `--tls-reload-secs` (default 30; 0 turns it off) and on `SIGHUP`
+  (Unix), and new connections, from clients and between nodes, use the new certificate. Connections already open keep
+  the old one until they close. Write the key and certificate as a pair; if the files do not match for a moment (one is
+  replaced before the other) the reload fails, the old certificate stays and the next change retries. Failures are
+  logged and counted in `dibs_tls_reload_failures_total`, so alert on it. A bad file at startup still stops the server.
 - `--tls-client-ca` turns on mutual TLS for clients: a client without a certificate from that CA is refused in the
   handshake. It can be combined with `--auth-file` (the certificate lets the connection in, the secret says who it
   is).

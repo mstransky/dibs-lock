@@ -1,8 +1,9 @@
 //! TLS for the client port: `--tls-cert` and `--tls-key` (PEM), and `--tls-client-ca` to also require a client
 //! certificate signed by that CA (mutual TLS).
 
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, SystemTime};
 use tokio_rustls::rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
 use tokio_rustls::rustls::{
     crypto::ring::default_provider, server::WebPkiClientVerifier, RootCertStore, ServerConfig,
@@ -77,4 +78,86 @@ pub fn peer_tls(
         tokio_rustls::TlsAcceptor::from(server),
         tokio_rustls::TlsConnector::from(Arc::new(client)),
     ))
+}
+
+/// The acceptor for the client port; `current()` is what a new connection should use.
+#[derive(Clone)]
+pub struct SharedAcceptor(Arc<RwLock<tokio_rustls::TlsAcceptor>>);
+
+impl SharedAcceptor {
+    pub fn new(a: tokio_rustls::TlsAcceptor) -> Self {
+        Self(Arc::new(RwLock::new(a)))
+    }
+
+    pub fn current(&self) -> tokio_rustls::TlsAcceptor {
+        self.0.read().unwrap().clone()
+    }
+
+    pub fn replace(&self, a: tokio_rustls::TlsAcceptor) {
+        *self.0.write().unwrap() = a;
+    }
+}
+
+/// What a file looked like the last time we read it. A missing file counts as a change from a present one.
+fn stamp(paths: &[PathBuf]) -> Vec<Option<(SystemTime, u64)>> {
+    paths
+        .iter()
+        .map(|p| {
+            let m = std::fs::metadata(p).ok()?;
+            Some((m.modified().ok()?, m.len()))
+        })
+        .collect()
+}
+
+/// Run `reload` when one of `paths` changes (checked every `every`) and on SIGHUP where there is one. `reload` builds
+/// the new configuration and swaps it in; an `Err` leaves the old one in place. `done(ok)` is told each time, for the
+/// metrics. A change is tried once: a half-written or mismatched pair is retried when a file changes again, which is
+/// what happens when the rest of the pair arrives.
+pub fn watch(
+    paths: Vec<PathBuf>,
+    every: Duration,
+    what: &'static str,
+    reload: impl Fn() -> Result<(), String> + Send + 'static,
+    done: impl Fn(bool) + Send + 'static,
+) {
+    tokio::spawn(async move {
+        let mut seen = stamp(&paths);
+        #[cfg(unix)]
+        let mut hup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).ok();
+        loop {
+            #[cfg(unix)]
+            let forced = {
+                let hup_fired = async {
+                    match hup.as_mut() {
+                        Some(h) => h.recv().await,
+                        None => std::future::pending().await,
+                    }
+                };
+                tokio::select! {
+                    _ = tokio::time::sleep(every) => false,
+                    _ = hup_fired => true,
+                }
+            };
+            #[cfg(not(unix))]
+            let forced = {
+                tokio::time::sleep(every).await;
+                false
+            };
+            let now = stamp(&paths);
+            if !forced && now == seen {
+                continue;
+            }
+            seen = now;
+            match reload() {
+                Ok(()) => {
+                    eprintln!("dibsd: reloaded {what}");
+                    done(true);
+                }
+                Err(e) => {
+                    eprintln!("dibsd: {what} not reloaded, keeping the old one: {e}");
+                    done(false);
+                }
+            }
+        }
+    });
 }

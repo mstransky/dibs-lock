@@ -84,6 +84,8 @@ struct Opts {
     tls_cert: Option<PathBuf>,
     tls_key: Option<PathBuf>,
     tls_client_ca: Option<PathBuf>,
+    /// How often (seconds) the certificate, key and CA files are checked for a change; 0 = never reload.
+    tls_reload_secs: u64,
     listen: String,
     /// Plain-HTTP monitoring listener; off unless given.
     admin_listen: Option<String>,
@@ -130,6 +132,7 @@ fn parse_opts() -> Result<Opts, String> {
         tls_cert: None,
         tls_key: None,
         tls_client_ca: None,
+        tls_reload_secs: 30,
         listen: "127.0.0.1:7878".into(),
         admin_listen: None,
         audit_log: None,
@@ -182,6 +185,7 @@ fn parse_opts() -> Result<Opts, String> {
             "--tls-cert" => o.tls_cert = Some(val()?.into()),
             "--tls-key" => o.tls_key = Some(val()?.into()),
             "--tls-client-ca" => o.tls_client_ca = Some(val()?.into()),
+            "--tls-reload-secs" => o.tls_reload_secs = num(val()?)?,
             "--dev" => o.dev = true,
             "--manual-clock" => o.manual_clock = true,
             "--data" => o.data = Some(val()?.into()),
@@ -215,7 +219,7 @@ fn parse_opts() -> Result<Opts, String> {
                 println!(
                     "dibsd [--dev [--manual-clock]] [--listen ADDR] [--data DIR] [--tick-ms N] [--snapshot-ms N]\n      \
                      [--cutin-cap-ms N] [--outcome-ttl-ms N] [--max-queue N] [--event-queue-max N]\n      \
-                     [--tls-cert FILE --tls-key FILE [--tls-client-ca FILE]] [--auth-file FILE] [--peer-secret-file FILE] [--peer-tls-cert FILE --peer-tls-key FILE --peer-tls-ca FILE] [--max-window-ms N] [--max-line-bytes N] [--max-status-keys N] [--max-subscriptions N] [--max-outbound-bytes N] [--idle-timeout-ms N] [--max-connections N] [--max-connections-per-ip N] [--max-requests-per-sec N] [--request-burst N]\n      \
+                     [--tls-cert FILE --tls-key FILE [--tls-client-ca FILE]] [--tls-reload-secs N] [--auth-file FILE] [--peer-secret-file FILE] [--peer-tls-cert FILE --peer-tls-key FILE --peer-tls-ca FILE] [--max-window-ms N] [--max-line-bytes N] [--max-status-keys N] [--max-subscriptions N] [--max-outbound-bytes N] [--idle-timeout-ms N] [--max-connections N] [--max-connections-per-ip N] [--max-requests-per-sec N] [--request-burst N]\n      \
                      [--change-log-len N] [--change-log-ttl-ms N]\n      \
                      [--age-to-high-ms N] [--policy FILE] [--admin-listen ADDR] [--audit-log FILE|-]\n      \
                      [--node-id N --peers ID=PEER@CLIENT,... --data DIR [--no-flush]]"
@@ -1109,6 +1113,7 @@ async fn start_cluster(hub: &Arc<Mutex<Hub>>, opts: &Opts) {
     let me = opts.node_id.expect("cluster mode");
     let boot = hub.lock().unwrap().boot;
     let dir = opts.data.clone().expect("cluster needs --data");
+    let security = peer_security(opts, hub);
 
     // Called for every applied entry, in log order, on every node: send the
     // requester's reply first, then the events to whoever watches.
@@ -1174,7 +1179,7 @@ async fn start_cluster(hub: &Arc<Mutex<Hub>>, opts: &Opts) {
     let raft = Raft::new(
         me,
         Arc::new(cfg.validate().expect("raft config")),
-        TcpNetwork::new(peer_security(opts)),
+        TcpNetwork::new(security.clone()),
         log,
         sm.clone(),
     )
@@ -1201,7 +1206,7 @@ async fn start_cluster(hub: &Arc<Mutex<Hub>>, opts: &Opts) {
     let listener = TcpListener::bind(peer_addr)
         .await
         .expect("bind peer address");
-    tokio::spawn(serve_peers(raft.clone(), listener, peer_security(opts)));
+    tokio::spawn(serve_peers(raft.clone(), listener, security));
 
     // Every node may call this with the same members; only the first takes effect.
     let init = raft.clone();
@@ -1309,13 +1314,8 @@ async fn main() {
             ..Default::default()
         }));
         start_cluster(&hub, &opts).await;
-        return serve(
-            hub,
-            &opts.listen,
-            opts.admin_listen.clone(),
-            tls_acceptor(&opts),
-        )
-        .await;
+        let acceptor = tls_acceptor(&opts, &hub);
+        return serve(hub, &opts.listen, opts.admin_listen.clone(), acceptor).await;
     }
     let engine = match &opts.data {
         Some(dir) => {
@@ -1398,20 +1398,34 @@ async fn main() {
         });
     }
 
-    serve(
-        hub,
-        &opts.listen,
-        opts.admin_listen.clone(),
-        tls_acceptor(&opts),
-    )
-    .await
+    let acceptor = tls_acceptor(&opts, &hub);
+
+    serve(hub, &opts.listen, opts.admin_listen.clone(), acceptor).await
 }
 
-/// What the peer port needs from the flags; a bad certificate or key stops startup.
-fn peer_security(opts: &Opts) -> dibs_raft::PeerSecurity {
+/// What the peer port needs from the flags; a bad certificate or key stops startup. Later changes to the files are
+/// picked up while the node runs.
+fn peer_security(opts: &Opts, hub: &Arc<Mutex<Hub>>) -> dibs_raft::PeerSecurity {
     let tls = match &opts.peer_tls {
         [Some(cert), Some(key), Some(ca)] => match tls::peer_tls(cert, key, ca) {
-            Ok(t) => Some(t),
+            Ok(t) => {
+                let cell: dibs_raft::PeerTls = Arc::new(std::sync::RwLock::new(t));
+                if opts.tls_reload_secs > 0 {
+                    let (c, k, a) = (cert.clone(), key.clone(), ca.clone());
+                    let (swap, hub) = (cell.clone(), hub.clone());
+                    tls::watch(
+                        vec![c.clone(), k.clone(), a.clone()],
+                        Duration::from_secs(opts.tls_reload_secs),
+                        "peer TLS",
+                        move || {
+                            *swap.write().unwrap() = tls::peer_tls(&c, &k, &a)?;
+                            Ok(())
+                        },
+                        move |ok| hub.lock().unwrap().metrics.tls_reloaded(ok),
+                    );
+                }
+                Some(cell)
+            }
             Err(e) => {
                 eprintln!("dibsd: peer TLS: {e}");
                 std::process::exit(2);
@@ -1425,16 +1439,39 @@ fn peer_security(opts: &Opts) -> dibs_raft::PeerSecurity {
     }
 }
 
-/// The TLS acceptor the flags ask for; a bad certificate or key stops startup.
-fn tls_acceptor(opts: &Opts) -> Option<tokio_rustls::TlsAcceptor> {
+/// The TLS acceptor the flags ask for; a bad certificate or key stops startup. Later changes to the files are picked
+/// up while the node runs: new connections use the new certificate, open ones are not touched.
+fn tls_acceptor(opts: &Opts, hub: &Arc<Mutex<Hub>>) -> Option<tls::SharedAcceptor> {
     let (cert, key) = (opts.tls_cert.as_ref()?, opts.tls_key.as_ref()?);
-    match tls::server_config(cert, key, opts.tls_client_ca.as_deref()) {
-        Ok(c) => Some(tokio_rustls::TlsAcceptor::from(c)),
+    let ca = opts.tls_client_ca.clone();
+    let shared = match tls::server_config(cert, key, ca.as_deref()) {
+        Ok(c) => tls::SharedAcceptor::new(tokio_rustls::TlsAcceptor::from(c)),
         Err(e) => {
             eprintln!("dibsd: TLS: {e}");
             std::process::exit(2);
         }
+    };
+    if opts.tls_reload_secs > 0 {
+        let mut paths = vec![cert.clone(), key.clone()];
+        paths.extend(ca.clone());
+        let (c, k) = (cert.clone(), key.clone());
+        let (swap, hub) = (shared.clone(), hub.clone());
+        tls::watch(
+            paths,
+            Duration::from_secs(opts.tls_reload_secs),
+            "TLS certificate",
+            move || {
+                swap.replace(tokio_rustls::TlsAcceptor::from(tls::server_config(
+                    &c,
+                    &k,
+                    ca.as_deref(),
+                )?));
+                Ok(())
+            },
+            move |ok| hub.lock().unwrap().metrics.tls_reloaded(ok),
+        );
     }
+    Some(shared)
 }
 
 /// The `id` of a request line, for an error that answers it without running it (`null` if the line has none).
@@ -1477,7 +1514,7 @@ async fn serve(
     hub: Arc<Mutex<Hub>>,
     listen: &str,
     admin: Option<String>,
-    tls: Option<tokio_rustls::TlsAcceptor>,
+    tls: Option<tls::SharedAcceptor>,
 ) {
     let limits = hub.lock().unwrap().limits;
     let gate = guard::Admission::new(limits.max_connections, limits.max_connections_per_ip);
@@ -1501,7 +1538,7 @@ async fn serve(
                         continue;
                     }
                 };
-                match tls.clone() {
+                match tls.as_ref().map(|t| t.current()) {
                     None => {
                         tokio::spawn(async move {
                             serve_conn(hub, stream).await;

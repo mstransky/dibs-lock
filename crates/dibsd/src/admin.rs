@@ -32,6 +32,8 @@ pub struct Metrics {
     requests: AtomicU64,
     slow_readers_closed: AtomicU64,
     connections_refused: AtomicU64,
+    tls_reloads: AtomicU64,
+    tls_reload_failures: AtomicU64,
     rate_limited: AtomicU64,
     auth_failed: AtomicU64,
     tick_lag_ms: AtomicU64,
@@ -91,6 +93,15 @@ impl Metrics {
 
     pub fn slow_reader_closed(&self) {
         self.slow_readers_closed.fetch_add(1, Relaxed);
+    }
+
+    pub fn tls_reloaded(&self, ok: bool) {
+        if ok {
+            &self.tls_reloads
+        } else {
+            &self.tls_reload_failures
+        }
+        .fetch_add(1, Relaxed);
     }
 
     pub fn connection_refused(&self) {
@@ -215,6 +226,18 @@ fn render_metrics(hub: &Hub) -> String {
         "connections_refused_total",
         "Connections closed at accept because --max-connections or --max-connections-per-ip was reached.",
         g(&m.connections_refused),
+    );
+    counter(
+        &mut o,
+        "tls_reloads_total",
+        "Times a changed certificate, key or CA file was loaded without a restart.",
+        g(&m.tls_reloads),
+    );
+    counter(
+        &mut o,
+        "tls_reload_failures_total",
+        "Times a changed certificate, key or CA file could not be loaded; the old one stays in use.",
+        g(&m.tls_reload_failures),
     );
     counter(
         &mut o,

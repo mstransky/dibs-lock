@@ -161,7 +161,7 @@ Metrics, all prefixed `dibs_`: gauges `active_keys`, `owned_keys`,
 `unacknowledged_owners`, `queue_depth`, `queue_depth_max`, `viewers`,
 `connections`, `uptime_seconds`, `tick_lag_ms` (how late the last expiry tick ran),
 `tick_lag_max_ms`, and with `--data` `snapshot_age_seconds` and
-`snapshot_duration_ms` (after the first successful snapshot); counters `requests_total`, `slow_readers_closed_total`, `connections_refused_total`, `rate_limited_total`, `grants_total`,
+`snapshot_duration_ms` (after the first successful snapshot); counters `requests_total`, `slow_readers_closed_total`, `connections_refused_total`, `rate_limited_total`, `tls_reloads_total`, `tls_reload_failures_total`, `grants_total`,
 `cut_in_grants_total`, `reverts_total`, `claims_ended_total{reason}`
 (`released`/`left`/`expired`/`not_acked`), `changes_total`,
 `queue_changes_total`, `reprioritizations_total`, `viewers_joined_total`,
@@ -229,7 +229,10 @@ disconnected. Neither encrypts anything; for that use TLS:
   TLS: every node presents a certificate signed by the CA and checks the others'. A node's certificate must be valid
   as server and client and name the host or IP written for it in `--peers`.
 
-A bad certificate, key or CA stops `dibsd` at startup with exit code 2. See [security.md](security.md).
+A bad certificate, key or CA stops `dibsd` at startup with exit code 2. While it runs, `dibsd` checks the certificate, key
+and CA files every `--tls-reload-secs` (default 30, 0 = never) and on SIGHUP (Unix) and loads them again when one
+changed: new connections use the new certificate, open ones are not touched. A file that does not load keeps the old
+certificate and is logged and counted in `dibs_tls_reload_failures_total`. See [security.md](security.md).
 
 ## Dev and test mode
 

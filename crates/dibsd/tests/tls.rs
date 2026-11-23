@@ -426,3 +426,67 @@ fn a_node_with_a_certificate_from_another_ca_is_not_part_of_the_cluster() {
     assert_ne!(r["role"], "leader", "{r}");
     assert_eq!(r["leader"], Value::Null, "{r}");
 }
+
+/// Ask until a client that trusts `ca` gets an answer, for up to `secs`.
+fn answers_for(srv: &Server, ca: &Path, secs: u64) -> bool {
+    let end = std::time::Instant::now() + Duration::from_secs(secs);
+    while std::time::Instant::now() < end {
+        let mut c = connect(srv, client_config(ca, None));
+        if ask(&mut c, json!({"id": 1, "op": "ping"})).is_some() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    false
+}
+
+#[test]
+fn a_replaced_certificate_is_used_by_new_connections_without_a_restart() {
+    let (a, b) = (pki("reload-a"), pki("reload-b"));
+    // The server reads copies, so the test can replace them the way a renewal job would.
+    let live = a.dir.join("live");
+    std::fs::create_dir_all(&live).unwrap();
+    let (cert, key) = (live.join("server.pem"), live.join("server.key"));
+    std::fs::copy(&a.cert, &cert).unwrap();
+    std::fs::copy(&a.key, &key).unwrap();
+    let srv = start(&[
+        "--tls-cert",
+        s(&cert),
+        "--tls-key",
+        s(&key),
+        "--tls-reload-secs",
+        "1",
+    ]);
+    let mut open = connect(&srv, client_config(&a.ca, None));
+    assert!(ask(&mut open, json!({"id": 1, "op": "ping"})).is_some());
+    assert!(!answers_for(&srv, &b.ca, 1), "B is not trusted yet");
+
+    // The pair arrives one file at a time: the half-way state does not match and must not take the server down.
+    std::fs::copy(&b.cert, &cert).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(
+        answers_for(&srv, &a.ca, 5),
+        "a mismatched pair keeps the old certificate"
+    );
+    std::fs::copy(&b.key, &key).unwrap();
+    assert!(
+        answers_for(&srv, &b.ca, 10),
+        "the new certificate is served"
+    );
+    assert!(
+        !answers_for(&srv, &a.ca, 1),
+        "the old one is gone for new connections"
+    );
+    assert!(
+        ask(&mut open, json!({"id": 2, "op": "ping"})).is_some(),
+        "a connection opened before the change keeps working"
+    );
+
+    // A broken file keeps what is loaded.
+    std::fs::write(&cert, "not a certificate").unwrap();
+    std::thread::sleep(Duration::from_millis(2500));
+    assert!(
+        answers_for(&srv, &b.ca, 5),
+        "a bad file keeps the loaded certificate"
+    );
+}

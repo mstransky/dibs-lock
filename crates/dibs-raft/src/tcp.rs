@@ -22,6 +22,9 @@ use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 use crate::{Node, Raft, TypeConfig};
 
+/// Mutual-TLS parts that can be swapped while the node runs: each new connection reads the current pair.
+pub type PeerTls = std::sync::Arc<std::sync::RwLock<(TlsAcceptor, TlsConnector)>>;
+
 /// What protects the peer port. Both parts are optional and independent.
 #[derive(Clone, Default)]
 pub struct PeerSecurity {
@@ -29,7 +32,7 @@ pub struct PeerSecurity {
     pub secret: Option<String>,
     /// Mutual TLS: `acceptor` for the listener, `connector` for links to other nodes. The server name a link checks
     /// is the host part of the peer's address.
-    pub tls: Option<(TlsAcceptor, TlsConnector)>,
+    pub tls: Option<PeerTls>,
 }
 
 impl PeerSecurity {
@@ -84,7 +87,8 @@ pub async fn serve_peers(raft: Raft, listener: TcpListener, security: PeerSecuri
         tokio::spawn(async move {
             let stream: Conn = match tls {
                 None => Box::new(stream),
-                Some((acceptor, _)) => {
+                Some(cell) => {
+                    let acceptor = cell.read().unwrap().0.clone();
                     match tokio::time::timeout(RPC_TIMEOUT, acceptor.accept(stream)).await {
                         Ok(Ok(s)) => Box::new(s),
                         _ => return,
@@ -220,7 +224,8 @@ impl TcpLink {
             s.set_nodelay(true)?;
             let mut s: Conn = match &self.security.tls {
                 None => Box::new(s),
-                Some((_, connector)) => {
+                Some(cell) => {
+                    let connector = cell.read().unwrap().1.clone();
                     let host = self.addr.rsplit_once(':').map_or(&*self.addr, |(h, _)| h);
                     let name =
                         ServerName::try_from(host.to_owned()).map_err(std::io::Error::other)?;
