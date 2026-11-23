@@ -388,8 +388,12 @@ fn wait_for_leader(nodes: &[Node], trust: &Path) -> Option<usize> {
     None
 }
 
+/// One TLS cluster at a time: two side by side in debug builds starve each other's elections.
+static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn a_cluster_runs_with_tls_on_both_ports() {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let p = pki("cl");
     let nodes = cluster("cl", [&p, &p, &p]);
     // A leader can lose its place between the check and the write when the machine is busy; a client answers
@@ -421,6 +425,7 @@ fn a_cluster_runs_with_tls_on_both_ports() {
 
 #[test]
 fn a_node_with_a_certificate_from_another_ca_is_not_part_of_the_cluster() {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let good = pki("cl2");
     let stranger = pki("cl2x");
     let nodes = cluster("cl2", [&good, &good, &stranger]);

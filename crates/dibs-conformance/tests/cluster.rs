@@ -59,7 +59,13 @@ struct Cluster {
     no_flush: bool,
     /// Extra `dibsd` arguments for every node.
     extra: Vec<String>,
+    /// Held until the cluster is dropped (after its nodes, which are fields above): see `TURN`.
+    _turn: std::sync::MutexGuard<'static, ()>,
 }
+
+/// One cluster at a time. Each test starts three debug-build nodes and some kill them on purpose; run side by side
+/// they starve each other's elections and the timing checks fail for no fault of the code.
+static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 impl Cluster {
     fn start(dir: &Path, no_flush: bool) -> Cluster {
@@ -67,6 +73,7 @@ impl Cluster {
     }
 
     fn start_with(dir: &Path, no_flush: bool, extra: &[&str]) -> Cluster {
+        let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
         let addrs: Vec<(String, String)> = (0..3).map(|_| (free_addr(), free_addr())).collect();
         let peers = addrs
             .iter()
@@ -81,6 +88,7 @@ impl Cluster {
             dir: dir.to_owned(),
             no_flush,
             extra: extra.iter().map(|a| a.to_string()).collect(),
+            _turn: turn,
         };
         for i in 0..3 {
             c.spawn(i);
@@ -357,8 +365,22 @@ fn no_quorum_refuses_writes_keeps_reads_then_resumes() {
     let (leader, a) = c.write(acquire(1, "alice"), Duration::from_secs(20));
     assert_eq!(a["result"], "owner", "{a}");
 
-    // Leave one survivor, with no quorum.
+    // Leave one survivor, with no quorum. A write is acknowledged once a majority has it, so the survivor may still
+    // be behind: wait until it has applied the claim, or it never can once the others are gone.
     let survivor = (0..3).find(|i| *i != leader).unwrap();
+    let start = Instant::now();
+    while c.members[survivor]
+        .as_ref()
+        .unwrap()
+        .call(&json!({"id":9,"op":"status","key":"k"}))
+        .is_none_or(|r| r["record"]["owner"]["token"] != a["token"])
+    {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "the survivor never applied the claim"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
     for i in 0..3 {
         if i != survivor {
             c.members[i] = None;
@@ -578,16 +600,24 @@ fn compacted_cluster_restarts_with_its_claims() {
         assert_eq!(r["result"], "owner", "{r}");
         tokens.push(r["token"].clone());
     }
-    // Let the followers apply and snapshot too.
-    std::thread::sleep(Duration::from_millis(1500));
+    // Let the followers apply and snapshot too; on a busy machine that takes longer than a fixed pause.
+    let start = Instant::now();
     for i in 0..3 {
-        let log = dir.join(format!("n{}", i + 1)).join("raft.log");
-        let lines = std::fs::read_to_string(&log).unwrap().lines().count();
-        assert!(lines < 100, "node {} journal has {lines} lines", i + 1);
-        assert!(dir
-            .join(format!("n{}", i + 1))
-            .join("snapshot.json")
-            .exists());
+        let node = dir.join(format!("n{}", i + 1));
+        loop {
+            let lines = std::fs::read_to_string(node.join("raft.log"))
+                .map_or(usize::MAX, |t| t.lines().count());
+            if lines < 100 && node.join("snapshot.json").exists() {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "node {} journal has {lines} lines, snapshot exists: {}",
+                i + 1,
+                node.join("snapshot.json").exists()
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 
     for i in 0..3 {

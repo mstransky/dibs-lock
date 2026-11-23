@@ -17,10 +17,14 @@ check.
   (committed, not pushed).
 
 **Missing or open, roughly by how much it matters before a public release**
-1. **CI has never run on GitLab.** The pipeline, the scheduled `bench`, `audit` and `fuzz` jobs, the musl release build
-   and the Windows job are all unchecked. The `Dockerfile` builds and runs locally (checked 2026-11-23).
-2. **Two cluster tests are flaky under load** (`crates/dibs-raft/tests/tcp.rs` and a conformance cluster test);
-   they pass alone.
+1. **CI is running; the second pipeline is unchecked.** The first one (`3785d15`) passed format, clippy and the build, and
+   failed one CLI test (it ran `dibs` from the PATH). Then the whole suite was run in the CI image (`rust:1.88`) here:
+   everything passed except cluster tests that timed out when run side by side. Fixed. Not yet seen in GitLab: the
+   Windows job, the four SDK jobs, and the scheduled `bench`, `audit` and `fuzz` jobs (they need a pipeline schedule),
+   and the musl release build (tag only). The `Dockerfile` builds and runs locally (checked 2026-11-23).
+2. **Cluster tests took turns** (done): the cluster tests in `dibs-conformance` and the TLS cluster tests in `dibsd` now
+   run one cluster at a time, and some waits poll instead of sleeping. Before, 3 of 5 runs in the CI image failed in some
+   test; after, 6 of 6 passed. `dibs-raft` was 4 of 4 and was left alone.
 3. **Performance work not done:** the hot-key fan-out decision (it changes the protocol), a real-network and 2000-client
    bench, snapshot pauses, the baseline from a fixed runner (M6).
 4. **Stress and chaos** (M6): soak with kills and slow disks, fault injection (disk full, torn writes, far-behind
