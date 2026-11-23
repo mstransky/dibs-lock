@@ -251,10 +251,8 @@ fn a_client_certificate_and_a_secret_work_together_over_tls() {
 fn a_rate_limited_request_is_waited_out_and_sent_again() {
     // One request at once, then five a second: `acquire --hold` sends several in a row on one connection.
     let srv = Server::start(&["--max-requests-per-sec", "5", "--request-burst", "1"]);
-    let (code, out, err) = srv.dibs(
-        &["acquire", "r/1", "--hold", "--", "dibs", "--version"],
-        &[],
-    );
+    // The held command is the test binary itself: `dibs` need not be on the PATH.
+    let (code, out, err) = srv.dibs(&["acquire", "r/1", "--hold", "--", DIBS, "--version"], &[]);
     assert_eq!(code, 0, "{out} {err}");
     assert!(
         !format!("{out}{err}").contains("rate_limited"),

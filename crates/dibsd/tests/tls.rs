@@ -392,21 +392,30 @@ fn wait_for_leader(nodes: &[Node], trust: &Path) -> Option<usize> {
 fn a_cluster_runs_with_tls_on_both_ports() {
     let p = pki("cl");
     let nodes = cluster("cl", [&p, &p, &p]);
-    let leader = wait_for_leader(&nodes, &p.ca).expect("no leader over TLS");
-    let tcp = TcpStream::connect(&nodes[leader].client).unwrap();
-    tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    let conn = ClientConnection::new(
-        client_config(&p.ca, None),
-        ServerName::try_from("localhost").unwrap(),
-    )
-    .unwrap();
-    let mut c = StreamOwned::new(conn, tcp);
-    let r = ask(
-        &mut c,
-        json!({"id": 1, "op": "acquire", "key": "k", "window_ms": 30000,
-               "actor": {"id": "a", "kind": "autonomous"}}),
-    )
-    .unwrap();
+    // A leader can lose its place between the check and the write when the machine is busy; a client answers
+    // `not_leader` by finding the leader again, so the test does too.
+    let mut r = Value::Null;
+    for _ in 0..40 {
+        let leader = wait_for_leader(&nodes, &p.ca).expect("no leader over TLS");
+        let tcp = TcpStream::connect(&nodes[leader].client).unwrap();
+        tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let conn = ClientConnection::new(
+            client_config(&p.ca, None),
+            ServerName::try_from("localhost").unwrap(),
+        )
+        .unwrap();
+        let mut c = StreamOwned::new(conn, tcp);
+        r = ask(
+            &mut c,
+            json!({"id": 1, "op": "acquire", "key": "k", "window_ms": 30000,
+                   "actor": {"id": "a", "kind": "autonomous"}}),
+        )
+        .unwrap_or(Value::Null);
+        if r["code"] != "not_leader" {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
     assert_eq!(r["result"], "owner", "{r}");
 }
 
