@@ -20,6 +20,12 @@ fixtures disagree, the fixtures win, and the prose gets fixed.
   is raised as the server's error (`unauthorized`), not retried as if the server were down. With TLS the host name
   is checked against the certificate. `$DIBS_TOKEN` is not used for this: `dibs acquire --hold` sets it to the
   fencing token for its child.
+- **Limits** (see [protocol.md](protocol.md) "Limits"). A `rate_limited` reply means the request was not run: wait
+  `retry_after_ms` (clamped to 10 ms–2 s, plus up to 25 % jitter) and send it again, as long as that fits the request's
+  deadline; otherwise raise the protocol error. A connection closed after an id-less `too_many_connections` line is a
+  full server, not a dead one: report it as such, and do not dial again for 0.1 s, doubling to 5 s, each wait jittered
+  (0.5–1x); a request that works resets the count. A TLS client sees only the close, and a client that sent its secret may
+  lose the line to a connection reset, so both fall back to ordinary reconnect backoff.
 - While disconnected beyond the lease window, the client fails closed:
   new `hold`s throw `DibsUnavailable`, and reads keep working (design rule 10).
 

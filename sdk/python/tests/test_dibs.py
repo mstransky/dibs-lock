@@ -355,5 +355,55 @@ class SecureTests(unittest.TestCase):
             proc.kill()
 
 
+class LimitTests(unittest.TestCase):
+    def test_a_rate_limited_request_waits_and_is_sent_again(self):
+        proc, ep = _serve("--max-requests-per-sec", "20", "--request-burst", "5")
+        try:
+            c = _wait(ep)
+            start = time.monotonic()
+            for _ in range(40):
+                c._request({"op": "ping"})
+            self.assertGreater(time.monotonic() - start, 1.0, "40 requests at 20 a second cannot take less")
+            # a deadline shorter than the wait is respected
+            c2 = _wait(ep)
+            with self.assertRaises(dibs.DibsError):
+                for _ in range(200):
+                    c2._request({"op": "ping"}, timeout=0.01)
+        finally:
+            proc.kill()
+
+    def test_a_full_server_is_not_dialed_again_at_once(self):
+        proc, ep = _serve("--max-connections", "1")
+        try:
+            first = _wait(ep)
+            with self.assertRaises(dibs.DibsUnavailable) as e:
+                dibs.Client(ep, connect_timeout=1)
+            self.assertIn("connection limit", str(e.exception))
+            first._conn.close()
+            time.sleep(0.3)
+            c = None
+            for _ in range(60):
+                try:
+                    c = dibs.Client(ep, connect_timeout=1)
+                    break
+                except dibs.DibsUnavailable:
+                    time.sleep(0.2)
+            self.assertIsNotNone(c, "the place was never freed")
+        finally:
+            proc.kill()
+
+    def test_the_backoff_makes_the_next_attempt_fail_without_dialing(self):
+        c = dibs.Client.__new__(dibs.Client)
+        c._lock_refused = __import__("threading").Lock()
+        c._refused_n, c._refused_until = 0, 0.0
+        c._note_refused()
+        with self.assertRaises(dibs.DibsUnavailable) as e:
+            c._check_refused()
+        self.assertIn("not dialing", str(e.exception))
+        for _ in range(10):
+            c._note_refused()
+        self.assertLess(c._refused_until - time.monotonic(), 5.01)
+
+
 if __name__ == "__main__":
     unittest.main()

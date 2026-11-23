@@ -254,6 +254,35 @@ async function main() {
           await assert.rejects(connect({ endpoints: [ep4], connectTimeoutMs: 500 }).then((x) => x.status("t/x")), DibsUnavailable);             // plain client
         } finally { p4.kill(); }
       },
+      async "a rate-limited request waits and is sent again"() {
+        const ep5 = `127.0.0.1:${40000 + Math.floor(Math.random() * 10000)}`;
+        const p5 = spawn(exe, ["--dev", "--listen", ep5, "--max-requests-per-sec", "20", "--request-burst", "5"], { stdio: "ignore" });
+        try {
+          for (let i = 0; i < 50; i++) { try { (await connect(ep5)).close(); break; } catch { await sleep(100); } }
+          const a = await connect({ endpoints: [ep5], connectTimeoutMs: 500 });
+          const t0 = Date.now();
+          for (let i = 0; i < 40; i++) await a.status("r/1");
+          assert.ok(Date.now() - t0 > 1000, "40 requests at 20 a second cannot take less");
+          a.close();
+        } finally { p5.kill(); }
+      },
+      async "a full server is told apart from a dead one and not dialed again at once"() {
+        const ep6 = `127.0.0.1:${40000 + Math.floor(Math.random() * 10000)}`;
+        const p6 = spawn(exe, ["--dev", "--listen", ep6, "--max-connections", "1"], { stdio: "ignore" });
+        try {
+          let first: Awaited<ReturnType<typeof connect>> | undefined;
+          for (let i = 0; i < 50 && !first; i++) { try { const c = await connect({ endpoints: [ep6], connectTimeoutMs: 500 }); await c.status("c/1"); first = c; } catch { await sleep(100); } }
+          assert.ok(first, "the server did not come up");
+          const b = await connect({ endpoints: [ep6], connectTimeoutMs: 500 });
+          await assert.rejects(b.status("c/1"), (e: any) => e instanceof DibsUnavailable && /connection limit/.test(e.message));
+          await assert.rejects(b.status("c/1"), (e: any) => e instanceof DibsUnavailable && /not dialing/.test(e.message));
+          first.close();
+          let ok = false;
+          for (let i = 0; i < 60 && !ok; i++) { try { await b.status("c/1"); ok = true; } catch { await sleep(200); } }
+          assert.ok(ok, "the place was never freed");
+          b.close();
+        } finally { p6.kill(); }
+      },
       async "unavailable fails closed"() {
         await assert.rejects(connect({ endpoints: ["127.0.0.1:1"], connectTimeoutMs: 300 }), DibsUnavailable);
       },

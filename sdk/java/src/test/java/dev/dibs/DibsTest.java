@@ -363,6 +363,40 @@ public final class DibsTest {
                 } finally { p4.destroyForcibly(); }
             });
 
+            test("a rate-limited request waits and is sent again", () -> {
+                String ep5 = "127.0.0.1:" + (port + 5);
+                Process p5 = serve(exe, ep5, "--max-requests-per-sec", "20", "--request-burst", "5");
+                try {
+                    Dibs a = connectRetry(ep5, Security.none());
+                    long t0 = System.nanoTime();
+                    for (int i = 0; i < 40; i++) a.status("r/1");
+                    check((System.nanoTime() - t0) / 1_000_000 > 1000, "40 requests at 20 a second cannot take less");
+                    a.close();
+                } finally { p5.destroyForcibly(); }
+            });
+
+            test("a full server is told apart from a dead one and not dialed again at once", () -> {
+                String ep6 = "127.0.0.1:" + (port + 6);
+                Process p6 = serve(exe, ep6, "--max-connections", "1");
+                try {
+                    Dibs first = connectRetry(ep6, Security.none());
+                    first.status("c/1");
+                    Dibs b = Dibs.connect(new String[] {ep6}, new Actor("b", "code"), Duration.ofSeconds(30), Duration.ofMillis(500));
+                    try { b.status("c/1"); check(false, "the second connection should be refused"); }
+                    catch (DibsException.Unavailable e) { check(e.getMessage().contains("connection limit"), e.getMessage()); }
+                    try { b.status("c/1"); check(false, "still full"); }
+                    catch (DibsException.Unavailable e) { check(e.getMessage().contains("not dialing"), e.getMessage()); }
+                    first.close();
+                    boolean in = false;
+                    for (int i = 0; i < 60 && !in; i++) {
+                        try { b.status("c/1"); in = true; }
+                        catch (DibsException.Unavailable e) { sleep(200); }
+                    }
+                    check(in, "the place was never freed");
+                    b.close();
+                } finally { p6.destroyForcibly(); }
+            });
+
             test("unavailable fails closed", () -> {
                 try {
                     Dibs.connect(new String[] {"127.0.0.1:1"}, new Actor("x", "code"), Duration.ofSeconds(30), Duration.ofMillis(300));

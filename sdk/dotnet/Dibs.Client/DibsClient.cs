@@ -120,6 +120,7 @@ public sealed class DibsClient : IDibsClient
     private async Task SuperviseAsync()
     {
         var attempt = 0;
+        var refused = 0; // turns away since a connection last worked
         var ep = 0;
         while (!_stop.IsCancellationRequested)
         {
@@ -133,8 +134,10 @@ public sealed class DibsClient : IDibsClient
                 await ResumeAsync(c);
                 lock (_gate) { _conn = c; _ready.TrySetResult(c); }
                 attempt = 0;
+                refused = 0;
                 await c.Closed;
             }
+            catch (DibsRefusedException) { refused++; }
             catch (Exception) { /* retry below */ }
             finally
             {
@@ -146,9 +149,14 @@ public sealed class DibsClient : IDibsClient
                 if (c is not null) { try { await c.DisposeAsync(); } catch { } }
             }
             if (_stop.IsCancellationRequested) break;
+            if (c is { Refused: true } && refused == 0) refused = 1;
             attempt++;
             var cap = Math.Min(_opt.MaxBackoff.TotalMilliseconds, _opt.MinBackoff.TotalMilliseconds * Math.Pow(2, attempt - 1));
-            try { await Task.Delay(TimeSpan.FromMilliseconds(Random.Shared.NextDouble() * cap + 5), _stop.Token); }
+            var delay = Random.Shared.NextDouble() * cap + 5;
+            // A full server is not a dead one: leave it alone for 0.1 s, doubling to 5 s.
+            if (refused > 0)
+                delay = Math.Max(delay, Math.Min(100.0 * Math.Pow(2, Math.Min(refused - 1, 10)), 5000.0) * (0.5 + Random.Shared.NextDouble() / 2));
+            try { await Task.Delay(TimeSpan.FromMilliseconds(delay), _stop.Token); }
             catch (OperationCanceledException) { break; }
         }
     }

@@ -28,12 +28,17 @@ public class DibsException extends RuntimeException {
     /** The server refused a request; {@link #code()} is the protocol error code. */
     public static final class Protocol extends DibsException {
         private final String code, hint;
-        public Protocol(String code, String message, String hint) {
+        private final long retryAfterMs;
+        public Protocol(String code, String message, String hint) { this(code, message, hint, 0); }
+        public Protocol(String code, String message, String hint, long retryAfterMs) {
             super((code + ": " + (message == null ? "" : message) + " " + (hint == null ? "" : hint)).trim());
             this.code = code;
             this.hint = hint;
+            this.retryAfterMs = retryAfterMs;
         }
         public String code() { return code; }
+        /** For {@code rate_limited}: when to send the request again. The SDK already waits and resends for you. */
+        public long retryAfterMs() { return retryAfterMs; }
         public String hint() { return hint; }
     }
 

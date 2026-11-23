@@ -26,6 +26,10 @@ public sealed class DibsConnection : IAsyncDisposable
     private readonly Task _reader;
     private long _nextId;
     private volatile bool _dead;
+    private volatile bool _refused;
+
+    /// <summary>The server said it is at its connection limit before it closed this connection.</summary>
+    public bool Refused => _refused;
 
     /// <summary>Every event line (granted, ended, changed, queue_changed, ...).</summary>
     public event Action<JsonElement>? Event;
@@ -68,9 +72,11 @@ public sealed class DibsConnection : IAsyncDisposable
                 await conn.RequestAsync(new JsonObject { ["op"] = "auth", ["token"] = token }, ct);
             return conn;
         }
-        catch
+        catch (Exception e)
         {
+            var refused = conn is { _refused: true };
             if (conn is not null) await conn.DisposeAsync(); else tcp.Dispose();
+            if (refused && e is IOException) throw new DibsRefusedException();
             throw;
         }
     }
@@ -110,6 +116,10 @@ public sealed class DibsConnection : IAsyncDisposable
                         Grant(t.GetInt64()).TrySetResult(m);
                     try { Event?.Invoke(m); } catch { /* a bad handler must not kill the reader */ }
                 }
+                else if (!m.TryGetProperty("id", out _) && m.TryGetProperty("code", out var rc) && rc.GetString() == "too_many_connections")
+                {
+                    _refused = true;
+                }
                 else if (m.TryGetProperty("id", out var idEl) && idEl.TryGetInt64(out var id)
                          && _pending.TryRemove(id, out var tcs))
                 {
@@ -121,7 +131,7 @@ public sealed class DibsConnection : IAsyncDisposable
         finally
         {
             _dead = true;
-            var err = new IOException("dibs connection closed");
+            var err = new IOException(_refused ? "dibs is at its connection limit (too_many_connections)" : "dibs connection closed");
             foreach (var p in _pending.Values) p.TrySetException(err);
             foreach (var g in _grants.Values) g.TrySetException(err);
         }
@@ -130,13 +140,32 @@ public sealed class DibsConnection : IAsyncDisposable
     private TaskCompletionSource<JsonElement> Grant(long token) =>
         _grants.GetOrAdd(token, _ => new(TaskCreationOptions.RunContinuationsAsynchronously));
 
+    /// <summary>
+    /// Sends the request and waits for its reply. A <c>rate_limited</c> reply means the server did not run it, so wait as
+    /// long as it says (10 ms to 2 s, a little jittered) and send it again, within 10 seconds.
+    /// </summary>
     private async Task<JsonElement> RequestAsync(JsonObject req, CancellationToken ct = default)
+    {
+        var end = DateTime.UtcNow.AddSeconds(10);
+        while (true)
+        {
+            try { return await RequestOnceAsync(req, ct); }
+            catch (DibsProtocolException e) when (e.Code == "rate_limited")
+            {
+                var wait = Math.Clamp(e.RetryAfterMs, 10, 2000) * (1 + Random.Shared.NextDouble() / 4);
+                if (DateTime.UtcNow.AddMilliseconds(wait) >= end) throw;
+                await Task.Delay(TimeSpan.FromMilliseconds(wait), ct);
+            }
+        }
+    }
+
+    private async Task<JsonElement> RequestOnceAsync(JsonObject req, CancellationToken ct)
     {
         var id = Interlocked.Increment(ref _nextId);
         req["id"] = id;
         var tcs = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
         _pending[id] = tcs;
-        if (_dead) { _pending.TryRemove(id, out _); throw new IOException("dibs connection closed"); }
+        if (_dead) { _pending.TryRemove(id, out _); throw new IOException(_refused ? "dibs is at its connection limit (too_many_connections)" : "dibs connection closed"); }
         var bytes = Encoding.UTF8.GetBytes(req.ToJsonString() + "\n");
         await _writeLock.WaitAsync(ct);
         try { await _stream.WriteAsync(bytes, ct); }
@@ -147,7 +176,8 @@ public sealed class DibsConnection : IAsyncDisposable
             throw new DibsProtocolException(
                 reply.GetProperty("code").GetString() ?? "unknown",
                 reply.TryGetProperty("message", out var m) ? m.GetString() : null,
-                reply.TryGetProperty("hint", out var h) ? h.GetString() : null);
+                reply.TryGetProperty("hint", out var h) ? h.GetString() : null,
+                reply.TryGetProperty("retry_after_ms", out var ra) && ra.TryGetInt64(out var ram) ? ram : 0);
         return reply;
     }
 

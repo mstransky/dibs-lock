@@ -35,7 +35,7 @@ export class DibsAborted extends DibsError {}
 /** Throw this from your write when your own version check fails; `retryConflicts` retries on it. */
 export class DibsConflict extends DibsError {}
 export class DibsProtocolError extends DibsError {
-  constructor(public code: string, message = "", public hint = "") { super(`${code}: ${message} ${hint}`.trim()); }
+  constructor(public code: string, message = "", public hint = "", public retryAfterMs = 0) { super(`${code}: ${message} ${hint}`.trim()); }
 }
 /** The key is held and `queue: false` was asked for. */
 export class DibsBusy extends DibsError {
@@ -86,10 +86,12 @@ class Conn {
   ended = new Map<number, string>();
   private waiters = new Map<number, () => void>();
   dead = false;
+  /** The server was at --max-connections and said so before closing. */
+  refused = false;
   /** Every pushed event, for observers. */
   onEvent?: (m: Msg) => void;
 
-  private constructor(private sock: net.Socket) {
+  private constructor(private sock: net.Socket, private onRefused?: () => void) {
     sock.setNoDelay(true);
     sock.setEncoding("utf8");
     sock.on("data", (d: string) => this.onData(d));
@@ -98,22 +100,22 @@ class Conn {
     sock.on("error", die);
   }
 
-  static async connect(endpoint: string, timeoutMs: number, sec: Security = {}): Promise<Conn> {
-    const c = await Conn.open(endpoint, timeoutMs, sec.tls);
+  static async connect(endpoint: string, timeoutMs: number, sec: Security = {}, onRefused?: () => void): Promise<Conn> {
+    const c = await Conn.open(endpoint, timeoutMs, sec.tls, onRefused);
     if (sec.token) {  // must be the first request on the connection
       try { await c.request({ op: "auth", token: sec.token }, timeoutMs); } catch (e) { c.sock.destroy(); throw e; }
     }
     return c;
   }
 
-  private static open(endpoint: string, timeoutMs: number, secure?: tls.ConnectionOptions | null): Promise<Conn> {
+  private static open(endpoint: string, timeoutMs: number, secure?: tls.ConnectionOptions | null, onRefused?: () => void): Promise<Conn> {
     const i = endpoint.lastIndexOf(":");
     const host = i > 0 ? endpoint.slice(0, i) : "127.0.0.1";
     const port = Number(endpoint.slice(i + 1));
     return new Promise((ok, fail) => {
       const s: net.Socket = secure ? tls.connect({ ...secure, host, port }) : net.createConnection({ host, port });
       const t = setTimeout(() => { s.destroy(); fail(new DibsUnavailable(`cannot connect to dibs at ${endpoint}: timed out`)); }, timeoutMs);
-      s.once(secure ? "secureConnect" : "connect", () => { clearTimeout(t); ok(new Conn(s)); });
+      s.once(secure ? "secureConnect" : "connect", () => { clearTimeout(t); ok(new Conn(s, onRefused)); });
       s.once("error", (e) => { clearTimeout(t); fail(new DibsUnavailable(`cannot connect to dibs at ${endpoint}: ${e.message}`)); });
     });
   }
@@ -131,6 +133,9 @@ class Conn {
         this.onEvent?.(m);
         if (m.event === "granted" && m.token != null) { this.grants.set(m.token, m); this.waiters.get(m.token)?.(); }
         else if (m.event === "ended" && m.token != null) this.ended.set(m.token, m.reason ?? "ended");
+      } else if (m.code === "too_many_connections" && m.id === undefined) {
+        this.refused = true;
+        this.onRefused?.();
       } else if (typeof m.id === "number") {
         const p = this.pending.get(m.id);
         if (p) { this.pending.delete(m.id); clearTimeout(p.timer); p.ok(m); }
@@ -141,18 +146,34 @@ class Conn {
   private die() {
     if (this.dead) return;
     this.dead = true;
-    for (const p of this.pending.values()) { clearTimeout(p.timer); p.fail(new DibsUnavailable("dibs connection closed")); }
+    for (const p of this.pending.values()) { clearTimeout(p.timer); p.fail(new DibsUnavailable(this.closedWhy())); }
     this.pending.clear();
     for (const w of this.waiters.values()) w();
   }
 
-  request(req: Msg, timeoutMs = 10000): Promise<Msg> {
-    if (this.dead) return Promise.reject(new DibsUnavailable("dibs connection closed"));
+  private closedWhy() { return this.refused ? "dibs is at its connection limit (too_many_connections)" : "dibs connection closed"; }
+
+  /** Send `req` and wait for its reply. A `rate_limited` reply means the server did not run it, so wait as long as it
+   *  says and send it again, within `timeoutMs`. */
+  async request(req: Msg, timeoutMs = 10000): Promise<Msg> {
+    const end = Date.now() + timeoutMs;
+    for (;;) {
+      try { return await this.requestOnce(req, Math.max(end - Date.now(), 1)); } catch (e) {
+        if (!(e instanceof DibsProtocolError) || e.code !== "rate_limited") throw e;
+        const wait = Math.min(Math.max(e.retryAfterMs, 10), 2000) * (1 + Math.random() / 4);
+        if (Date.now() + wait >= end) throw e;
+        await new Promise((ok) => setTimeout(ok, wait));
+      }
+    }
+  }
+
+  private requestOnce(req: Msg, timeoutMs: number): Promise<Msg> {
+    if (this.dead) return Promise.reject(new DibsUnavailable(this.closedWhy()));
     const id = this.nextId++;
     return new Promise((ok, fail) => {
       const timer = setTimeout(() => { this.pending.delete(id); fail(new DibsUnavailable("dibs did not answer in time")); }, timeoutMs);
       this.pending.set(id, {
-        ok: (m) => m.result === "error" ? fail(new DibsProtocolError(m.code ?? "unknown", m.message, m.hint)) : ok(m),
+        ok: (m) => m.result === "error" ? fail(new DibsProtocolError(m.code ?? "unknown", m.message, m.hint, m.retry_after_ms ?? 0)) : ok(m),
         fail, timer,
       });
       this.sock.write(JSON.stringify({ ...req, id }) + "\n", (e) => {
@@ -356,28 +377,48 @@ export class Client {
   }
 
   /** @internal */
-  async send(req: Msg): Promise<Msg> { return (await this.connect()).request(req); }
+  async send(req: Msg): Promise<Msg> {
+    const r = await (await this.connect()).request(req);
+    this.refusedN = 0; // a connection that works: forget the backoff
+    return r;
+  }
+
+  private refusedN = 0; // connections the server turned away since one last worked
+  private refusedUntil = 0;
+  private noteRefused = () => {
+    // The server is full: do not dial again at once. Wait 0.1 s, doubling to 5 s, with jitter.
+    this.refusedN++;
+    this.refusedUntil = Date.now() + Math.min(100 * 2 ** (this.refusedN - 1), 5000) * (0.5 + Math.random() / 2);
+  };
+  /** @internal */ checkRefused() {
+    const left = this.refusedUntil - Date.now();
+    if (left > 0) throw new DibsUnavailable(`dibs is at its connection limit (too_many_connections); not dialing for ${(left / 1000).toFixed(1)}s`);
+  }
   /** @internal */ forget(token: number) { this.leases.delete(token); }
   /** @internal */ endedReason(token: number) { const r = this.conn?.ended.get(token); this.conn?.ended.delete(token); return r; }
 
   /** @internal a fresh connection of its own (observers keep theirs), trying each endpoint in turn. */
   async dial(): Promise<Conn> {
+    this.checkRefused();
     let last: unknown;
     for (let i = 0; i < this.endpoints.length; i++) {
-      try { return await Conn.connect(this.endpoints[this.ep++ % this.endpoints.length], this.connectTimeoutMs, this.sec); } catch (e) { last = e; }
+      try { return await Conn.connect(this.endpoints[this.ep++ % this.endpoints.length], this.connectTimeoutMs, this.sec, this.noteRefused); } catch (e) { last = e; }
     }
     throw last instanceof Error ? last : new DibsUnavailable("no dibs endpoint");
   }
 
   private connect(): Promise<Conn> {
     if (this.conn && !this.conn.dead) return Promise.resolve(this.conn);
+    if (!this.connecting) {
+      try { this.checkRefused(); } catch (e) { return Promise.reject(e); } // before the async body: its `finally` would run first
+    }
     this.connecting ??= (async () => {
       try {
         let last: unknown;
         for (let i = 0; i < this.endpoints.length; i++) {
           const ep = this.endpoints[this.ep++ % this.endpoints.length];
           try {
-            const c = await Conn.connect(ep, this.connectTimeoutMs, this.sec);
+            const c = await Conn.connect(ep, this.connectTimeoutMs, this.sec, this.noteRefused);
             for (const l of [...this.leases.values()]) {  // claims are server state: renew what we hold
               if (l.isLost) continue;
               try { await c.request({ op: "renew", key: l.key, token: l.token }, 2000); } catch (e) { if (e instanceof DibsProtocolError) l.fail(e.code); }

@@ -69,9 +69,9 @@ class DibsLeaseLost(DibsError):
 
 
 class DibsProtocolError(DibsError):
-    def __init__(self, code: str, message: str = "", hint: str = ""):
+    def __init__(self, code: str, message: str = "", hint: str = "", retry_after_ms: int = 0):
         super().__init__(f"{code}: {message} {hint}".strip())
-        self.code, self.message, self.hint = code, message, hint
+        self.code, self.message, self.hint, self.retry_after_ms = code, message, hint, retry_after_ms
 
 
 class DibsBusy(DibsError):
@@ -114,7 +114,7 @@ class _Conn:
     """One TCP connection, NDJSON, requests multiplexed by id, one reader thread."""
 
     def __init__(self, endpoint: str, timeout: float, token: Optional[str] = None,
-                 tls: Optional[ssl.SSLContext] = None):
+                 tls: Optional[ssl.SSLContext] = None, on_refused: Optional[Callable[[], None]] = None):
         host, _, port = endpoint.rpartition(":")
         host = host or "127.0.0.1"
         try:
@@ -132,6 +132,8 @@ class _Conn:
         self.grants: dict[int, dict] = {}
         self.ended: dict[int, str] = {}
         self.dead = False
+        self.refused = False  # the server was at --max-connections and said so before closing
+        self._on_refused = on_refused
         self.on_event: Optional[Callable[[dict], None]] = None
         threading.Thread(target=self._read, daemon=True, name="dibs-reader").start()
         if token:  # must be the first request on the connection
@@ -152,6 +154,10 @@ class _Conn:
                         m = json.loads(line)
                     except ValueError:
                         continue
+                    if m.get("code") == "too_many_connections" and "id" not in m:
+                        self.refused = True
+                        if self._on_refused:
+                            self._on_refused()
                     with self._cv:
                         if "event" in m:
                             tok = m.get("token")
@@ -175,11 +181,24 @@ class _Conn:
                 self._cv.notify_all()
 
     def request(self, req: dict, timeout: float = 10.0) -> dict:
+        """Send ``req`` and wait for its reply. A ``rate_limited`` reply means the server did not run it, so wait as
+        long as it says and send it again, within ``timeout``."""
+        end = time.monotonic() + timeout
+        while True:
+            try:
+                return self._request_once(req, max(end - time.monotonic(), 0.001))
+            except DibsProtocolError as e:
+                wait = min(max(e.retry_after_ms, 10), 2000) / 1000 * (1 + random.random() / 4)
+                if e.code != "rate_limited" or time.monotonic() + wait >= end:
+                    raise
+                time.sleep(wait)
+
+    def _request_once(self, req: dict, timeout: float) -> dict:
         rid = next(self._ids)
         req["id"] = rid
         with self._cv:
             if self.dead:
-                raise DibsUnavailable("dibs connection closed")
+                raise DibsUnavailable(self._closed_why())
             self._pending[rid] = {}
         try:
             with self._wlock:
@@ -192,7 +211,7 @@ class _Conn:
             while not self._pending[rid]:
                 if self.dead:
                     self._pending.pop(rid, None)
-                    raise DibsUnavailable("dibs connection closed")
+                    raise DibsUnavailable(self._closed_why())
                 left = end - time.monotonic()
                 if left <= 0:
                     self._pending.pop(rid, None)
@@ -200,8 +219,12 @@ class _Conn:
                 self._cv.wait(left)
             reply = self._pending.pop(rid)
         if reply.get("result") == "error":
-            raise DibsProtocolError(reply.get("code", "unknown"), reply.get("message", ""), reply.get("hint", ""))
+            raise DibsProtocolError(reply.get("code", "unknown"), reply.get("message", ""), reply.get("hint", ""),
+                                    int(reply.get("retry_after_ms", 0)))
         return reply
+
+    def _closed_why(self) -> str:
+        return "dibs is at its connection limit (too_many_connections)" if self.refused else "dibs connection closed"
 
     def wait_granted(self, token: int, timeout: Optional[float]) -> bool:
         end = None if timeout is None else time.monotonic() + timeout
@@ -431,18 +454,33 @@ class Client:
         self._leases: dict[int, Lease] = {}
         self._observers: "set[Observation]" = set()
         self._ep = 0
+        self._lock_refused = threading.Lock()
+        self._refused_n = 0       # connections the server turned away since one last worked
+        self._refused_until = 0.0
         self._request({"op": "ping"})  # fail early if nobody is there
+
+    def _note_refused(self) -> None:
+        """The server is full: do not dial again at once. Wait 0.1 s, doubling to 5 s, with jitter."""
+        with self._lock_refused:
+            self._refused_n += 1
+            self._refused_until = time.monotonic() + min(0.1 * 2 ** (self._refused_n - 1), 5.0) * (0.5 + random.random() / 2)
+
+    def _check_refused(self) -> None:
+        left = self._refused_until - time.monotonic()
+        if left > 0:
+            raise DibsUnavailable(f"dibs is at its connection limit (too_many_connections); not dialing for {left:.1f}s")
 
     def _connect(self) -> _Conn:
         with self._lock:
             if self._conn and not self._conn.dead:
                 return self._conn
+            self._check_refused()
             last: Optional[Exception] = None
             for _ in range(len(self.endpoints)):
                 ep = self.endpoints[self._ep % len(self.endpoints)]
                 self._ep += 1
                 try:
-                    c = _Conn(ep, self.connect_timeout, self.token, self._tls)
+                    c = _Conn(ep, self.connect_timeout, self.token, self._tls, self._note_refused)
                 except DibsUnavailable as e:
                     last = e
                     continue
@@ -462,13 +500,14 @@ class Client:
 
     def _dial(self) -> _Conn:
         """A fresh connection of its own (observers keep theirs), trying each endpoint in turn."""
+        self._check_refused()
         last: Optional[Exception] = None
         for _ in range(len(self.endpoints)):
             with self._lock:
                 ep = self.endpoints[self._ep % len(self.endpoints)]
                 self._ep += 1
             try:
-                return _Conn(ep, self.connect_timeout, self.token, self._tls)
+                return _Conn(ep, self.connect_timeout, self.token, self._tls, self._note_refused)
             except DibsUnavailable as e:
                 last = e
         raise last or DibsUnavailable("no dibs endpoint")
@@ -492,7 +531,9 @@ class Client:
         c = self._connect() if reconnect else self._conn
         if c is None:
             raise DibsUnavailable("no connection to dibs")
-        return c.request(req, timeout)
+        reply = c.request(req, timeout)
+        self._refused_n = 0  # a connection that works: forget the backoff
+        return reply
 
     # ---- the two calls most apps need -------------------------------------------
 

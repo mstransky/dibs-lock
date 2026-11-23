@@ -278,9 +278,10 @@ public final class Dibs implements AutoCloseable {
 
     /** A fresh connection of its own (observers keep theirs), trying each endpoint in turn. */
     synchronized Conn dial() {
+        checkRefused();
         DibsException last = null;
         for (int i = 0; i < endpoints.length; i++) {
-            try { return new Conn(endpoints[next++ % endpoints.length], connectTimeout, security); } catch (DibsException e) { last = e; }
+            try { return new Conn(endpoints[next++ % endpoints.length], connectTimeout, security, this::noteRefused); } catch (DibsException e) { last = e; }
         }
         throw last != null ? last : new DibsException.Unavailable("no dibs endpoint");
     }
@@ -293,16 +294,43 @@ public final class Dibs implements AutoCloseable {
         return c == null ? null : c.ended.remove(token);
     }
 
-    Map<String, Object> send(Map<String, Object> req) { return connection().request(req); }
+    Map<String, Object> send(Map<String, Object> req) {
+        Map<String, Object> r = connection().request(req);
+        refusedN = 0; // a connection that works: forget the backoff
+        return r;
+    }
+
+    private final Object refusedLock = new Object();
+    private volatile int refusedN;  // connections the server turned away since one last worked
+    private long refusedUntilNs;    // System.nanoTime() before which we do not dial
+
+    /** The server is full: do not dial again at once. Wait 0.1 s, doubling to 5 s, with jitter. */
+    void noteRefused() {
+        synchronized (refusedLock) {
+            refusedN++;
+            double ms = Math.min(100.0 * Math.pow(2, Math.min(refusedN - 1, 10)), 5000.0)
+                    * (0.5 + java.util.concurrent.ThreadLocalRandom.current().nextDouble() / 2);
+            refusedUntilNs = System.nanoTime() + (long) (ms * 1_000_000);
+        }
+    }
+
+    void checkRefused() {
+        long left;
+        synchronized (refusedLock) { left = refusedUntilNs - System.nanoTime(); }
+        if (refusedN > 0 && left > 0)
+            throw new DibsException.Unavailable(String.format(
+                    "dibs is at its connection limit (too_many_connections); not dialing for %.1fs", left / 1e9));
+    }
 
     private synchronized Conn connection() {
         Conn c = conn;
         if (c != null && !c.dead) return c;
+        checkRefused();
         DibsException last = null;
         for (int i = 0; i < endpoints.length; i++) {
             String ep = endpoints[next++ % endpoints.length];
             try {
-                c = new Conn(ep, connectTimeout, security);
+                c = new Conn(ep, connectTimeout, security, this::noteRefused);
             } catch (DibsException e) {
                 last = e;
                 continue;
@@ -360,10 +388,14 @@ public final class Dibs implements AutoCloseable {
         private final ConcurrentHashMap<Long, CompletableFuture<Map<String, Object>>> grants = new ConcurrentHashMap<>();
         final ConcurrentHashMap<Long, String> ended = new ConcurrentHashMap<>();
         volatile boolean dead;
+        /** The server was at --max-connections and said so before closing. */
+        volatile boolean refused;
+        private final Runnable onRefused;
         /** Every pushed event, for observers. */
         volatile Consumer<Map<String, Object>> onEvent;
 
-        Conn(String endpoint, Duration timeout, Security security) {
+        Conn(String endpoint, Duration timeout, Security security, Runnable onRefused) {
+            this.onRefused = onRefused;
             int i = endpoint.lastIndexOf(':');
             String host = i > 0 ? endpoint.substring(0, i) : "127.0.0.1";
             Socket s = null;
@@ -422,6 +454,9 @@ public final class Dibs implements AutoCloseable {
                             if ("granted".equals(ev)) grant(t).complete(m);
                             else if ("ended".equals(ev)) ended.put(t, String.valueOf(m.getOrDefault("reason", "ended")));
                         }
+                    } else if ("too_many_connections".equals(m.get("code")) && m.get("id") == null) {
+                        refused = true;
+                        if (onRefused != null) onRefused.run();
                     } else if (m.get("id") instanceof Number) {
                         CompletableFuture<Map<String, Object>> f = pending.remove(((Number) m.get("id")).longValue());
                         if (f != null) f.complete(m);
@@ -431,14 +466,41 @@ public final class Dibs implements AutoCloseable {
                 // connection lost
             } finally {
                 dead = true;
-                DibsException.Unavailable e = new DibsException.Unavailable("dibs connection closed");
+                DibsException.Unavailable e = new DibsException.Unavailable(closedWhy());
                 pending.values().forEach(f -> f.completeExceptionally(e));
                 grants.values().forEach(f -> f.completeExceptionally(e));
             }
         }
 
+        private String closedWhy() {
+            return refused ? "dibs is at its connection limit (too_many_connections)" : "dibs connection closed";
+        }
+
+        /**
+         * Send {@code req} and wait for its reply. A {@code rate_limited} reply means the server did not run it, so wait
+         * as long as it says and send it again, within 10 seconds.
+         */
         Map<String, Object> request(Map<String, Object> req) {
-            if (dead) throw new DibsException.Unavailable("dibs connection closed");
+            long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (true) {
+                try {
+                    return requestOnce(req, Math.max(end - System.nanoTime(), TimeUnit.MILLISECONDS.toNanos(1)));
+                } catch (DibsException.Protocol e) {
+                    long wait = (long) (Math.min(Math.max(e.retryAfterMs(), 10), 2000)
+                            * (1 + java.util.concurrent.ThreadLocalRandom.current().nextDouble() / 4));
+                    if (!"rate_limited".equals(e.code()) || System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(wait) >= end) throw e;
+                    try {
+                        Thread.sleep(wait);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        throw new DibsException("interrupted", ie);
+                    }
+                }
+            }
+        }
+
+        private Map<String, Object> requestOnce(Map<String, Object> req, long timeoutNanos) {
+            if (dead) throw new DibsException.Unavailable(closedWhy());
             long id;
             CompletableFuture<Map<String, Object>> f = new CompletableFuture<>();
             synchronized (this) {
@@ -456,7 +518,7 @@ public final class Dibs implements AutoCloseable {
             }
             Map<String, Object> reply;
             try {
-                reply = f.get(10, TimeUnit.SECONDS);
+                reply = f.get(timeoutNanos, TimeUnit.NANOSECONDS);
             } catch (TimeoutException e) {
                 pending.remove(id);
                 throw new DibsException.Unavailable("dibs did not answer in time");
@@ -464,11 +526,12 @@ public final class Dibs implements AutoCloseable {
                 Thread.currentThread().interrupt();
                 throw new DibsException("interrupted", e);
             } catch (java.util.concurrent.ExecutionException e) {
-                throw e.getCause() instanceof DibsException ? (DibsException) e.getCause() : new DibsException.Unavailable("dibs connection closed", e);
+                throw e.getCause() instanceof DibsException ? (DibsException) e.getCause() : new DibsException.Unavailable(closedWhy(), e);
             }
             if ("error".equals(reply.get("result")))
                 throw new DibsException.Protocol(String.valueOf(reply.getOrDefault("code", "unknown")),
-                        (String) reply.get("message"), (String) reply.get("hint"));
+                        (String) reply.get("message"), (String) reply.get("hint"),
+                        reply.get("retry_after_ms") instanceof Number ? ((Number) reply.get("retry_after_ms")).longValue() : 0);
             return reply;
         }
 

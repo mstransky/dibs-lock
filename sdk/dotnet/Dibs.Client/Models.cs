@@ -88,10 +88,13 @@ public interface IDibsObserver
 
 public class DibsException(string message, Exception? inner = null) : Exception(message, inner);
 
-public sealed class DibsProtocolException(string code, string? message = null, string? hint = null)
+public sealed class DibsProtocolException(string code, string? message = null, string? hint = null, long retryAfterMs = 0)
     : DibsException(Compose(code, message, hint))
 {
     public string Code { get; } = code;
+
+    /// <summary>For <c>rate_limited</c>: when to send the request again. The client already waits and resends for you.</summary>
+    public long RetryAfterMs { get; } = retryAfterMs;
 
     /// <summary>One line on what to do next, from the server (<c>docs/protocol.md#errors</c>).</summary>
     public string? Hint { get; } = hint;
@@ -102,6 +105,9 @@ public sealed class DibsProtocolException(string code, string? message = null, s
         return hint is null ? text : $"{text} ({hint})";
     }
 }
+
+/// <summary>The server is at its connection limit and closed this connection (<c>too_many_connections</c>).</summary>
+public sealed class DibsRefusedException() : DibsException("dibs is at its connection limit (too_many_connections)");
 
 /// <summary>No connection to a Dibs server (fail closed, design rule 10).</summary>
 public sealed class DibsUnavailableException(string message, Exception? inner = null) : DibsException(message, inner);
