@@ -305,7 +305,33 @@ impl Conn {
         Conn::connect(addr).unwrap_or_else(|e| unreachable(addr, &e))
     }
 
-    fn call(&mut self, mut req: Value) -> Result<Value, String> {
+    /// Send a request and wait for its reply. A `rate_limited` reply means dibsd did not run it, so wait as long as it
+    /// says (10 ms to 2 s, a little jittered) and send it again, for up to `CALL_TIMEOUT`.
+    fn call(&mut self, req: Value) -> Result<Value, String> {
+        let end = Instant::now() + CALL_TIMEOUT;
+        loop {
+            let r = self.call_once(req.clone())?;
+            if r.get("code").and_then(Value::as_str) != Some("rate_limited") {
+                return Ok(r);
+            }
+            let ms = r
+                .get("retry_after_ms")
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+                .clamp(10, 2000);
+            let jitter = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.subsec_nanos() as u64)
+                % (ms / 4 + 1);
+            let wait = Duration::from_millis(ms + jitter);
+            if Instant::now() + wait >= end {
+                return Ok(r);
+            }
+            std::thread::sleep(wait);
+        }
+    }
+
+    fn call_once(&mut self, mut req: Value) -> Result<Value, String> {
         self.next_id += 1;
         let id = self.next_id;
         req["id"] = json!(id);
