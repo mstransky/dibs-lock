@@ -494,9 +494,9 @@ linearizable reads, simultaneous-owner check in the 20-way test (see M3).
   reading; the test shows the server holding 8.7 MB for a stalled client without it. *Connection cap and rate ✅:* `--max-connections` (default 10000), `--max-connections-per-ip`,
   `--max-requests-per-sec` with `--request-burst` (a refused request is not run, `retry_after_ms` says when to resend). *SDK backoff ✅:* all four SDKs wait
   `retry_after_ms` and resend a `rate_limited` request (within 10 s), and after a `too_many_connections` close they do not dial
-  again for 0.1 s doubling to 5 s (jittered); the CLI waits and resends on `rate_limited` too. *Still open:* `cargo fuzz` targets.
+  again for 0.1 s doubling to 5 s (jittered); the CLI waits and resends on `rate_limited` too. *Fuzzing ✅:* `fuzz/` has three `cargo fuzz` targets (`commands`, `snapshot`, `auth_file`; see `fuzz/README.md`), run on the schedule; each ran clean for 1–2 minutes on first use.
 - Dependency and supply-chain checks in CI (`cargo audit`, `cargo deny`),
-  `cargo fuzz` targets, no `unsafe` outside reviewed spots; an external
+  fuzz targets (done), no `unsafe` outside reviewed spots; an external
   review before the first public release.
   *Done when:* an unauthenticated client can do nothing but fail; the fuzz
   targets run clean for a fixed budget; the threat model has a test or an

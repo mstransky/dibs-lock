@@ -112,6 +112,24 @@ audit:
     - cargo install cargo-audit --locked
     - cargo audit
 
+# Scheduled: each fuzz target for a fixed budget (see fuzz/README.md). A crash fails the job and keeps its input.
+fuzz:
+  image: rustlang/rust:nightly
+  stage: test
+  needs: []
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+  variables:
+    FUZZ_SECONDS: "300"
+  script:
+    - cargo install cargo-fuzz --locked
+    - cd fuzz
+    - for t in commands snapshot auth_file; do cargo fuzz run $t -- -max_total_time=$FUZZ_SECONDS; done
+  artifacts:
+    when: on_failure
+    paths: [fuzz/artifacts/]
+    expire_in: 30 days
+
 # Static Linux binaries on tags (the image in the Dockerfile builds the same way). aarch64 and the Windows MSVC
 # build are not here yet: see docs/deploy.md.
 release-linux-musl:
