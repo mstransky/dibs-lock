@@ -196,6 +196,22 @@ pub struct Record {
 }
 
 impl Record {
+    /// The id of the actor `token` was issued to on this key (owner, delegator, waiter or viewer), if it is still here.
+    pub fn actor_of(&self, token: Token) -> Option<String> {
+        self.owner
+            .iter()
+            .chain(self.suspended.iter())
+            .chain(self.queue.iter())
+            .find(|c| c.token == token)
+            .map(|c| c.actor.id.clone())
+            .or_else(|| {
+                self.viewers
+                    .iter()
+                    .find(|v| v.token == token)
+                    .map(|v| v.actor.id.clone())
+            })
+    }
+
     /// No owner and nobody waiting; viewers do not count.
     fn is_idle(&self) -> bool {
         self.owner.is_none() && self.suspended.is_none() && self.queue.is_empty()

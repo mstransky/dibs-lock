@@ -71,6 +71,8 @@ dibsd --listen 0.0.0.0:7878 --data /var/lib/dibs --auth-file /etc/dibs/auth.txt
 - A client sends `{"op":"auth","token":SECRET}` first. All four SDKs and the CLI send it for you and speak TLS; see "Clients" below.
 - The name limits `actor.id`: `etl` may act as `etl` or `etl/job-7`, never as `backend`. This stops one client posing as
   another in the audit log and in `bypassed_by`.
+- A `token` in `renew`, `release`, `leave` or `delegate` must belong to an actor under the name (the same rule), else
+  `forbidden`. A token that is not on the key (ended, never issued) is answered by the engine as usual.
 - Prefixes limit keys: `etl` above can use `import/1` but gets `forbidden` for `orders/1`, in `status_many` too.
 - A rotated secret is a new line next to the old one; remove the old line at the next restart once clients have moved.
 
@@ -85,7 +87,7 @@ For a cluster, every node needs the same `--auth-file` (a client may reconnect t
 | Guessing a secret | Compared in constant time over all entries; each miss is counted in `dibs_auth_failures_total`. No lockout or delay yet, so use long random secrets and alert on the counter | **Accepted risk**: `--max-requests-per-sec` slows guessing on one connection, `--max-connections-per-ip` bounds the connections one address can use, but there is no lockout |
 | Client acts as another | `forbidden` for an `actor.id` outside its name | Tested |
 | Client touches other keys | `forbidden` outside its prefixes | Tested |
-| Client uses another client's token number | Tokens are small increasing integers. Another client with access to the same keys can `release` or `renew` with a guessed token. The version check still protects the data, and the audit log shows who sent it | **Accepted risk** (ADR 0003); bind tokens to the connection's name if this matters to you |
+| Client uses another client's token number | Tokens are small increasing integers. With `--auth-file`, `renew`, `release`, `leave` and `delegate` are refused (`forbidden`) when the token on that key was issued to an actor outside the caller's name; a token that is not on the key goes to the engine as before. `reprioritize` is open to anyone by design. Without `--auth-file` there is no name to bind to | **Mitigated** with `--auth-file`; the version check still protects the data either way (ADR 0003) |
 | `outcome` reads a result by idempotency key | Not limited by prefix. Keys are your choice: make them unguessable (a UUID) | **Accepted risk** |
 | Flooding: huge lines, many keys, a client that stops reading, idle connections | Limits close or refuse them | Tested (`limits.rs`): `--max-connections` (default 10000), `--max-connections-per-ip` and `--max-requests-per-sec` (both off until you set them: they depend on whether clients share an address) |
 | Rogue peer | Without the secret (or, with `--peer-tls-*`, a certificate from the node CA) the connection is closed before any Raft message is read | Tested (`crates/dibs-raft/tests/tcp.rs`, `crates/dibsd/tests/tls.rs`) |

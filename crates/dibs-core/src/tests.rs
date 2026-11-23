@@ -1618,3 +1618,46 @@ fn a_window_over_max_window_ms_is_refused_and_a_huge_one_cannot_overflow() {
     );
     assert!(matches!(r, Reply::Owner { expires_at, .. } if expires_at == u64::MAX));
 }
+
+#[test]
+fn actor_of_names_who_a_token_was_issued_to_on_that_key() {
+    let mut e = engine();
+    let a = token(&acquire(
+        &mut e,
+        "alice",
+        ActorKind::Autonomous,
+        WorkClass::Long,
+        10_000,
+        0,
+    ));
+    let b = token(&acquire(
+        &mut e,
+        "bob",
+        ActorKind::Autonomous,
+        WorkClass::Long,
+        10_000,
+        1,
+    ));
+    let v = match e
+        .apply(
+            Command::Observe {
+                key: K.into(),
+                actor: actor("carol", ActorKind::Human),
+                window_ms: 10_000,
+                fields: vec![],
+            },
+            2,
+        )
+        .0
+    {
+        Reply::Viewer { token, .. } => token,
+        other => panic!("{other:?}"),
+    };
+    let r = e.status(K).unwrap();
+    assert_eq!(r.actor_of(a).as_deref(), Some("alice"), "the owner");
+    assert_eq!(r.actor_of(b).as_deref(), Some("bob"), "a waiter");
+    assert_eq!(r.actor_of(v).as_deref(), Some("carol"), "a viewer");
+    assert_eq!(r.actor_of(999), None, "a token that is not on the key");
+    release(&mut e, a, 3);
+    assert_eq!(e.status(K).unwrap().actor_of(a), None, "an ended token");
+}

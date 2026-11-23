@@ -660,6 +660,25 @@ impl Hub {
         if let Some(k) = keys.into_iter().find(|k| !who.may_use_key(k)) {
             return deny("forbidden", format!("`{}` may not use key `{k}`", who.name));
         }
+        // A token belongs to the actor it was issued to. Tokens are small sequential numbers, so without this a client
+        // could renew, release or hand over another client's claim on a key it may use. A token that is not on the
+        // key (ended, or never issued) goes through: the engine answers it as it would anyway.
+        if matches!(op, "renew" | "release" | "leave" | "delegate") {
+            let key = req.get("key").and_then(Value::as_str);
+            let token = req.get("token").and_then(Value::as_u64);
+            if let (Some(key), Some(token)) = (key, token) {
+                let holder = self.read(|e| e.status(key).and_then(|r| r.actor_of(token)));
+                if holder.is_some_and(|h| !who.may_act_as(&h)) {
+                    return deny(
+                        "forbidden",
+                        format!(
+                            "token {token} was issued to another client; `{}` may use only its own",
+                            who.name
+                        ),
+                    );
+                }
+            }
+        }
         None
     }
 

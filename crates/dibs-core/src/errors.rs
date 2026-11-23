@@ -47,7 +47,7 @@ pub const ERRORS: &[ErrorInfo] = &[
     },
     ErrorInfo {
         code: "forbidden",
-        hint: "your credentials do not allow this actor id or this key; see the message for what they allow.",
+        hint: "your credentials do not allow this actor id, this key or this token (it was issued to another client); see the message for what they allow.",
     },
     ErrorInfo {
         code: "bad_request",

@@ -244,3 +244,49 @@ fn a_server_refuses_weak_or_broken_credential_files_at_startup() {
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
 }
+
+#[test]
+fn a_token_works_only_for_the_actor_it_was_issued_to() {
+    let s = start("token");
+    let mut bot = Client::new(&s);
+    bot.auth("bot-secret-0123456789ab");
+    let held = bot.call(acquire("doc/1", "bot"));
+    assert_eq!(held["result"], "owner");
+    let token = held["token"].as_u64().unwrap();
+
+    // alice may use `doc/` but the claim is bot's.
+    let mut alice = Client::new(&s);
+    alice.auth("alice-secret-0123456789");
+    let mut queue_up = acquire("doc/1", "alice");
+    queue_up["wait"] = json!(true);
+    let waiting = alice.call(queue_up);
+    assert_eq!(waiting["result"], "queued");
+    let mine = waiting["token"].as_u64().unwrap();
+    for op in ["renew", "release", "leave", "delegate"] {
+        let r = alice.call(json!({"op": op, "key": "doc/1", "token": token, "to": mine}));
+        assert_eq!(code(&r), "forbidden", "{op}: {r}");
+    }
+    // Bot still owns it, and cannot touch alice's place in the line either.
+    let st = bot.call(json!({"op": "status", "key": "doc/1"}));
+    assert_eq!(st["record"]["owner"]["token"].as_u64(), Some(token));
+    assert_eq!(
+        code(&bot.call(json!({"op": "leave", "key": "doc/1", "token": mine}))),
+        "forbidden"
+    );
+    // Each may use its own, and a sub-actor of the name counts as the name.
+    assert_eq!(
+        bot.call(json!({"op": "renew", "key": "doc/1", "token": token}))["result"],
+        "owner"
+    );
+    assert_eq!(
+        alice.call(json!({"op": "leave", "key": "doc/1", "token": mine}))["result"],
+        "ok"
+    );
+    // A token that is not on the key is the engine's to answer, not a `forbidden`.
+    let r = alice.call(json!({"op": "release", "key": "doc/2", "token": 999999}));
+    assert_ne!(code(&r), "forbidden", "{r}");
+    assert_eq!(
+        bot.call(json!({"op": "release", "key": "doc/1", "token": token}))["result"],
+        "ok"
+    );
+}
