@@ -18,7 +18,7 @@ check.
 
 **Missing or open, roughly by how much it matters before a public release**
 1. **CI has never run on GitLab.** The pipeline, the scheduled `bench`, `audit` and `fuzz` jobs, the musl release build
-   and the Windows job are all unchecked. Also unchecked: the `Dockerfile` (musl, `ring` needs a C compiler).
+   and the Windows job are all unchecked. The `Dockerfile` builds and runs locally (checked 2026-11-23).
 2. **Two cluster tests are flaky under load** (`crates/dibs-raft/tests/tcp.rs` and a conformance cluster test);
    they pass alone.
 3. **Performance work not done:** the hot-key fan-out decision (it changes the protocol), a real-network and 2000-client
@@ -512,7 +512,7 @@ linearizable reads, simultaneous-owner check in the 20-way test (see M3).
   wrong CA refused, a 3-node cluster over TLS, a node from another CA kept out, bad files stop startup). *Clients ✅:* the CLI and all four SDKs send the secret first on every
   connection and speak TLS (tests in each: right secret, wrong or no secret, `forbidden` outside the prefix, trusted
   CA, untrusted CA, plain client against TLS). *Tokens ✅:* `renew`, `release`, `leave` and `delegate` need a token issued to the caller's name (`forbidden` otherwise). *Reload ✅:* `--tls-reload-secs` (default 30) and SIGHUP
-  load a replaced certificate, key or CA without a restart for the client port and the peer port (`crates/dibsd/tests/tls.rs`). *Still open:* a check that the `Dockerfile` (musl, `ring` needs a C compiler) and the Windows build still work.
+  load a replaced certificate, key or CA without a restart for the client port and the peer port (`crates/dibsd/tests/tls.rs`). *Checked 2026-11-23:* the `Dockerfile` (musl, `ring`) builds with TLS and reload in it (6.5 MB image, `dibs ping` works, a bad `--tls-cert` exits 2), and the Windows build is what this is developed on. *Still open:* the same checks in GitLab CI.
 - Threat model in `docs/security.md` ✅ (written; each row is tested or an accepted risk). Peer port authenticated
   (shared secret or mTLS), never exposed.
 - Limits and resource guards: max line size, max keys per `status_many`,
