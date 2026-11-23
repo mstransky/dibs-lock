@@ -3,6 +3,40 @@
 Each item is sized to hand to one implementer. "Done when" is the acceptance
 check.
 
+## Where we are
+
+*Updated 2026-11-23. The detail for each item is in its milestone below.*
+
+**Working on now**
+- **Certificate reload without a restart** (M6, Security). Plan: `dibsd` re-reads `--tls-cert`, `--tls-key` and the CA
+  files when their modification time changes (checked every few seconds, so it works on Windows and with mounted
+  secrets) and on SIGHUP where there is one. New connections get the new certificate and the old one keeps working
+  until then. A bad file keeps the old certificate and is counted in a metric. It covers the client port and the peer
+  port; the peer port needs a change in `dibs-raft`, whose acceptor and connector are fixed when it starts.
+
+**Done recently** (all pushed)
+- SDK and CLI send the secret and speak TLS; server `--auth-file` and `--tls-*`; peer secret and mutual TLS.
+- Connection cap and request rate limit on the server, and the matching waits and backoff in all four SDKs and the CLI.
+- Tokens bound to the caller's name; three `cargo fuzz` targets (`fuzz/`).
+
+**Missing or open, roughly by how much it matters before a public release**
+1. **CI has never run on GitLab.** The pipeline, the scheduled `bench`, `audit` and `fuzz` jobs, the musl release build
+   and the Windows job are all unchecked. Also unchecked: the `Dockerfile` (musl, `ring` needs a C compiler).
+2. **Two cluster tests are flaky under load** (`crates/dibs-raft/tests/tcp.rs` and a conformance cluster test);
+   they pass alone.
+3. **Performance work not done:** the hot-key fan-out decision (it changes the protocol), a real-network and 2000-client
+   bench, snapshot pauses, the baseline from a fixed runner (M6).
+4. **Stress and chaos** (M6): soak with kills and slow disks, fault injection (disk full, torn writes, far-behind
+   follower), reconnect storms; and a model that predicts replies in the property tests.
+5. **Operate** (M5): more metrics (cut-in time per key, fail-closed time, cluster snapshot age, version-conflict
+   rate), a Grafana dashboard and alert rules, Windows Service mode, systemd unit and Helm chart, aarch64 and Windows
+   release builds.
+6. **SDK gaps** (M4, M4.5): JPA listener, `DibsTestServer` package, TypeScript and Python extras, the ESLint rule and
+   `dibs lint`, compiled snippets in CI, the fresh-clone agent check, a published image and prebuilt binaries.
+7. **Security left:** `cargo deny`, no `unsafe` outside reviewed spots, an external review; no lockout on guessing a
+   secret (accepted risk).
+8. **Before going public:** final registry names, CONTRIBUTING and a code of conduct.
+
 ## M1 — core + single node ✅
 
 - `dibs-core` state machine, 16 tests. `dibsd` TCP/NDJSON server, snapshot to disk.
@@ -481,7 +515,7 @@ linearizable reads, simultaneous-owner check in the 20-way test (see M3).
   wrong CA refused, a 3-node cluster over TLS, a node from another CA kept out, bad files stop startup). *Clients ✅:* the CLI and all four SDKs send the secret first on every
   connection and speak TLS (tests in each: right secret, wrong or no secret, `forbidden` outside the prefix, trusted
   CA, untrusted CA, plain client against TLS). *Tokens ✅:* `renew`, `release`, `leave` and `delegate` need a token issued to the caller's name (`forbidden` otherwise). *Still open:* certificate reload
-  without a restart, and a check that the `Dockerfile` (musl, `ring` needs a C compiler) and the Windows build still work.
+  without a restart (in progress, see "Where we are"), and a check that the `Dockerfile` (musl, `ring` needs a C compiler) and the Windows build still work.
 - Threat model in `docs/security.md` ✅ (written; each row is tested or an accepted risk). Peer port authenticated
   (shared secret or mTLS), never exposed.
 - Limits and resource guards: max line size, max keys per `status_many`,
