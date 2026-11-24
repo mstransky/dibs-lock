@@ -13,3 +13,4 @@ __pycache__/
 !/fuzz/corpus/commands/overflow
 !/fuzz/corpus/snapshot/empty
 !/fuzz/corpus/auth_file/two
+examples/notes-sidecar-java/out/

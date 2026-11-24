@@ -260,8 +260,10 @@ searching each SDK's source, so a "?" means the search found nothing and I did n
 - [ ] **Java**: `dibs-jpa` (scope annotations, key resolver, version listener); run `mvn package` (Maven not installed here).
   Baseline decided: Java 11 (compiles with `--release 11`; spec, README and pom agree).
 - [ ] **Publishing**: none of the four packages is published.
-- [ ] **Examples**: the sidecar example exists for TypeScript only; Python and Java versions of
-  `examples/notes-sidecar-react-ts` (and the advanced one) do not exist.
+- [ ] **Examples**: the sidecar example (`examples/notes-sidecar-react-ts`) now has Python
+  (`examples/notes-sidecar-python`, standard library) and Java (`examples/notes-sidecar-java`, JDK HTTP server)
+  servers with the same API, each with a test that runs it against a real `dibsd` (and in the CI SDK jobs). Left: the
+  `advanced` parts (live panel, urgency, promotion) in both, and driving the React screen in a browser against any of them.
 
 - **Java** — client (Java 11+, `AutoCloseable` `hold`), `dibs-jpa`
   (scope annotations, key resolver, `OPTIMISTIC_FORCE_INCREMENT` listener),

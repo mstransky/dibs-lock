@@ -64,6 +64,7 @@ python-sdk:
   image: python:3.12
   script:
     - cd sdk/python && python -m unittest discover -s tests
+    - cd ../../examples/notes-sidecar-python && python -m unittest test_server
 
 typescript-sdk:
   extends: .sdk
@@ -78,6 +79,9 @@ java-sdk:
     - cd sdk/java
     - javac -Xlint:all -d out src/main/java/dev/dibs/*.java src/test/java/dev/dibs/DibsTest.java
     - java -cp out dev.dibs.DibsTest
+    - cd ../../examples/notes-sidecar-java
+    - javac -d out ../../sdk/java/src/main/java/dev/dibs/*.java NotesServer.java NotesServerTest.java
+    - java -cp out NotesServerTest
 
 dotnet-sdk:
   extends: .sdk
