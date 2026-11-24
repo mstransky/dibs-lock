@@ -48,7 +48,9 @@ rust-windows:
   script:
     - Invoke-WebRequest https://win.rustup.rs/x86_64 -OutFile rustup-init.exe
     - .\rustup-init.exe -y --default-toolchain 1.88 --profile minimal
-    - $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+    # CARGO_HOME is set above, so rustup puts cargo in its bin, not in the profile directory.
+    - $env:PATH = "$env:CARGO_HOME\bin;$env:PATH"
+    - cargo --version
     - cargo test --locked
 
 .sdk:
