@@ -24,6 +24,10 @@ Integration and SDK work also needs `docs/scoping.md`, `docs/sdk-spec.md`,
 ## Rules
 - `cargo fmt`, `cargo clippy --all-targets` (0 warnings) and `cargo test` must
   pass before commit.
+- Speed and footprint are the product. After any change to `crates/dibs-core` (or the request path in `dibsd`), build
+  release and run `dibs-bench target/release/dibsd --clients 1,20 --secs 2` and `dibs-bench --core 1000,100000`, then
+  compare with `docs/performance.md`; a drop of more than 20% in ops/s or p50 needs a fix or a written reason in the
+  commit. A new dependency needs a reason too (`cargo tree` size, release binary size).
 - Never put correctness on Dibs. The caller's version check stays mandatory (ADR 0003).
 - Time comes from the leader and never goes backwards (ADR 0002).
 - If you change the protocol, update `docs/protocol.md` in the same change.
