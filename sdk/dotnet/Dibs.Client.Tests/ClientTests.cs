@@ -1,3 +1,4 @@
+using Dibs.Testing;
 using System.Collections.Concurrent;
 using System.Text.Json;
 
@@ -27,7 +28,7 @@ public static class Wait
 
 public sealed class ServerFixture : IDisposable
 {
-    public TestServer Server { get; } = new();
+    public DibsTestServer Server { get; } = new();
     public void Dispose() => Server.Dispose();
 }
 
@@ -321,14 +322,14 @@ public class UnavailableTests
     [Fact]
     public async Task Connect_to_nothing_is_unavailable()
     {
-        var opts = new DibsClientOptions { Endpoints = [$"127.0.0.1:{TestServer.FreePort()}"], ConnectTimeout = TimeSpan.FromMilliseconds(300) };
+        var opts = new DibsClientOptions { Endpoints = [$"127.0.0.1:{DibsTestServer.FreePort()}"], ConnectTimeout = TimeSpan.FromMilliseconds(300) };
         await Assert.ThrowsAsync<DibsUnavailableException>(() => DibsClient.ConnectAsync(opts));
     }
 
     [Fact]
     public async Task Hold_fails_closed_when_server_is_stopped()
     {
-        using var server = new TestServer();
+        using var server = new DibsTestServer();
         await using var c = await DibsClient.ConnectAsync(server.Endpoint);
         server.Stop();
         await Assert.ThrowsAsync<DibsUnavailableException>(() =>
@@ -346,7 +347,7 @@ public class ReconnectTests
     [Fact]
     public async Task Observer_resumes_and_replays_missed_changes_without_duplicates()
     {
-        using var server = new TestServer();
+        using var server = new DibsTestServer();
         using var proxy = new CutProxy(server.Endpoint);
         await using var viewer = await DibsClient.ConnectAsync(Via(proxy.Endpoint, "viewer"));
         await using var writer = await DibsClient.ConnectAsync(server.Endpoint);
@@ -374,7 +375,7 @@ public class ReconnectTests
     [Fact]
     public async Task Observer_gets_gap_when_the_log_cannot_cover_the_outage()
     {
-        using var server = new TestServer("--change-log-len", "2");
+        using var server = new DibsTestServer("--change-log-len", "2");
         using var proxy = new CutProxy(server.Endpoint);
         await using var viewer = await DibsClient.ConnectAsync(Via(proxy.Endpoint, "viewer"));
         await using var writer = await DibsClient.ConnectAsync(server.Endpoint);
@@ -390,7 +391,7 @@ public class ReconnectTests
     [Fact]
     public async Task Lease_survives_a_short_outage()
     {
-        using var server = new TestServer();
+        using var server = new DibsTestServer();
         using var proxy = new CutProxy(server.Endpoint);
         await using var c = await DibsClient.ConnectAsync(Via(proxy.Endpoint, "holder"));
         await using var lease = await c.HoldAsync("t/s", Opts(1500));
@@ -406,7 +407,7 @@ public class ReconnectTests
     [Fact]
     public async Task Lease_is_lost_when_the_outage_outlasts_the_window()
     {
-        using var server = new TestServer();
+        using var server = new DibsTestServer();
         using var proxy = new CutProxy(server.Endpoint);
         await using var c = await DibsClient.ConnectAsync(Via(proxy.Endpoint, "holder"));
         await using var lease = await c.HoldAsync("t/l", Opts(300));

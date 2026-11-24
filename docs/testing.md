@@ -108,11 +108,14 @@ A failure names its seed. This is for server developers, not for apps.
 
 ## Level 3: in the integrating app
 
-`DibsTestServer` (in `Dibs.Testing` and `dibs-testing`) starts the `dibsd`
-binary that ships in the testing package, or a container through
-Testcontainers when `DIBS_TEST_IMAGE` is set. It exposes `Endpoint`,
-`AdvanceClock(ms)` and `Dispose`/`close`. There's one server per test
-class, and keys are prefixed per test, so tests run in parallel.
+`DibsTestServer` starts a private in-memory `dibsd` on a free port and stops it when the test ends. It is in all four
+SDKs: `Dibs.Testing` (.NET, package `dibs-lock-testing`), `dev.dibs.DibsTestServer` (Java), `dibs_lock.testing`
+(Python) and `dibs-lock/testing` (TypeScript). Each exposes the endpoint, a `connect`/`client` helper for an actor,
+extra `dibsd` flags (`--auth-file`, `--tls-cert`, ...), and `stop` then `start` (or `restart`) to simulate a restart,
+which forgets all state. It does not ship the binary: it uses `$DIBSD`, else `target/debug/dibsd` of a Dibs checkout
+above the working directory, else `dibsd` on the PATH, and says so if none runs. There's one server per test class,
+and keys are prefixed per test, so tests run in parallel. Not built yet: a container through Testcontainers, a JUnit 5
+extension, and `AdvanceClock(ms)` (it needs `--manual-clock`).
 
 Scenarios every integrating app should test:
 

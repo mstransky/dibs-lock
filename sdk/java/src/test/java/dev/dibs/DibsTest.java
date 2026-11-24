@@ -412,6 +412,32 @@ public final class DibsTest {
                     check(e.getMessage().contains("autonomous"), e.getMessage());
                 }
             });
+
+            test("the test server starts on a free port and serves a client", () -> {
+                try (DibsTestServer server = DibsTestServer.start()) {
+                    try (Lease l = server.connect("alice", "human").hold("ts/1")) { check(l.token() > 0, "token"); }
+                    check(server.connect("bob", "human").status("ts/1") == null, "free after close");
+                }
+            });
+
+            test("the test server passes flags on and a restart forgets state", () -> {
+                DibsTestServer server = DibsTestServer.start("--max-connections", "50");
+                try {
+                    server.connect("alice", "human").hold("ts/2");
+                    server.stop();
+                    try {
+                        Dibs.connect(new String[] {server.endpoint()}, new Actor("x", "code"), Duration.ofSeconds(30), Duration.ofMillis(300));
+                        check(false, "should be down");
+                    } catch (DibsException.Unavailable expected) { /* ok */ }
+                    server.restart();
+                    check(server.connect("alice", "human").status("ts/2") == null, "state is gone");
+                } finally { server.close(); }
+            });
+
+            test("the test server reports a bad flag", () -> {
+                try { DibsTestServer.start("--no-such-flag"); check(false, "should fail"); }
+                catch (IllegalStateException e) { check(e.getMessage().contains("exited with code"), e.getMessage()); }
+            });
         } finally {
             p.destroyForcibly();
         }

@@ -253,8 +253,10 @@ searching each SDK's source, so a "?" means the search found nothing and I did n
 - [ ] **Conformance runs** in all four SDKs (`conformance/*.ndjson` against `--manual-clock`). Open question:
   the SDKs only offer `hold`/`status`/`observe`, not raw ops and events, so a runner would need a raw socket
   layer of its own and would test the fixtures, not the SDK (the Rust runner already does that).
-- [ ] **Test packages**: `DibsTestServer` (.NET), `dibs-testing` (Java), equivalents for Python and
-  TypeScript.
+- [x] **Test server helper**: `DibsTestServer` in all four SDKs (.NET `Dibs.Testing`, Java, Python
+  `dibs_lock.testing`, TypeScript `dibs-lock/testing`); each starts a private in-memory `dibsd`, tested, and the
+  SDK suites use it. Left: a JUnit 5 extension, Testcontainers, `AdvanceClock` (needs `--manual-clock`), and
+  shipping the binary with the package.
 - [ ] **Java**: `dibs-jpa` (scope annotations, key resolver, version listener); run `mvn package` (Maven not installed here).
   Baseline decided: Java 11 (compiles with `--release 11`; spec, README and pom agree).
 - [ ] **Publishing**: none of the four packages is published.

@@ -1,3 +1,4 @@
+using Dibs.Testing;
 using System.Diagnostics;
 
 namespace Dibs.Tests;
@@ -7,7 +8,7 @@ public class LimitTests
     [Fact]
     public async Task A_rate_limited_request_waits_and_is_sent_again()
     {
-        using var server = new TestServer("--max-requests-per-sec", "20", "--request-burst", "5");
+        using var server = new DibsTestServer("--max-requests-per-sec", "20", "--request-burst", "5");
         await using var conn = await DibsConnection.ConnectAsync(server.Endpoint);
         var t = Stopwatch.StartNew();
         for (var i = 0; i < 40; i++) await conn.StatusAsync("r/1");
@@ -17,7 +18,7 @@ public class LimitTests
     [Fact]
     public async Task A_full_server_is_reported_as_such_and_the_client_gets_in_when_a_place_frees()
     {
-        using var server = new TestServer("--max-connections", "2");
+        using var server = new DibsTestServer("--max-connections", "2");
         var opt = new DibsClientOptions
         {
             Endpoints = [server.Endpoint], Actor = new DibsActor("a", "code"), ConnectTimeout = TimeSpan.FromSeconds(1),

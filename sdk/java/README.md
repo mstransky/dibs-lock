@@ -104,6 +104,17 @@ If Dibs cannot be reached, `hold` throws `DibsException.Unavailable`: refuse the
 reads working. Dibs orders writers; it does not make a write correct, so keep your version check (JPA
 `@Version`, a conditional UPDATE, `If-Match`).
 
+## Test your own code
+
+```java
+try (DibsTestServer server = DibsTestServer.start()) {      // a private in-memory dibsd on a free port
+    Dibs dibs = server.connect("alice", "human");
+}
+```
+
+The binary comes from `$DIBSD`, else `target/debug/dibsd` of a Dibs checkout above the working directory, else the PATH.
+Extra flags are arguments (`DibsTestServer.start("--auth-file", path)`); `stop()` then `restart()` forgets state.
+
 ## Build and test
 
 ```

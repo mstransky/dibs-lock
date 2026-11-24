@@ -1,3 +1,4 @@
+using Dibs.Testing;
 using System.Diagnostics;
 
 namespace Dibs.Tests;
@@ -17,7 +18,7 @@ public class SecureTests
         var dir = TempDir();
         var auth = Path.Combine(dir, "auth.txt");
         File.WriteAllText(auth, "s3cret-s3cret-s3cret alice team/" + "\n");
-        using var server = new TestServer("--auth-file", $"\"{auth}\"");
+        using var server = new DibsTestServer("--auth-file", auth);
         var ok = new DibsClientOptions
         {
             Endpoints = [server.Endpoint], Actor = new DibsActor("alice", "code"), Token = "s3cret-s3cret-s3cret",
@@ -47,7 +48,7 @@ public class SecureTests
         var crt = Path.Combine(dir, "s.pem");
         var key = Path.Combine(dir, "s.key");
         if (!OpenSsl(dir, crt, key)) return; // no openssl on this machine
-        using var server = new TestServer("--tls-cert", $"\"{crt}\"", "--tls-key", $"\"{key}\"");
+        using var server = new DibsTestServer("--tls-cert", crt, "--tls-key", key);
 
         var trusted = new DibsClientOptions
         {

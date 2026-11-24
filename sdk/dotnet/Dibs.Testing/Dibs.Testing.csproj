@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Dibs.Testing</RootNamespace>
+    <AssemblyName>Dibs.Testing</AssemblyName>
+    <PackageId>dibs-lock-testing</PackageId>
+    <LangVersion>12.0</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Dibs.Client/Dibs.Client.csproj" />
+  </ItemGroup>
+</Project>

@@ -74,6 +74,18 @@ var dibs = await DibsClient.ConnectAsync(new DibsClientOptions
 `.WithDibs("note/{id}")` per endpoint; see [docs/integrate.md](../../docs/integrate.md)
 section A and [examples/notes-api-dotnet](../../examples/notes-api-dotnet/).
 
+## Test your own code
+
+```csharp
+using Dibs.Testing;                                          // package dibs-lock-testing
+using var server = new DibsTestServer();                     // a private in-memory dibsd on a free port
+var dibs = await server.ConnectAsync("alice");
+```
+
+The binary comes from `$DIBSD`, else `target/debug/dibsd` of a Dibs checkout above the test, else the PATH; it is
+copied first so a rebuild never hits a locked exe. Extra flags are arguments (`new DibsTestServer("--auth-file", path)`);
+`Stop()` then `Start()` forgets state.
+
 ## Going further
 
 Everything below is optional.

@@ -16,5 +16,6 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../Dibs.Client/Dibs.Client.csproj" />
+    <ProjectReference Include="../Dibs.Testing/Dibs.Testing.csproj" />
   </ItemGroup>
 </Project>

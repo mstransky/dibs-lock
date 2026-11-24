@@ -114,7 +114,7 @@ strict mode) · `DibsProtocolException(code)` for server error codes.
   `LockModeType.OPTIMISTIC_FORCE_INCREMENT` to the root when a child changes.
 - Module `dibs-spring-boot-starter` (later): auto-config plus a `@Held`
   method annotation.
-- Module `dibs-testing`: `DibsTestServer`, JUnit 5 extension.
+- `DibsTestServer` (class `dev.dibs.DibsTestServer`; a separate `dibs-testing` module with a JUnit 5 extension later).
 
 ## Done when (per SDK)
 

@@ -95,6 +95,18 @@ await dibs.status("order/42");    // { owner: { actor: { id, kind }, ... }, queu
 If Dibs cannot be reached, `hold` rejects with `DibsUnavailable`: refuse the write and keep reads working.
 Dibs orders writers; it does not make a write correct, so keep your version check.
 
+## Test your own code
+
+```ts
+import { DibsTestServer } from "dibs-lock/testing";
+const server = await DibsTestServer.start();                 // a private in-memory dibsd on a free port
+const dibs = await server.connect({ id: "alice", kind: "human" });
+await server.stop();
+```
+
+The binary comes from `$DIBSD`, else `target/debug/dibsd` of a Dibs checkout above the package, else the PATH. Extra
+flags go in `{ args: [...] }`; `stop()` then `restart()` forgets state.
+
 ## Test
 
 `cargo build -p dibsd`, then `npm install && npm test`.

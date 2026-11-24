@@ -3,6 +3,7 @@ import asyncio, os, pathlib, random, shutil, subprocess, sys, threading, time, u
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import dibs_lock as dibs
+from dibs_lock.testing import DibsTestServer
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 EXE = os.environ.get("DIBSD") or str(ROOT / "target" / "debug" / ("dibsd.exe" if os.name == "nt" else "dibsd"))
@@ -11,20 +12,12 @@ EXE = os.environ.get("DIBSD") or str(ROOT / "target" / "debug" / ("dibsd.exe" if
 class Dibsd(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.port = random.randint(30000, 40000)
-        cls.proc = subprocess.Popen([EXE, "--dev", "--listen", f"127.0.0.1:{cls.port}"],
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        cls.ep = f"127.0.0.1:{cls.port}"
-        for _ in range(50):
-            try:
-                dibs.Client(cls.ep).close()
-                break
-            except dibs.DibsUnavailable:
-                time.sleep(0.1)
+        cls.server = DibsTestServer(exe=EXE)
+        cls.port, cls.ep = cls.server.port, cls.server.endpoint
 
     @classmethod
     def tearDownClass(cls):
-        cls.proc.kill()
+        cls.server.stop()
 
     def client(self, who, kind="human", **kw):
         return dibs.Client(self.ep, dibs.Actor(who, kind), **kw)
@@ -463,6 +456,39 @@ class WebTests(Dibsd):
             self.assertEqual(len(self.client("probe").queue("note/a4")), 0)
         finally:
             owner.release()
+
+
+class TestServerTests(unittest.TestCase):
+    def test_it_starts_on_a_free_port_and_serves_a_client(self):
+        with DibsTestServer(exe=EXE) as server:
+            with server.client("alice").hold("ts/1") as lease:
+                self.assertGreater(lease.token, 0)
+            self.assertIsNone(server.client("bob").status("ts/1"))
+
+    def test_extra_flags_are_passed_and_a_restart_forgets_state(self):
+        server = DibsTestServer("--max-connections", "50", exe=EXE)
+        try:
+            c = server.client("alice")
+            c.hold("ts/2")
+            server.stop()
+            with self.assertRaises(dibs.DibsUnavailable):
+                dibs.Client(server.endpoint, connect_timeout=0.5)
+            server.start()
+            self.assertIsNone(server.client("alice").status("ts/2"))
+        finally:
+            server.stop()
+
+    def test_a_bad_flag_is_reported_not_waited_out(self):
+        with self.assertRaises(RuntimeError):
+            DibsTestServer("--no-such-flag", exe=EXE)
+
+    def test_an_explicit_exe_wins_over_the_environment(self):
+        old = os.environ.pop("DIBSD", None)
+        try:
+            from dibs_lock.testing import find_dibsd
+            self.assertEqual(find_dibsd("x"), "x")
+        finally:
+            if old: os.environ["DIBSD"] = old
 
 
 class SecureTests(unittest.TestCase):
