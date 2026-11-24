@@ -502,6 +502,7 @@ linearizable reads, simultaneous-owner check in the 20-way test (see M3).
 - Fault injection beyond M3 #6: disk full, fsync errors, torn writes at every
   journal offset, corrupt snapshot, slow or half-open peers, partial network
   partitions, a follower far behind (large snapshot install).
+  *Started ✅:* a Raft journal cut at every byte opens cleanly and keeps only whole records (`a_journal_cut_at_every_byte_opens_cleanly`); an empty, cut, garbage or wrong-shape `dibs.snapshot.json` does not stop single-node `dibsd` (`a_damaged_snapshot_does_not_stop_the_server`). *Found, decision needed:* in that case `dibsd` starts empty and the token counter restarts at 1, so a client holding an old fencing token could meet the same number again. Refusing to start on an unreadable snapshot (fail closed) would avoid it. *Still open:* disk full, fsync errors, slow or half-open peers, partitions, a far-behind follower, soak.
 - Client abuse: slow readers (backpressure on event queues), connection
   floods, reconnect storms after a failover, oversized lines, malformed JSON,
   fuzzing the protocol parser and `Command` decoding.

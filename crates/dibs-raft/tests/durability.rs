@@ -255,3 +255,43 @@ async fn writes_after_a_torn_tail_survive_another_restart() {
     assert!(LogStore::open(&dir, true).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A crash can cut the journal at any byte. Whatever the cut, open succeeds, drops
+/// only the incomplete last record, and a second open changes nothing.
+#[tokio::test]
+async fn a_journal_cut_at_every_byte_opens_cleanly() {
+    let dir = std::env::temp_dir().join(format!("dibs-raft-cut-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (raft, _sm) = start(&dir, true, true).await;
+    for i in 0..4 {
+        raft.client_write(Request::new(acquire(&format!("k{i}"), "alice"), 100 + i))
+            .await
+            .unwrap();
+    }
+    raft.shutdown().await.unwrap();
+    let full = std::fs::read(dir.join("raft.log")).unwrap();
+    assert!(full.len() > 500, "journal too small to be a useful test");
+
+    let work = std::env::temp_dir().join(format!("dibs-raft-cut-work-{}", std::process::id()));
+    for cut in 0..=full.len() {
+        let _ = std::fs::remove_dir_all(&work);
+        std::fs::create_dir_all(&work).unwrap();
+        let path = work.join("raft.log");
+        std::fs::write(&path, &full[..cut]).unwrap();
+        LogStore::open(&work, true).unwrap_or_else(|e| panic!("cut at {cut}: {e}"));
+        let kept = std::fs::read(&path).unwrap();
+        let end = full[..cut]
+            .iter()
+            .rposition(|b| *b == b'\n')
+            .map_or(0, |p| p + 1);
+        assert_eq!(kept.len(), end, "cut at {cut}: kept the wrong length");
+        LogStore::open(&work, true).unwrap();
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            kept,
+            "cut at {cut}: second open changed it"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&work);
+    let _ = std::fs::remove_dir_all(&dir);
+}

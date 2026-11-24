@@ -117,3 +117,40 @@ fn owner_queue_and_outcome_survive_a_restart() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A snapshot that is empty, cut short or garbage must not keep dibsd from starting. It starts empty (and says so on
+/// stderr) and works; the next snapshot replaces the bad file.
+#[test]
+fn a_damaged_snapshot_does_not_stop_the_server() {
+    let dir = std::env::temp_dir().join(format!("dibs-badsnap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let actor = json!({"id": "alice", "kind": "human"});
+
+    let first = Node::start(&dir);
+    first.call(json!({"id":1,"op":"acquire","key":"k","actor":actor,"window_ms":600000}));
+    let snap = dir.join("dibs.snapshot.json");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !snap.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    drop(first);
+    let good = std::fs::read(&snap).unwrap();
+
+    let damaged: [(&str, Vec<u8>); 4] = [
+        ("empty", Vec::new()),
+        ("garbage", b"not json at all \xff\xfe".to_vec()),
+        ("cut in half", good[..good.len() / 2].to_vec()),
+        ("wrong shape", b"{\"keys\": 7}".to_vec()),
+    ];
+    for (what, bytes) in damaged {
+        std::fs::write(&snap, bytes).unwrap();
+        let node = Node::start(&dir);
+        let st = node.call(json!({"id":1,"op":"status","key":"k"}));
+        assert!(st["record"]["owner"].is_null(), "{what}: {st}");
+        let a = node.call(json!({"id":2,"op":"acquire","key":"k","actor":actor,"window_ms":1000}));
+        assert_eq!(a["result"], "owner", "{what}: {a}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
