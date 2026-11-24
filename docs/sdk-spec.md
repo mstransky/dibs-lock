@@ -104,8 +104,8 @@ strict mode) · `DibsProtocolException(code)` for server error codes.
 
 ## Java
 
-- Java 17 baseline, and it works well on 21 virtual threads. Uses Jackson
-  only.
+- Java 11 baseline (the client compiles with `--release 11`; CI builds it on 17), and it works well on 21 virtual
+  threads. No dependencies: it carries its own small JSON reader.
 - `try (Lease lease = dibs.hold(key, opts)) { ... }` (`AutoCloseable`),
   plus `holdAsync` returning `CompletableFuture<Lease>`.
   `lease.lost()` returns a `CompletableFuture<Void>`.

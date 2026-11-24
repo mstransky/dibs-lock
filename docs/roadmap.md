@@ -255,13 +255,13 @@ searching each SDK's source, so a "?" means the search found nothing and I did n
   layer of its own and would test the fixtures, not the SDK (the Rust runner already does that).
 - [ ] **Test packages**: `DibsTestServer` (.NET), `dibs-testing` (Java), equivalents for Python and
   TypeScript.
-- [ ] **Java**: `dibs-jpa` (scope annotations, key resolver, version listener); decide Java 11 or 17
-  (`sdk-spec.md` says 17+, the Java README says 11+); run `mvn package` (Maven not installed here).
+- [ ] **Java**: `dibs-jpa` (scope annotations, key resolver, version listener); run `mvn package` (Maven not installed here).
+  Baseline decided: Java 11 (compiles with `--release 11`; spec, README and pom agree).
 - [ ] **Publishing**: none of the four packages is published.
 - [ ] **Examples**: the sidecar example exists for TypeScript only; Python and Java versions of
   `examples/notes-sidecar-react-ts` (and the advanced one) do not exist.
 
-- **Java** — client (Java 17+, `AutoCloseable` `hold`), `dibs-jpa`
+- **Java** — client (Java 11+, `AutoCloseable` `hold`), `dibs-jpa`
   (scope annotations, key resolver, `OPTIMISTIC_FORCE_INCREMENT` listener),
   `dibs-testing` (JUnit 5).
 
