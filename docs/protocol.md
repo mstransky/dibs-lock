@@ -167,7 +167,7 @@ Metrics, all prefixed `dibs_`: gauges `active_keys`, `owned_keys`,
 `queue_changes_total`, `reprioritizations_total`, `viewers_joined_total`,
 `snapshot_failures_total`. The tick and snapshot metrics are for a single
 node; a cluster node snapshots through Raft.
-On a cluster node also `raft_is_leader` (leads with a recent quorum),
+On a cluster node also `raft_snapshots_installed_total` (snapshots received from the leader: the node had fallen behind the purged log), `raft_is_leader` (leads with a recent quorum),
 `raft_has_leader`, `raft_term`, `raft_last_log_index`,
 `raft_last_applied_index`, `raft_apply_lag`. Counters count events published on
 this node since it started (a follower counts what it applies, too).

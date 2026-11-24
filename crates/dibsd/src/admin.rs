@@ -41,6 +41,7 @@ pub struct Metrics {
     snapshot_ok_at: AtomicU64,
     snapshot_ms: AtomicU64,
     snapshot_failures: AtomicU64,
+    snapshots_installed: AtomicU64,
 }
 
 impl Metrics {
@@ -81,6 +82,11 @@ impl Metrics {
         } else {
             self.snapshot_failures.fetch_add(1, Relaxed);
         }
+    }
+
+    /// A snapshot from the leader replaced this node's state (it had fallen behind the purged log).
+    pub fn snapshot_installed(&self) {
+        self.snapshots_installed.fetch_add(1, Relaxed);
     }
 
     pub fn request(&self) {
@@ -331,6 +337,12 @@ fn render_metrics(hub: &Hub) -> String {
             "raft_last_applied_index",
             "Last applied log index.",
             applied,
+        );
+        counter(
+            &mut o,
+            "raft_snapshots_installed_total",
+            "Snapshots received from the leader (this node had fallen behind the purged log).",
+            hub.metrics.snapshots_installed.load(Relaxed),
         );
         gauge(
             &mut o,

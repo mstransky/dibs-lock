@@ -570,6 +570,19 @@ fn main() {
             break Err(format!("not idle after the load: {state:?}"));
         }
     };
+    if !single {
+        // The counter restarts with the process, so this counts installs since each node's last start.
+        let installs: Vec<u64> = nodes
+            .iter()
+            .map(|n| {
+                let m = metrics(&n.admin);
+                m.get("dibs_raft_snapshots_installed_total")
+                    .copied()
+                    .unwrap_or(0)
+            })
+            .collect();
+        println!("snapshots installed since each node's last start: {installs:?}");
+    }
     for n in nodes.iter_mut() {
         n.kill();
     }

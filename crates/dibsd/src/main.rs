@@ -1155,6 +1155,7 @@ async fn start_cluster(hub: &Arc<Mutex<Hub>>, opts: &Opts) {
         let hub = hub.clone();
         Arc::new(move || {
             let h = hub.lock().unwrap();
+            h.metrics.snapshot_installed();
             let watching: HashSet<ConnId> = h.subs.values().flatten().copied().collect();
             for c in watching {
                 if let Some(k) = h.kick.get(&c) {
