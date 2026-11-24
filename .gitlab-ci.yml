@@ -111,6 +111,7 @@ audit:
   script:
     - cargo install cargo-audit --locked
     - cargo audit
+    - cargo audit --file fuzz/Cargo.lock
 
 # Scheduled: each fuzz target for a fixed budget (see fuzz/README.md). A crash fails the job and keeps its input.
 fuzz:
