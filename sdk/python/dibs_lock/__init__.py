@@ -33,15 +33,31 @@ import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable, Iterable, NamedTuple, Optional
 
 __all__ = [
     "Client", "Lease", "Actor", "connect", "hold", "ahold", "held", "status", "default_client",
     "DibsError", "DibsUnavailable", "DibsBusy", "DibsWaitTimeout", "DibsCancelled", "DibsProtocolError", "DibsLeaseLost", "DibsConflict", "retry_conflicts",
-    "Observation", "observe",
+    "Observation", "observe", "Poll", "fingerprint",
 ]
 
 KINDS = ("human", "assisted", "autonomous", "code")
+
+
+class Poll(NamedTuple):
+    """The result of ``Client.poll``: the records that changed (``None`` = went idle) and the state to pass back."""
+    changed: dict
+    state: dict
+
+
+def fingerprint(rec: dict) -> str:
+    """Who owns, waits, views and the version, without the lease clocks that change on every renewal. Same text in every SDK."""
+    def t(c: Any) -> str:
+        return str(c["token"]) if c and c.get("token") is not None else "-"
+    def ts(items: Any) -> str:
+        return ",".join(t(c) for c in items or [])
+    v = rec.get("version")
+    return f"o{t(rec.get('owner'))}|s{t(rec.get('suspended'))}|q{ts(rec.get('queue'))}|v{'-' if v is None else v}|w{ts(rec.get('viewers'))}"
 
 
 class DibsError(Exception):
@@ -648,6 +664,24 @@ class Client:
 
     def status_many(self, keys: Iterable[str]) -> dict:
         return self._request({"op": "status_many", "keys": list(keys)}).get("records", {})
+
+    def poll(self, keys: Iterable[str], last: Optional[dict] = None) -> "Poll":
+        """What changed since the last look, for a page that polls: ``r = client.poll(keys, last); last = r.state``.
+
+        ``changed`` has the records whose owner, queue, viewers or version differ from ``last`` (``None``: it went
+        idle); the first call, with no ``last``, returns every record that is not idle."""
+        keys = list(keys)
+        last = last or {}
+        records = self.status_many(keys)
+        changed, state = {}, {}
+        for k in keys:
+            rec = records.get(k)
+            fp = fingerprint(rec) if rec else ""
+            if fp:
+                state[k] = fp
+            if fp != last.get(k, ""):
+                changed[k] = rec
+        return Poll(changed, state)
 
     def outcome(self, idempotency_key: str) -> Optional[dict]:
         return self._request({"op": "outcome", "idempotency_key": idempotency_key}).get("outcome")

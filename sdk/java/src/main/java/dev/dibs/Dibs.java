@@ -188,6 +188,53 @@ public final class Dibs implements AutoCloseable {
         return r instanceof Map ? (Map<String, Object>) r : new java.util.HashMap<>();
     }
 
+    /** The result of {@link #poll}: the records that changed (a null value: it went idle) and the state to pass back. */
+    public static final class Poll {
+        public final Map<String, Object> changed;
+        public final Map<String, String> state;
+        Poll(Map<String, Object> changed, Map<String, String> state) { this.changed = changed; this.state = state; }
+    }
+
+    /**
+     * What changed since the last look, for a page that polls: {@code Poll r = dibs.poll(keys, last); last = r.state;}.
+     * {@code changed} has the records whose owner, queue, viewers or version differ from {@code last} (null value: it
+     * went idle); the first call, with {@code last} null or empty, returns every record that is not idle.
+     */
+    @SuppressWarnings("unchecked")
+    public Poll poll(List<String> keys, Map<String, String> last) {
+        Map<String, Object> records = statusMany(keys);
+        Map<String, Object> changed = new java.util.LinkedHashMap<>();
+        Map<String, String> state = new java.util.LinkedHashMap<>();
+        for (String k : keys) {
+            Map<String, Object> rec = (Map<String, Object>) records.get(k);
+            String fp = rec == null ? "" : fingerprint(rec);
+            if (!fp.isEmpty()) state.put(k, fp);
+            String before = last == null ? "" : last.getOrDefault(k, "");
+            if (!fp.equals(before)) changed.put(k, rec);
+        }
+        return new Poll(changed, state);
+    }
+
+    /** Who owns, waits, views and the version, without the lease clocks that change on every renewal. Same text in every SDK. */
+    @SuppressWarnings("unchecked")
+    public static String fingerprint(Map<String, Object> rec) {
+        Object v = rec.get("version");
+        return "o" + token(rec.get("owner")) + "|s" + token(rec.get("suspended")) + "|q" + tokens(rec.get("queue"))
+                + "|v" + (v == null ? "-" : v) + "|w" + tokens(rec.get("viewers"));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static String token(Object claim) {
+        Object t = claim instanceof Map ? ((Map<String, Object>) claim).get("token") : null;
+        return t == null ? "-" : String.valueOf(t);
+    }
+
+    private static String tokens(Object list) {
+        StringBuilder b = new StringBuilder();
+        if (list instanceof List) for (Object c : (List<?>) list) { if (b.length() > 0) b.append(','); b.append(token(c)); }
+        return b.toString();
+    }
+
     /**
      * Override the cut-in cap and the aging time for every key under {@code prefix} (the longest matching prefix wins;
      * {@code null} fields use the server value; an aging time of 0 switches aging off). An operator action: in your

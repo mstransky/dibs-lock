@@ -74,6 +74,11 @@ Implementation notes (.NET):
 `status(key)`, `statusMany(keys)`, `outcome(idempotencyKey)`, `delegate`,
 and `watch` (anonymous, without presence).
 
+`poll(keys, last)` is `statusMany` plus a fingerprint per record, so a page that polls gets only what changed. The
+fingerprint is the same text in every SDK: `o<owner token>|s<delegator token>|q<queue tokens>|v<version>|w<viewer tokens>`
+(`-` for none), without the lease clocks, so a renewal is not a change. It returns `changed` (key to record, or null
+when the key went idle) and `state` (key to fingerprint, idle keys left out) to pass back as `last`. No server support.
+
 `retryConflicts(fn, attempts, baseMs, capMs)` handles the caller's
 version-check failures. It uses full-jitter backoff and checks `outcome()`
 before retrying a write whose ack was lost.

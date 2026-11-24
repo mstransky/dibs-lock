@@ -246,6 +246,9 @@ searching each SDK's source, so a "?" means the search found nothing and I did n
   has already aged stays aged when the policy is removed.
 - [ ] **Web middleware** for the other stacks: Python ASGI and WSGI are done (`dibs_lock.web`, one rule per
   route, 423/503/400 like the others, tested against a real `dibsd`); TypeScript has `guard`. Left: a Spring filter (Java).
+- [x] **`poll(keys, last)`** in all four SDKs: records that changed since the last look (owner, queue, viewers,
+  version), for a page that polls and takes the lock when the person starts typing; tested against a real `dibsd`.
+  Server-side filtering by a per-record revision would save bandwidth; not needed yet.
 - [x] **Browser presence helper** (TypeScript): `serveLive` (backend, relays one observer per page as SSE) and
   `watchLive` (page) in `dibs-lock/presence`, tested against a real `dibsd`; the advanced example uses it. Not driven
   in a real browser. Taking a free key sends observers no event, so `serveLive` reads the owner from `status`.

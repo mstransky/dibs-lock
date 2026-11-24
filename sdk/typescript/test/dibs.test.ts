@@ -28,6 +28,29 @@ async function main() {
         });
         assert.equal(await a.status("t/1"), null);
       },
+      async "poll returns only what changed since the last look"() {
+        const a = await c(as("alice")), b = await c(as("bob"));
+        const keys = ["poll/1", "poll/2"];
+        let r = await a.poll(keys);
+        assert.deepEqual([r.changed, r.state], [{}, {}]);
+        const lease = await a.hold("poll/1");
+        r = await a.poll(keys, r.state);
+        assert.deepEqual(Object.keys(r.changed), ["poll/1"]);
+        assert.equal(r.changed["poll/1"]!.owner.actor.id, "alice");
+        assert.deepEqual((await a.poll(keys, r.state)).changed, {});        // nothing moved: a renewal is not a change
+        const waiting = b.hold("poll/1", { waitTimeout: 10 });
+        while (((await a.status("poll/1"))?.queue ?? []).length < 1) await sleep(20);
+        const r2 = await a.poll(keys, r.state);
+        assert.deepEqual(Object.keys(r2.changed), ["poll/1"]);
+        assert.equal(r2.changed["poll/1"]!.queue.length, 1);
+        await lease.release();
+        const bl = await waiting;
+        const r3 = await a.poll(keys, r2.state);
+        assert.equal(r3.changed["poll/1"]!.owner.actor.id, "bob");
+        await bl.release();
+        const r4 = await a.poll(keys, r3.state);
+        assert.deepEqual([r4.changed, r4.state], [{ "poll/1": null }, {}]);   // idle again
+      },
       async "busy without a queue names the owner"() {
         const a = await c(as("alice")), b = await c(as("bob", "autonomous"));
         const l = await a.hold("t/2");

@@ -93,6 +93,30 @@ public final class DibsTest {
                 check(a.status("t/1") == null, "free after close");
             });
 
+            test("poll returns only what changed since the last look", () -> {
+                Dibs a = as("alice", "human"), b = as("bob", "human");
+                List<String> keys = List.of("poll/1", "poll/2");
+                Dibs.Poll r = a.poll(keys, null);
+                check(r.changed.isEmpty() && r.state.isEmpty(), "empty at first");
+                Lease lease = a.hold("poll/1");
+                r = a.poll(keys, r.state);
+                check(r.changed.keySet().equals(java.util.Set.of("poll/1")), "owner shows: " + r.changed);
+                check(a.poll(keys, r.state).changed.isEmpty(), "nothing moved: a renewal is not a change");
+                Lease[] got = new Lease[1];
+                Thread t = new Thread(() -> got[0] = b.hold("poll/1", HoldOptions.defaults().waitTimeout(Duration.ofSeconds(10))));
+                t.start();
+                for (int i = 0; i < 250 && !a.poll(keys, r.state).changed.containsKey("poll/1"); i++) sleep(20);
+                Dibs.Poll r2 = a.poll(keys, r.state);
+                check(r2.changed.containsKey("poll/1"), "the waiter shows");
+                lease.close();
+                try { t.join(5000); } catch (InterruptedException e) { throw new RuntimeException(e); }
+                Dibs.Poll r3 = a.poll(keys, r2.state);
+                check(r3.changed.containsKey("poll/1") && !r3.state.get("poll/1").equals(r2.state.get("poll/1")), "bob owns it now");
+                got[0].close();
+                Dibs.Poll r4 = a.poll(keys, r3.state);
+                check(r4.changed.size() == 1 && r4.changed.get("poll/1") == null && r4.state.isEmpty(), "idle again");
+            });
+
             test("guard returns the body's value and releases", () -> {
                 Dibs a = as("alice", "human");
                 String who = a.guard("t/g", (Supplier<String>) () -> ownerId(a, "t/g"));

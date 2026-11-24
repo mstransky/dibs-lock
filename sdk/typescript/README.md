@@ -103,6 +103,23 @@ const dibs = await connect({ endpoints: ["db.internal:7878"], token: "...", tls:
 from `$DIBS_SECRET` and TLS from `$DIBS_TLS_CA` (a CA file). A wrong secret rejects with `DibsProtocolError`
 (`unauthorized`). See [docs/security.md](../../docs/security.md).
 
+## Poll for changes
+
+A page that checks every second or two does not need a stream. `poll` asks for the records of a set of keys and
+returns only those whose owner, queue, viewers or version differ from the last look; keep `state` and pass it back.
+Lock the record yourself when the person starts typing (a `hold` with no queue; see the sidecar examples).
+
+```ts
+let last = {};
+setInterval(async () => {
+  const r = await dibs.poll(["note/1", "note/2"], last);
+  last = r.state;
+  for (const [key, rec] of Object.entries(r.changed)) show(key, rec);   // rec is null when it went idle
+}, 2000);
+```
+
+A record that went idle comes back as null/None. The first call, with no `last`, returns every record that is not idle. A lease renewal is not a change.
+
 ## See who has it
 
 ```ts

@@ -21,6 +21,20 @@ await using (var lease = await dibs.HoldAsync($"order/{id}"))
 releases it when the block ends. Your version check stays: Dibs orders people, your
 database decides whether a write is correct.
 
+## Poll for changes
+
+A page that checks every second or two does not need a stream. `poll` asks for the records of a set of keys and
+returns only those whose owner, queue, viewers or version differ from the last look; keep `state` and pass it back.
+Lock the record yourself when the person starts typing (a `hold` with no queue; see the sidecar examples).
+
+```csharp
+var r = await dibs.PollAsync(["note/1", "note/2"], last);   // last is null the first time
+last = r.State;
+foreach (var (key, rec) in r.Changed) Show(key, rec);       // rec is null when it went idle
+```
+
+A record that went idle comes back as null/None. The first call, with no `last`, returns every record that is not idle. A lease renewal is not a change.
+
 ## See who has it
 
 ```csharp

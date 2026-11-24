@@ -182,6 +182,35 @@ public class ClientTests : IClassFixture<ServerFixture>
     }
 
     [Fact]
+    public async Task Poll_returns_only_what_changed_since_the_last_look()
+    {
+        var key = Key();
+        string[] keys = [key, key + "-other"];
+        await using var a = await NewClient("a");
+        await using var b = await NewClient("b");
+        var r = await a.PollAsync(keys);
+        Assert.Empty(r.Changed);
+        Assert.Empty(r.State);
+        var lease = await a.HoldAsync(key);
+        r = await a.PollAsync(keys, r.State);
+        Assert.Equal([key], r.Changed.Keys);
+        Assert.Empty((await a.PollAsync(keys, r.State)).Changed);              // nothing moved: a renewal is not a change
+        var waiting = b.HoldAsync(key, new HoldOptions { WaitTimeout = TimeSpan.FromSeconds(10) });
+        for (var i = 0; i < 250 && (await a.StatusAsync(key)).GetProperty("queue").GetArrayLength() < 1; i++) await Task.Delay(20);
+        var r2 = await a.PollAsync(keys, r.State);
+        Assert.Equal([key], r2.Changed.Keys);
+        Assert.Equal(1, r2.Changed[key]!.Value.GetProperty("queue").GetArrayLength());
+        await lease.DisposeAsync();
+        var bl = await waiting;
+        var r3 = await a.PollAsync(keys, r2.State);
+        Assert.Equal("b", r3.Changed[key]!.Value.GetProperty("owner").GetProperty("actor").GetProperty("id").GetString());
+        await bl.DisposeAsync();
+        var r4 = await a.PollAsync(keys, r3.State);
+        Assert.Null(r4.Changed[key]);
+        Assert.Empty(r4.State);
+    }
+
+    [Fact]
     public async Task Cancelling_while_queued_leaves_the_queue()
     {
         var key = Key();

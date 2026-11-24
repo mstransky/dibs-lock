@@ -32,6 +32,33 @@ class Tests(Dibsd):
             lease.report(3, ["title"])
         self.assertIsNone(a.status("t/1"))
 
+    def test_poll_returns_only_what_changed_since_the_last_look(self):
+        a, b = self.client("alice"), self.client("bob")
+        keys = ["poll/1", "poll/2"]
+        r = a.poll(keys)
+        self.assertEqual((r.changed, r.state), ({}, {}))
+        lease = a.hold("poll/1")
+        r = a.poll(keys, r.state)
+        self.assertEqual(list(r.changed), ["poll/1"])
+        self.assertEqual(r.changed["poll/1"]["owner"]["actor"]["id"], "alice")
+        self.assertEqual(a.poll(keys, r.state).changed, {})          # nothing moved: a renewal is not a change
+        got = []
+        t = threading.Thread(target=lambda: got.append(b.hold("poll/1", wait_timeout=10)))
+        t.start()
+        deadline = time.time() + 5
+        while len((a.status("poll/1") or {}).get("queue", [])) < 1 and time.time() < deadline:
+            time.sleep(0.02)
+        r2 = a.poll(keys, r.state)
+        self.assertEqual(list(r2.changed), ["poll/1"])
+        self.assertEqual(len(r2.changed["poll/1"]["queue"]), 1)
+        lease.release()
+        t.join(5)
+        r3 = a.poll(keys, r2.state)
+        self.assertEqual(r3.changed["poll/1"]["owner"]["actor"]["id"], "bob")
+        got[0].release()
+        r4 = a.poll(keys, r3.state)
+        self.assertEqual((r4.changed, r4.state), ({"poll/1": None}, {}))     # idle again
+
     def test_busy_without_queue_names_the_owner(self):
         a, b = self.client("alice"), self.client("bob", "autonomous")
         with a.hold("t/2"):

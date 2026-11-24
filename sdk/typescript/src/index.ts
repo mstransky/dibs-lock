@@ -253,6 +253,15 @@ export class Lease {
   }
 }
 
+export interface PollResult { changed: Record<string, Msg | null>; state: Record<string, string> }
+
+/** Who owns, waits, views and the version, without the lease clocks that change on every renewal. Same text in every SDK. */
+export function fingerprint(rec: Msg): string {
+  const t = (c: any) => (c && c.token != null ? String(c.token) : "-");
+  const ts = (l: any[] | undefined) => (l ?? []).map(t).join(",");
+  return `o${t(rec.owner)}|s${t(rec.suspended)}|q${ts(rec.queue)}|v${rec.version ?? "-"}|w${ts(rec.viewers)}`;
+}
+
 export interface DibsEvent { event: string; seq?: number; key: string; token?: number; change?: { version: string; fields: string[] }; [k: string]: any }
 
 export interface ObserveOptions {
@@ -556,6 +565,23 @@ export class Client {
   /** The key's record (`owner`, `queue`, `viewers`), or null when nobody holds it. */
   async status(key: string): Promise<Msg | null> { return (await this.send({ op: "status", key })).record ?? null; }
   async statusMany(keys: string[]): Promise<Record<string, Msg>> { return (await this.send({ op: "status_many", keys })).records ?? {}; }
+
+  /**
+   * What changed since the last look, for a page that polls: `const r = await dibs.poll(keys, last); last = r.state;`.
+   * `changed` has the records whose owner, queue, viewers or version differ from `last` (`null`: it went idle); the first
+   * call, with no `last`, returns every record that is not idle. Pass `state` back next time.
+   */
+  async poll(keys: string[], last: Record<string, string> = {}): Promise<PollResult> {
+    const records = await this.statusMany(keys);
+    const changed: Record<string, Msg | null> = {}, state: Record<string, string> = {};
+    for (const k of keys) {
+      const rec = records[k] ?? null;
+      const fp = rec ? fingerprint(rec) : "";
+      if (fp) state[k] = fp;
+      if (fp !== (last[k] ?? "")) changed[k] = rec;
+    }
+    return { changed, state };
+  }
   async outcome(idempotencyKey: string): Promise<Msg | null> { return (await this.send({ op: "outcome", idempotency_key: idempotencyKey })).outcome ?? null; }
 
   /**
