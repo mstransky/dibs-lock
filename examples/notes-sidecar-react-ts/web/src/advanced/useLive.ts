@@ -38,10 +38,7 @@ export function useLive(id: string, onChanged: () => void): Live {
       const d = json(e), who = idOf(d);
       setLive((l) => ({ ...l, viewers: d.event === "viewer_joined" ? [...new Set([...l.viewers, who])] : l.viewers.filter((v) => v !== who) }));
     });
-    es.addEventListener("owner", (e) => {
-      const d = json(e);
-      merge({ owner: d.event === "granted" ? idOf(d) : null });
-    });
+    es.addEventListener("owner", (e) => merge({ owner: json(e).owner ?? null }));   // sent when the owner changes
     es.addEventListener("changed", (e) => { merge({ version: Number(json(e).version) }); onChanged(); });
     es.addEventListener("reload", () => onChanged());          // events were missed and cannot be replayed: re-read the note
     return () => es.close();

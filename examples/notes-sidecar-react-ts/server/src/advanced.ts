@@ -6,6 +6,7 @@
 //   - a queue endpoint that shows the promotion order and why each waiter sits where it does.
 // Everything else (edit sessions for people, the version check, fail closed) is unchanged.
 import express, { NextFunction, Request, Response } from "express";
+import { serveLive } from "dibs-lock/presence";
 import { connect, Actor, ActorKind, DibsAborted, DibsBusy, DibsUnavailable, DibsWaitTimeout, Lease } from "dibs-lock";
 
 type Note = { text: string; version: number };
@@ -105,26 +106,8 @@ async function main() {
   });
 
   // ---- NEW: live view. One stream per open page, fed by a Dibs observer (read presence). ----
-  app.get("/api/notes/:id/events", async (req, res) => {
-    const key = keyOf(req.params.id);
-    const emit = (name: string, data: unknown) => { if (!res.writableEnded) res.write(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`); };
-    res.set({ "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
-    res.flushHeaders();                            // before observing: the observer's first events arrive during the call
-    try {
-      const ob = await dibs.observe(key, {
-        actor: actorOf(req),                       // the viewer shows up in `status().viewers`, and as `viewer_joined`
-        window: 15,
-        onEvent: (e) => {
-          if (e.event === "queue_changed") emit("queue", { depth: e.depth, queue: e.queue, bypassed_by: e.bypassed_by });
-          else if (e.event === "changed") emit("changed", { by: e.token, ...e.change });
-          else if (e.event === "viewer_joined" || e.event === "viewer_left") emit("presence", e);
-          else if (e.event === "granted" || e.event === "ended") emit("owner", e);
-        },
-        onGap: async () => emit("reload", await dibs.status(key)),   // changes were missed: tell the page to re-read
-      });
-      emit("hello", { queue: await dibs.queue(key), record: await dibs.status(key) });
-      req.on("close", () => void ob.close());      // the tab closed: leave
-    } catch { res.end(); }                         // Dibs is away: the page falls back to polling
+  app.get("/api/notes/:id/events", (req, res) => {
+    void serveLive(dibs, keyOf(req.params.id), req, res, { actor: actorOf(req) });   // the page's side: watchLive in dibs-lock/presence
   });
 
   // ---- write. The version check stays yours. ----

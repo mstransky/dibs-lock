@@ -246,8 +246,9 @@ searching each SDK's source, so a "?" means the search found nothing and I did n
   has already aged stays aged when the policy is removed.
 - [ ] **Web middleware** for the other stacks: Python ASGI and WSGI are done (`dibs_lock.web`, one rule per
   route, 423/503/400 like the others, tested against a real `dibsd`); TypeScript has `guard`. Left: a Spring filter (Java).
-- [ ] **Browser presence helper** (TypeScript, via the app backend's stream; see the advanced
-  example for the shape).
+- [x] **Browser presence helper** (TypeScript): `serveLive` (backend, relays one observer per page as SSE) and
+  `watchLive` (page) in `dibs-lock/presence`, tested against a real `dibsd`; the advanced example uses it. Not driven
+  in a real browser. Taking a free key sends observers no event, so `serveLive` reads the owner from `status`.
 - [x] **Fail-closed SDK test** in all four SDKs: the test starts its own `dibsd`, kills it, then expects
   `DibsUnavailable` from a new `hold` and from `status`, and the held lease to report lost after one window.
 - [ ] **Conformance runs** in all four SDKs (`conformance/*.ndjson` against `--manual-clock`). Open question:

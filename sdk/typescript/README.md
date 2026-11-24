@@ -47,6 +47,23 @@ await ob.close();                          // leaves
 A viewer never queues or blocks anyone. The claim is renewed for you; after a dropped connection it is
 re-taken and the missed `changed` events are replayed (each event once, by `seq`).
 
+## Show it in the browser (live presence)
+
+Browsers never talk to Dibs. The backend relays one observer per open page as Server-Sent Events, and the page
+follows that stream:
+
+```ts
+import { serveLive, watchLive } from "dibs-lock/presence";
+
+app.get("/api/notes/:id/events", (req, res) => void serveLive(dibs, `note/${req.params.id}`, req, res, { actor }));
+
+// in the page: state has connected, owner, viewers, queue, version
+const stop = watchLive(`/api/notes/${id}/events`, { onState: render, onReload: refetchNote });
+```
+
+The stream says who is looking, who owns it (sent when it changes), the line, and when to re-read (`changed`,
+`reload`). Closing the tab drops the viewer. Dibs unreachable: the stream ends and the page can poll.
+
 ## Who is next, and promoting a waiter
 
 ```ts

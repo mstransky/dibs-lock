@@ -285,7 +285,8 @@ generated from `crates/dibs-core/src/errors.rs`.
 not hear them for other tokens: a hand-off costs one message to the new owner, not one to each waiter (with 200
 waiters on one key that was the main cost). Everything else (`changed`, `queue_changed`, `reprioritized`,
 `viewer_joined`, `viewer_left`) goes to every subscriber of the key. A client that needs to see other actors'
-grants, such as a UI, uses `watch`.
+grants, such as a UI, uses `watch`. Taking a free key sends no `granted` event (the `acquire` reply is the
+answer), so a UI that shows the owner reads `status` after each event as well; `dibs-lock/presence` does this.
 
 | `event` | Fields | Meaning |
 |---|---|---|
