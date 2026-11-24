@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! `dibs-core` — the deterministic state machine behind `dibsd`.
 //!
 //! Every mutation is a [`Command`] applied with an externally supplied clock

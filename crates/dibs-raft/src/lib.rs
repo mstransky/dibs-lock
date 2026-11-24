@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Raft replication for `dibs-core` (ADR 0002, ADR 0008).
 //!
 //! Each mutating [`Command`] is one log entry. The leader stamps `now` into the

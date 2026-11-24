@@ -119,6 +119,19 @@ audit:
     - cargo audit
     - cargo audit --file fuzz/Cargo.lock
 
+# Licences, sources and advisories of every dependency, against deny.toml (the workspace and the fuzz crate).
+deny:
+  extends: .rust
+  stage: test
+  needs: []
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+  allow_failure: true
+  script:
+    - cargo install cargo-deny --locked
+    - cargo deny check
+    - cd fuzz && cargo deny --config ../deny.toml check
+
 # Scheduled: each fuzz target for a fixed budget (see fuzz/README.md). A crash fails the job and keeps its input.
 fuzz:
   image: rustlang/rust:nightly

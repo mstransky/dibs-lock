@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Conformance runner: plays `conformance/*.ndjson` against a fresh
 //! `dibsd --dev --manual-clock` per file. A file containing `{"cluster":true}`
 //! is played against a fresh three-node cluster instead (real clock; extra

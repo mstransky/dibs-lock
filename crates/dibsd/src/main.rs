@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! `dibsd` — single-node server around `dibs-core`.
 //!
 //! Wire protocol: newline-delimited JSON over TCP (see `docs/protocol.md`).

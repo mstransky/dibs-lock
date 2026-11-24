@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! `dibs` — command-line client for a running `dibsd`.
 //!
 //! Speaks the NDJSON/TCP wire protocol (`docs/protocol.md`). It holds no state

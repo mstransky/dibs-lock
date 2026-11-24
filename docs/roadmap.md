@@ -36,7 +36,7 @@ check.
    release builds.
 6. **SDK gaps** (M4, M4.5): JPA listener, `DibsTestServer` package, TypeScript and Python extras, the ESLint rule and
    `dibs lint`, compiled snippets in CI, the fresh-clone agent check, a published image and prebuilt binaries.
-7. **Security left:** `cargo deny`, no `unsafe` outside reviewed spots, an external review; no lockout on guessing a
+7. **Security left:** an external review; no lockout on guessing a
    secret (accepted risk).
 8. **Before going public:** final registry names, CONTRIBUTING and a code of conduct.
 
@@ -540,8 +540,9 @@ linearizable reads, simultaneous-owner check in the 20-way test (see M3).
   `--max-requests-per-sec` with `--request-burst` (a refused request is not run, `retry_after_ms` says when to resend). *SDK backoff ✅:* all four SDKs wait
   `retry_after_ms` and resend a `rate_limited` request (within 10 s), and after a `too_many_connections` close they do not dial
   again for 0.1 s doubling to 5 s (jittered); the CLI waits and resends on `rate_limited` too. *Fuzzing ✅:* `fuzz/` has three `cargo fuzz` targets (`commands`, `snapshot`, `auth_file`; see `fuzz/README.md`), run on the schedule; each ran clean for 1–2 minutes on first use.
-- Dependency and supply-chain checks in CI (`cargo audit`, `cargo deny`),
-  fuzz targets (done), no `unsafe` outside reviewed spots; an external
+- Dependency and supply-chain checks in CI (`cargo audit` ✅, `cargo deny` ✅: `deny.toml` allows permissive licences
+  and crates.io only, passes for the workspace and `fuzz/`; the scheduled `deny` job has not run on GitLab),
+  fuzz targets (done), no `unsafe` ✅ (`#![forbid(unsafe_code)]` in every crate, so a new one fails the build); an external
   review before the first public release.
   *Done when:* an unauthenticated client can do nothing but fail; the fuzz
   targets run clean for a fixed budget; the threat model has a test or an

@@ -83,6 +83,14 @@ dibsd --listen 0.0.0.0:7878 --data /var/lib/dibs --auth-file /etc/dibs/auth.txt
 For a cluster, every node needs the same `--auth-file` (a client may reconnect to any node) and the same
 `--peer-secret-file`.
 
+## Dependencies and `unsafe`
+
+Every crate of Dibs has `#![forbid(unsafe_code)]`: the compiler refuses `unsafe` in our code, so there are no reviewed
+spots to keep up. (Dependencies such as `rustls`, `ring` and `tokio` use `unsafe` themselves.) `deny.toml` is the
+dependency policy, run by `cargo deny check` (the scheduled `deny` job, next to `audit`): licences must be permissive
+(Apache-2.0, MIT, ISC, BSD-3-Clause, Unicode-3.0, Unlicense), every crate must come from crates.io, and no dependency may
+have a known advisory or be yanked. Two copies of a crate only warn.
+
 ## Threat model
 
 | Threat | What happens | Status |

@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! `dibs-conformance <dibsd-path> [fixture-dir]` (default dir: `conformance`).
 
 use std::path::PathBuf;

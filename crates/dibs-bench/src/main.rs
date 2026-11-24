@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Latency and throughput baselines for `dibsd` over real TCP.
 //!
 //! `dibs-bench <dibsd-path> [--clients 1,20,200] [--secs 2] [--json FILE]` starts a `dibsd --dev` on a free
