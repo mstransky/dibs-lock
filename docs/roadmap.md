@@ -19,8 +19,9 @@ check.
 **Missing or open, roughly by how much it matters before a public release**
 1. **CI is running; the second pipeline is unchecked.** The first one (`3785d15`) passed format, clippy and the build, and
    failed one CLI test (it ran `dibs` from the PATH). Then the whole suite was run in the CI image (`rust:1.88`) here:
-   everything passed except cluster tests that timed out when run side by side. Fixed. Not yet seen in GitLab: the
-   Windows job, the four SDK jobs, and the scheduled `bench`, `audit` and `fuzz` jobs (they need a pipeline schedule),
+   everything passed except cluster tests that timed out when run side by side. Fixed. The four SDK jobs and `cargo audit` (both lockfiles) pass when run here in their CI images (checked 2026-11-24;
+   the .NET tests expect `dibsd` at `target/debug/dibsd`, where the `rust` job's artifact puts it). Not yet seen in
+   GitLab: the Windows job, and the scheduled `bench`, `audit` and `fuzz` jobs (they need a pipeline schedule),
    and the musl release build (tag only). The `Dockerfile` builds and runs locally (checked 2026-11-23).
 2. **Cluster tests took turns** (done): the cluster tests in `dibs-conformance` and the TLS cluster tests in `dibsd` now
    run one cluster at a time, and some waits poll instead of sleeping. Before, 3 of 5 runs in the CI image failed in some
