@@ -314,6 +314,157 @@ def _wait(ep, **kw):
     raise AssertionError("dibsd did not come up")
 
 
+class WebTests(Dibsd):
+    RULES = [("PUT", "/notes/{id}", "note/{id}")]
+
+    def wsgi(self, method, path, headers=None, app=None, **kw):
+        """Call a WSGI app the way a server does; returns (status line, headers, body, whether the lease was held inside)."""
+        seen = {}
+
+        def inner(environ, start_response):
+            seen["held"] = self.client("probe").status(self.key) is not None
+            start_response("200 OK", [("Content-Type", "text/plain")])
+            return [b"saved"]
+
+        from dibs_lock.web import DibsWSGI
+        mw = DibsWSGI(app or inner, self.RULES, self.client("web"), **kw)
+        out = {}
+        environ = {"REQUEST_METHOD": method, "PATH_INFO": path}
+        for k, v in (headers or {}).items():
+            environ["HTTP_" + k.upper().replace("-", "_")] = v
+        body = mw(environ, lambda s, h, e=None: out.update(status=s, headers=dict(h)))
+        data = b"".join(body)
+        if hasattr(body, "close"):
+            body.close()
+        return out["status"], out["headers"], data, seen.get("held")
+
+    def test_wsgi_holds_for_the_request_and_frees_after(self):
+        self.key = "note/w1"
+        status, _, data, held = self.wsgi("PUT", "/notes/w1", {"X-Dibs-Actor": "alice"})
+        self.assertEqual((status, data, held), ("200 OK", b"saved", True))
+        self.assertIsNone(self.client("probe").status("note/w1"))
+
+    def test_wsgi_other_routes_and_methods_pass_through(self):
+        self.key = "note/w2"
+        self.assertEqual(self.wsgi("GET", "/notes/w2")[3], False)
+        self.assertEqual(self.wsgi("PUT", "/other/w2")[3], False)
+
+    def test_wsgi_a_busy_record_answers_423_with_the_owner(self):
+        self.key = "note/w3"
+        with self.client("bob").hold("note/w3"):
+            status, headers, data, _ = self.wsgi("PUT", "/notes/w3", {"X-Dibs-Actor": "alice"})
+        self.assertTrue(status.startswith("423"))
+        self.assertIn("Retry-After", headers)
+        body = __import__("json").loads(data)
+        self.assertEqual((body["code"], body["owner"]["id"], body["key"]), ("locked", "bob", "note/w3"))
+
+    def test_wsgi_a_bad_actor_kind_is_400_and_names_the_kinds(self):
+        self.key = "note/w4"
+        status, _, data, _ = self.wsgi("PUT", "/notes/w4", {"X-Dibs-Actor-Kind": "robot"})
+        self.assertTrue(status.startswith("400"))
+        self.assertIn(b"autonomous", data)
+
+    def test_wsgi_dibs_down_is_503_and_the_app_does_not_run(self):
+        from dibs_lock.web import DibsWSGI
+        ran = []
+        mw = DibsWSGI(lambda e, s: ran.append(1), self.RULES, self.client("web"))
+        mw._client = dibs.Client.__new__(dibs.Client)
+        mw._client.hold = lambda *a, **k: (_ for _ in ()).throw(dibs.DibsUnavailable("down"))
+        out = {}
+        data = b"".join(mw({"REQUEST_METHOD": "PUT", "PATH_INFO": "/notes/w5"}, lambda s, h, e=None: out.update(status=s)))
+        self.assertTrue(out["status"].startswith("503"))
+        self.assertEqual(ran, [])
+        self.assertIn(b"dibs_unavailable", data)
+
+    def test_wsgi_the_hold_ends_when_the_app_raises(self):
+        self.key = "note/w6"
+
+        def boom(environ, start_response):
+            raise RuntimeError("handler failed")
+        with self.assertRaises(RuntimeError):
+            self.wsgi("PUT", "/notes/w6", app=boom)
+        self.assertIsNone(self.client("probe").status("note/w6"))
+
+    def test_wsgi_queue_waits_in_line(self):
+        self.key = "note/w7"
+        first = self.client("bob").hold("note/w7")
+        threading.Timer(0.5, first.release).start()
+        status, _, _, held = self.wsgi("PUT", "/notes/w7", {"X-Dibs-Actor": "alice"}, queue=True)
+        self.assertEqual((status, held), ("200 OK", True))
+
+    def test_the_key_takes_the_path_segment_escaped(self):
+        from dibs_lock.web import Rules
+        r = Rules(self.RULES)
+        self.assertEqual(r.key("put", "/notes/a%2Fb"), "note/a%2Fb")
+        self.assertIsNone(r.key("PUT", "/notes/a/b"))
+
+    def asgi(self, method, path, headers, app=None, **kw):
+        from dibs_lock.web import DibsASGI
+        sent, seen = [], {}
+
+        async def inner(scope, receive, send):
+            seen["held"] = self.client("probe").status(self.key) is not None
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"saved"})
+
+        async def receive():
+            return {"type": "http.request", "body": b""}
+
+        async def send(m):
+            sent.append(m)
+
+        scope = {"type": "http", "method": method, "path": path,
+                 "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()]}
+        asyncio.run(DibsASGI(app or inner, self.RULES, self.client("web"), **kw)(scope, receive, send))
+        return sent, seen.get("held")
+
+    def test_asgi_holds_for_the_request_and_frees_after(self):
+        self.key = "note/a1"
+        sent, held = self.asgi("PUT", "/notes/a1", {"X-Dibs-Actor": "alice"})
+        self.assertEqual((sent[0]["status"], held), (200, True))
+        self.assertIsNone(self.client("probe").status("note/a1"))
+
+    def test_asgi_a_busy_record_answers_423_and_a_bad_kind_400(self):
+        self.key = "note/a2"
+        with self.client("bob").hold("note/a2"):
+            sent, _ = self.asgi("PUT", "/notes/a2", {"X-Dibs-Actor": "alice"})
+        self.assertEqual(sent[0]["status"], 423)
+        self.assertTrue([h for h in sent[0]["headers"] if h[0] == b"retry-after"])
+        self.assertEqual(__import__("json").loads(sent[1]["body"])["owner"]["id"], "bob")
+        sent, _ = self.asgi("PUT", "/notes/a2", {"X-Dibs-Actor-Kind": "robot"})
+        self.assertEqual(sent[0]["status"], 400)
+
+    def test_asgi_the_hold_ends_when_the_app_raises(self):
+        self.key = "note/a3"
+
+        async def boom(scope, receive, send):
+            raise RuntimeError("handler failed")
+        with self.assertRaises(RuntimeError):
+            self.asgi("PUT", "/notes/a3", {}, app=boom)
+        self.assertIsNone(self.client("probe").status("note/a3"))
+
+    def test_asgi_a_caller_that_hangs_up_while_waiting_leaves_the_line(self):
+        from dibs_lock.web import DibsASGI
+        owner = self.client("bob").hold("note/a4")
+
+        async def go():
+            async def app(scope, receive, send): pass
+            async def receive(): return {"type": "http.request"}
+            async def send(m): pass
+            t = asyncio.create_task(DibsASGI(app, self.RULES, self.client("web"), queue=True)(
+                {"type": "http", "method": "PUT", "path": "/notes/a4", "headers": [(b"x-dibs-actor", b"alice")]}, receive, send))
+            await asyncio.sleep(0.5)
+            t.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await t
+        try:
+            asyncio.run(go())
+            time.sleep(0.5)
+            self.assertEqual(len(self.client("probe").queue("note/a4")), 0)
+        finally:
+            owner.release()
+
+
 class SecureTests(unittest.TestCase):
     def test_token_is_sent_and_a_wrong_one_is_refused(self):
         import tempfile

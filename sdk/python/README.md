@@ -35,6 +35,24 @@ Options: `queue=False` (raise `DibsBusy` with the owner instead of waiting), `wa
 (raise `DibsWaitTimeout`), `window=30` (seconds a silent hold lasts), `short=True`, `on_queued=cb`,
 `cancel=threading.Event()` (set it to leave the line at once; raises `DibsCancelled`; `ahold` sets it when the task is cancelled).
 
+## Guard routes: one rule each (ASGI and WSGI)
+
+```python
+from dibs_lock.web import DibsASGI, DibsWSGI
+
+rules = [("PUT", "/notes/{id}", "note/{id}"), ("DELETE", "/notes/{id}", "note/{id}")]
+app = DibsASGI(app, rules)               # FastAPI, Starlette, any ASGI app
+app = DibsWSGI(app, rules)               # Flask, Django, any WSGI app
+```
+
+A rule is `(method, path pattern, key template)`; `{name}` matches one path segment and is filled into the key.
+Other routes and methods pass through. The hold lasts until the response is sent. If another actor holds the record
+the caller gets `423` with the owner and `Retry-After` (pass `queue=True` to wait in line; an ASGI caller that
+hangs up leaves the line); if Dibs is down, `503` (fail closed). The actor is `X-Dibs-Actor` (or `REMOTE_USER` /
+`scope["user"]`), the kind `X-Dibs-Actor-Kind` (`human`, `assisted`, `autonomous`, `code`; anything else is a `400`).
+The lease is in `environ["dibs.lease"]` / `scope["dibs.lease"]` if the handler wants `lease.report(version)`.
+Pass a `Client` as the third argument, or the default one from `dibs.connect(...)` is used.
+
 ## Watch a record (read presence)
 
 ```python
