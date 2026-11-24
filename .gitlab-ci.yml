@@ -119,6 +119,19 @@ audit:
     - cargo audit
     - cargo audit --file fuzz/Cargo.lock
 
+# Scheduled: ten minutes of mixed load with the server killed every 20 s (crates/dibs-bench/src/soak.rs). Fails on two
+# owners of a key, a token reused after a restart, memory growth, or state left behind once the load stops.
+soak:
+  extends: .rust
+  stage: test
+  needs: []
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+  allow_failure: true
+  script:
+    - cargo build --release --locked -p dibsd -p dibs-bench
+    - target/release/dibs-soak target/release/dibsd --secs 600 --kill-every 20 --samples 20
+
 # Licences, sources and advisories of every dependency, against deny.toml (the workspace and the fuzz crate).
 deny:
   extends: .rust

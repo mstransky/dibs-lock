@@ -8,3 +8,11 @@ license.workspace = true
 [dependencies]
 dibs-core = { path = "../dibs-core", version = "0.1.0" }
 serde_json.workspace = true
+
+[[bin]]
+name = "dibs-bench"
+path = "src/main.rs"
+
+[[bin]]
+name = "dibs-soak"
+path = "src/soak.rs"

@@ -118,10 +118,10 @@ fn owner_queue_and_outcome_survive_a_restart() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A snapshot that is empty, cut short or garbage must not keep dibsd from starting. It starts empty (and says so on
-/// stderr) and works; the next snapshot replaces the bad file.
+/// A snapshot that is empty, cut short or garbage stops dibsd (exit 2) instead of starting empty, which would restart
+/// the fencing tokens at 1. Deleting the file is the operator's explicit way out, and then it starts.
 #[test]
-fn a_damaged_snapshot_does_not_stop_the_server() {
+fn a_damaged_snapshot_stops_the_server_until_removed() {
     let dir = std::env::temp_dir().join(format!("dibs-badsnap-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -146,11 +146,18 @@ fn a_damaged_snapshot_does_not_stop_the_server() {
     ];
     for (what, bytes) in damaged {
         std::fs::write(&snap, bytes).unwrap();
-        let node = Node::start(&dir);
-        let st = node.call(json!({"id":1,"op":"status","key":"k"}));
-        assert!(st["record"]["owner"].is_null(), "{what}: {st}");
-        let a = node.call(json!({"id":2,"op":"acquire","key":"k","actor":actor,"window_ms":1000}));
-        assert_eq!(a["result"], "owner", "{what}: {a}");
+        let out = Command::new(dibsd())
+            .args(["--listen", "127.0.0.1:0", "--data"])
+            .arg(&dir)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{what}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("unreadable snapshot"), "{what}: {err}");
     }
+    std::fs::remove_file(&snap).unwrap();
+    let node = Node::start(&dir);
+    let a = node.call(json!({"id":1,"op":"acquire","key":"k","actor":actor,"window_ms":1000}));
+    assert_eq!(a["result"], "owner", "{a}");
     let _ = std::fs::remove_dir_all(&dir);
 }

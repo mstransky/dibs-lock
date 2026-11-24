@@ -1042,22 +1042,21 @@ fn snapshot_path(dir: &std::path::Path) -> PathBuf {
 /// keeps them from being issued twice (a million per snapshot interval).
 const TOKEN_SKIP_ON_RESTORE: u64 = 1_000_000;
 
-fn load(dir: &std::path::Path, config: Config) -> Engine {
-    match std::fs::read(snapshot_path(dir)) {
-        Ok(bytes) => match serde_json::from_slice::<Engine>(&bytes) {
-            Ok(mut e) => {
-                e.config = config;
-                e.skip_tokens(TOKEN_SKIP_ON_RESTORE);
-                eprintln!("dibsd: loaded snapshot with {} active keys", e.len());
-                e
-            }
-            Err(err) => {
-                eprintln!("dibsd: ignoring unreadable snapshot: {err}");
-                Engine::new(config)
-            }
-        },
-        Err(_) => Engine::new(config),
-    }
+/// No snapshot file is a fresh start. One that exists but cannot be read stops startup: starting empty would restart
+/// the fencing tokens at 1 and could hand out a number a client still holds. The operator restores the file or removes it.
+fn load(dir: &std::path::Path, config: Config) -> Result<Engine, String> {
+    let path = snapshot_path(dir);
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Engine::new(config)),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let mut e = serde_json::from_slice::<Engine>(&bytes)
+        .map_err(|err| format!("{}: unreadable snapshot: {err}", path.display()))?;
+    e.config = config;
+    e.skip_tokens(TOKEN_SKIP_ON_RESTORE);
+    eprintln!("dibsd: loaded snapshot with {} active keys", e.len());
+    Ok(e)
 }
 
 fn save(dir: &std::path::Path, engine: &Engine) -> std::io::Result<()> {
@@ -1321,7 +1320,13 @@ async fn main() {
     let engine = match &opts.data {
         Some(dir) => {
             std::fs::create_dir_all(dir).expect("create data dir");
-            load(dir, opts.config.clone())
+            load(dir, opts.config.clone()).unwrap_or_else(|e| {
+                eprintln!(
+                    "dibsd: {e}
+dibsd: restore the snapshot or delete it to start empty (tokens then restart at 1)"
+                );
+                std::process::exit(2);
+            })
         }
         None => Engine::new(opts.config.clone()),
     };

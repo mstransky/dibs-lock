@@ -110,7 +110,8 @@ Rule exercised: leases end on their own; a dead holder never blocks the queue.
 1. A: stop dibsd. Start it with a data dir: `target\debug\dibsd.exe --data .\tmp-data --snapshot-ms 1000`.
 2. Acquire `t10/a` with a long window, wait 2 s, kill dibsd hard (`Stop-Process`).
 3. Start it again with the same `--data`. Expect: `dibs status t10/a` shows the state the last snapshot held. Anything newer than the last snapshot is gone; that is the documented single-node trade-off ([ADR 0002](decisions/0002-in-memory-state-raft-ha.md)).
-4. Delete `tmp-data` afterwards.
+4. Damage `tmp-data\dibs.snapshot.json` (cut it in half) and start again. Expect: exit code 2 with `unreadable snapshot` on stderr, not an empty server (empty would restart the fencing tokens at 1). Delete the file to start empty on purpose.
+5. Delete `tmp-data` afterwards.
 
 ## 11. Fail closed
 
