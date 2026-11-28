@@ -7,12 +7,10 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import org.springframework.beans.factory.config.BeanDefinition;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
-import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Role;
@@ -77,17 +75,6 @@ public class DibsAutoConfiguration {
         return Dibs.connect(p.getEndpoint(), new Actor(p.getActor(), p.getKind()));
     }
 
-    @Bean
-    @ConditionalOnMissingBean(name = "dibsFilter")
-    public FilterRegistrationBean<DibsFilter> dibsFilter(Dibs dibs, Properties p) {
-        DibsFilter f = new DibsFilter(dibs, p.getRules()).queue(p.isQueue());
-        if (p.getWindow() != null) f.window(p.getWindow());
-        if (p.getWaitTimeout() != null) f.waitTimeout(p.getWaitTimeout());
-        FilterRegistrationBean<DibsFilter> reg = new FilterRegistrationBean<>(f);
-        reg.addUrlPatterns("/*");
-        return reg;
-    }
-
     /** Makes {@link Held} work on any Spring bean (the auto-proxy creator picks the advisor up). */
     @Bean
     @Role(BeanDefinition.ROLE_INFRASTRUCTURE)
@@ -108,13 +95,5 @@ public class DibsAutoConfiguration {
     @ConditionalOnMissingBean
     public DibsApi dibsApiAll(Dibs dibs, Properties p) {
         return new DibsApi(dibs, DibsApi.Mode.ALL, p.getLeaseTtl());
-    }
-
-    @Bean
-    @ConditionalOnBean(DibsApi.class)
-    public FilterRegistrationBean<DibsApiFilter> dibsApiFilter(DibsApi api, Properties p) {
-        FilterRegistrationBean<DibsApiFilter> reg = new FilterRegistrationBean<>(new DibsApiFilter(api, p.getPath()));
-        reg.addUrlPatterns("/*");
-        return reg;
     }
 }

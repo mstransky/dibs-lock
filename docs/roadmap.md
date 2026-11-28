@@ -70,8 +70,8 @@ Things the agents cannot do: they need an account, a credential, a runner, or a 
 
 **What is left in the SDKs (approved; agents do these)**
 - All four: publishing (above), conformance (above). The `dibsd` binary now ships inside the test-server packages (`scripts/bundle-dibsd.sh`); CI must run it per platform before packing.
-- Java: Testcontainers module, a WebFlux variant of the filter. (`@Held`, the Boot starters `dibs-spring-boot-starter`
-  and `-test`, and the Spring Data JPA sample `examples/notes-api-spring` are done.)
+- Java: Testcontainers module. (`@Held`, the Boot starters `dibs-spring-boot-starter` and `-test`, the Spring Data JPA
+  sample `examples/notes-api-spring` and the WebFlux filter `DibsWebFilter` are done.)
 - Sidecar examples: the `advanced` parts (live panel, urgency, promotion) in the Python and Java servers; driving the
   React screen in a real browser.
 - ESLint rule and `dibs lint`, compiled snippets in CI, the fresh-clone agent check (M4.5).

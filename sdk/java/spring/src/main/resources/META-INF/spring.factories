@@ -1,1 +1,1 @@
-org.springframework.boot.autoconfigure.EnableAutoConfiguration=dev.dibs.spring.DibsAutoConfiguration
+org.springframework.boot.autoconfigure.EnableAutoConfiguration=dev.dibs.spring.DibsAutoConfiguration,dev.dibs.spring.DibsServletAutoConfiguration,dev.dibs.spring.DibsReactiveAutoConfiguration

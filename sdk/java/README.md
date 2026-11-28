@@ -30,6 +30,13 @@ The record is held while the method runs and freed when it returns or throws. An
 closed). Call it from another bean (it works through a Spring proxy, like `@Transactional`) and compile with
 `-parameters`. Inside the method `HeldLease.current()` is the lease, for `report(version, fields)`.
 
+## WebFlux
+
+`DibsWebFilter` is `DibsFilter` for reactive apps: the same rules and answers (`423`, `503`, `400`), and the hold and
+release run on the elastic scheduler, so no event-loop thread blocks. With `dibs.endpoint` set, a reactive Boot app gets
+it from `dibs.rules` automatically (the servlet filter and the exposed API are servlet only); otherwise
+`new DibsWebFilter(dibs, "PUT /notes/{id} note/{id}")` as a bean. The lease is the exchange attribute `dibs.lease`.
+
 ## One dependency for Spring Boot
 
 ```xml
