@@ -35,6 +35,7 @@ Options: `{ queue: false }` (reject with `DibsBusy` and the owner instead of wai
 
 ## Watch a record (read presence)
 
+<!-- docs:observe-ts -->
 ```ts
 const ob = await dibs.observe(`note/${id}`, {
   fields: ["title"],                       // optional: only changes that touch these fields
@@ -66,6 +67,7 @@ The stream says who is looking, who owns it (sent when it changes), the line, an
 
 ## Who is next, and promoting a waiter
 
+<!-- docs:queue-ts -->
 ```ts
 await dibs.queue("note/1");            // [{ token, actor, urgency, effective, why: "urgent" | "aged" | "cut_in" | "fifo" }, ...] in promotion order
 await dibs.reprioritize("note/1", token, "high");   // anyone may; only queued claims
@@ -86,6 +88,7 @@ await retryConflicts(async () => {                    // full-jitter backoff, 5 
 
 ## Tune the order for a group of keys
 
+<!-- docs:policy-ts -->
 ```ts
 await dibs.setPolicy("title/", { ageToHighMs: 60_000, cutinCapMs: 5_000 });   // longest matching prefix wins
 await dibs.setPolicy("title/", null);                                          // remove it
@@ -109,13 +112,15 @@ A page that checks every second or two does not need a stream. `poll` asks for t
 returns only those whose owner, queue, viewers or version differ from the last look; keep `state` and pass it back.
 Lock the record yourself when the person starts typing (a `hold` with no queue; see the sidecar examples).
 
+<!-- docs:poll-ts -->
 ```ts
 let last = {};
-setInterval(async () => {
+async function check() {
   const r = await dibs.poll(["note/1", "note/2"], last);
   last = r.state;
   for (const [key, rec] of Object.entries(r.changed)) show(key, rec);   // rec is null when it went idle
-}, 2000);
+}
+setInterval(check, 2000);
 ```
 
 A record that went idle comes back as null/None. The first call, with no `last`, returns every record that is not idle. A lease renewal is not a change.
@@ -137,6 +142,7 @@ front: Dibs does not check who may call these routes. Routes, bodies and events:
 
 ## See who has it
 
+<!-- docs:status-ts -->
 ```ts
 await dibs.status("order/42");    // { owner: { actor: { id, kind }, ... }, queue: [...] } or null
 ```

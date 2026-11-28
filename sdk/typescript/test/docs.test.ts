@@ -19,6 +19,60 @@ import { DibsTestServer } from "../src/testing";
     });
     // docs:end
 
+    // The other snippets in README.md: a second actor waits behind alice on note/1.
+    const bob = await server.connect({ id: "bob", kind: "human" });
+    const first = await dibs.hold("note/1");
+    const waiting = bob.hold("note/1", { queue: true });
+    for (let i = 0; i < 100 && (await dibs.queue("note/1")).length === 0; i++) await new Promise((r) => setTimeout(r, 20));
+    const token = (await dibs.queue("note/1"))[0].token;
+
+    // docs:queue-ts
+    await dibs.queue("note/1");            // [{ token, actor, urgency, effective, why: "urgent" | "aged" | "cut_in" | "fifo" }, ...] in promotion order
+    await dibs.reprioritize("note/1", token, "high");   // anyone may; only queued claims
+    // docs:end
+    assert.equal((await dibs.queue("note/1"))[0].urgency, "high");
+
+    // docs:policy-ts
+    await dibs.setPolicy("title/", { ageToHighMs: 60_000, cutinCapMs: 5_000 });   // longest matching prefix wins
+    await dibs.setPolicy("title/", null);                                          // remove it
+    // docs:end
+
+    let seen = 0;
+    const show = (_key: string, _rec: unknown) => void seen++;
+    const setInterval = (f: () => Promise<void>, _ms: number) => void f();   // run the loop body once
+    // docs:poll-ts
+    let last = {};
+    async function check() {
+      const r = await dibs.poll(["note/1", "note/2"], last);
+      last = r.state;
+      for (const [key, rec] of Object.entries(r.changed)) show(key, rec);   // rec is null when it went idle
+    }
+    setInterval(check, 2000);
+    // docs:end
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(seen, 1, "note/1 is held, so one record changed");
+
+    const events: string[] = [];
+    const console2 = { log: (...a: unknown[]) => void events.push(String(a[0])) };
+    const reloadFromDatabase = () => events.push("gap");
+    {
+      const console = console2;
+      // docs:observe-ts
+      const ob = await dibs.observe(`note/${id}`, {
+        fields: ["title"],                       // optional: only changes that touch these fields
+        onEvent: (e) => console.log(e.event, e.change),   // changed, granted, ended, queue_changed, viewer_joined, viewer_left
+        onGap: () => reloadFromDatabase(),       // changes were missed and cannot be replayed
+      });
+      await ob.close();                          // leaves
+      // docs:end
+    }
+
+    await first.release();
+    (await waiting).release();
+    // docs:status-ts
+    await dibs.status("order/42");    // { owner: { actor: { id, kind }, ... }, queue: [...] } or null
+    // docs:end
+
     reported = "done";
     assert.equal(reported, "done");
     assert.equal(await dibs.status("order/42"), null, "the hold is released after the block");

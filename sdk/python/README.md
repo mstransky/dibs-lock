@@ -55,6 +55,7 @@ Pass a `Client` as the third argument, or the default one from `dibs.connect(...
 
 ## Watch a record (read presence)
 
+<!-- docs:observe-py -->
 ```python
 with dibs.observe(f"note/{note_id}", on_event, fields=["title"], on_gap=reload_from_database):
     ...   # on_event(e): e["event"] is changed, granted, ended, queue_changed, viewer_joined or viewer_left
@@ -66,8 +67,13 @@ own thread, so keep it short. `close()` leaves.
 
 ## Who is next, and promoting a waiter
 
+<!-- docs:urgency-py -->
 ```python
-dibs.hold("note/1", urgency="high")    # goes ahead of normal waiters (a normal waiter also ages to high)
+lease = dibs.hold("note/1", urgency="high")    # goes ahead of normal waiters (a normal waiter also ages to high)
+```
+
+<!-- docs:queue-py -->
+```python
 dibs.queue("note/1")                   # [{token, actor, urgency, effective, why: "urgent"|"aged"|"cut_in"|"fifo"}, ...] in promotion order
 dibs.reprioritize("note/1", token, "high")   # anyone may; only queued claims
 ```
@@ -87,6 +93,7 @@ dibs.retry_conflicts(save)                             # full-jitter backoff, 5 
 
 ## Tune the order for a group of keys
 
+<!-- docs:policy-py -->
 ```python
 dibs.set_policy("title/", age_to_high_ms=60_000, cutin_cap_ms=5_000)   # longest matching prefix wins
 dibs.set_policy("title/", remove=True)
@@ -100,6 +107,7 @@ A page that checks every second or two does not need a stream. `poll` asks for t
 returns only those whose owner, queue, viewers or version differ from the last look; keep `state` and pass it back.
 Lock the record yourself when the person starts typing (a `hold` with no queue; see the sidecar examples).
 
+<!-- docs:poll-py -->
 ```python
 r = client.poll(["note/1", "note/2"], last)      # last is {} the first time
 last = r.state
@@ -111,6 +119,7 @@ A record that went idle comes back as null/None. The first call, with no `last`,
 
 ## See who has it
 
+<!-- docs:status-py -->
 ```python
 dibs.status("order/42")   # {"owner": {"actor": {"id": ...}}, "queue": [...]}, or None
 ```

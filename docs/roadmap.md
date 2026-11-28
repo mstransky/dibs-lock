@@ -262,8 +262,8 @@ Status: **✅ .NET client done** (`sdk/dotnet`, package `dibs-lock`: `hold`,
 private `dibsd`; `examples/hello-dibs-dotnet` uses it). **Java, Python and TypeScript clients
 exist** (`sdk/java`, `sdk/python`, `sdk/typescript`: hold with auto-renew, FIFO wait, busy/timeout,
 status, lazy reconnect, one-line guards, `observe` with replay after a reconnect; each has tests
-against a real `dibsd`; no conformance runs, not published). Not started: EF Core interceptor, `DibsTestServer` package, web
-middleware, SDK conformance runs.
+against a real `dibsd`; no conformance runs, not published). The EF Core interceptor, `DibsTestServer` packages and the web
+middleware are done; SDK conformance runs are the open decision (see "To do for you").
 
 Spec: [sdk-spec.md](sdk-spec.md). Tests: [testing.md](testing.md). Each SDK
 ships with a testing package (`DibsTestServer`) and a sample CRUD app
@@ -307,7 +307,7 @@ searching each SDK's source, so a "?" means the search found nothing and I did n
   child added on its own (sequence or `IDENTITY` ids) raises the root too. The Spring Data JPA sample is
   `examples/notes-api-spring`; `@Held` and the Boot starters are in `sdk/java/spring`, `starter` and `starter-test`.
 - [ ] **Publishing**: none of the four packages is published.
-- [ ] **Examples**: the sidecar example (`examples/notes-sidecar-react-ts`) now has Python
+- [x] **Examples**: the sidecar example (`examples/notes-sidecar-react-ts`) now has Python
   (`examples/notes-sidecar-python`, standard library) and Java (`examples/notes-sidecar-java`, JDK HTTP server)
   servers with the same API, each with a test that runs it against a real `dibsd` (and in the CI SDK jobs). The
   `advanced` parts (live view, urgency, promotion, queue) are in both too. The React screen is driven in a real browser
@@ -344,8 +344,8 @@ Per language:
 
 - **TypeScript** — Node client + browser-side presence helper (via the app
   backend's WebSocket; browsers never talk to dibsd directly).
-- **.NET** — ✅ client (done); still to do: EF Core `SaveChangesInterceptor` that bumps the
-  aggregate root version when any child entity changes.
+- **.NET** — ✅ client, ASP.NET middleware, analyzer, `Dibs.Testing` and the EF Core `SaveChangesInterceptor`
+  (`DibsRootVersionInterceptor`, in `Dibs.EntityFrameworkCore`) that bumps the aggregate root version when any child entity changes.
 - **Python** — client for the Python ecosystem. Agent access is via UTCP (see
   M2 #5), not an MCP server.
 

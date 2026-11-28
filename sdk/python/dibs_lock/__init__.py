@@ -36,7 +36,7 @@ from contextlib import asynccontextmanager
 from typing import Any, Callable, Iterable, NamedTuple, Optional
 
 __all__ = [
-    "Client", "Lease", "Actor", "connect", "hold", "ahold", "held", "status", "default_client",
+    "Client", "Lease", "Actor", "connect", "hold", "ahold", "held", "status", "queue", "reprioritize", "set_policy", "default_client",
     "DibsError", "DibsUnavailable", "DibsBusy", "DibsWaitTimeout", "DibsCancelled", "DibsProtocolError", "DibsLeaseLost", "DibsConflict", "retry_conflicts",
     "Observation", "observe", "Poll", "fingerprint",
 ]
@@ -729,6 +729,18 @@ def status(key: str) -> Optional[dict]:
 
 def observe(key: str, on_event: Callable[[dict], None], **kw) -> Observation:
     return default_client().observe(key, on_event, **kw)
+
+
+def queue(key: str) -> list:
+    return default_client().queue(key)
+
+
+def reprioritize(key: str, token: int, urgency: str, by: "Actor | str | None" = None) -> None:
+    return default_client().reprioritize(key, token, urgency, by)
+
+
+def set_policy(prefix: str, **kw) -> None:
+    return default_client().set_policy(prefix, **kw)
 
 
 @asynccontextmanager
