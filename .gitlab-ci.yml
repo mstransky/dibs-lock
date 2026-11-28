@@ -72,6 +72,7 @@ typescript-sdk:
   image: node:20
   script:
     - cd sdk/typescript && npm ci && npm test
+    - cd eslint-plugin && npm ci && npm test   # the ESLint rules, and the sample servers linted with them
 
 java-sdk:
   extends: .sdk

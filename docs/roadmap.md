@@ -34,8 +34,7 @@ check.
 5. **Operate** (M5): more metrics (cut-in time per key, fail-closed time, cluster snapshot age, version-conflict
    rate), a Grafana dashboard and alert rules, Windows Service mode, systemd unit and Helm chart, aarch64 and Windows
    release builds.
-6. **SDK gaps** (M4, M4.5): Testcontainers, TypeScript and Python extras, the ESLint rule and
-   `dibs lint`, compiled snippets in CI, the fresh-clone agent check, a published image and prebuilt binaries.
+6. **SDK gaps** (M4, M4.5): Testcontainers, TypeScript and Python extras, `dibs lint`, compiled snippets in CI, the fresh-clone agent check, a published image and prebuilt binaries.
 7. **Security left:** an external review; no lockout on guessing a
    secret (accepted risk).
 8. **Before going public:** final registry names, CONTRIBUTING and a code of conduct.
@@ -76,7 +75,7 @@ Things the agents cannot do: they need an account, a credential, a runner, or a 
   "how it works inside" page per SDK, and more compiled snippets ("guard a write" is done in all four languages, see `docs/testing.md`).
 - Sidecar examples: Java does not drop a caller that hangs up (the JDK HTTP server cannot tell). The `advanced` routes are
   in the Python and Java servers, and the React screen runs in a real browser against all three (`e2e/`, CI job `e2e-browser`).
-- ESLint rule and `dibs lint`, compiled snippets for the rest of the docs, the fresh-clone agent check (M4.5).
+- `dibs lint`, compiled snippets for the rest of the docs, the fresh-clone agent check (M4.5).
 
 ## M1 — core + single node ✅
 
@@ -448,7 +447,7 @@ Items 9-12 are the agent-specific work; 1-8 also count towards it.
    *Done when:* in a fresh clone of the sample app, an agent that runs only
    `dibs init` and `dibs scan` and reads their output can add locking correctly
    without opening any other Dibs doc.
-10. **Feedback inside the agent's own loop** (✅ Roslyn analyzer `DIBS001`-`003` shipped inside `dibs-lock-aspnetcore`, 9 tests, and the sample API fails `dotnet build` without `WithDibs` or its version check; the ESLint rule and an IDE-neutral `dibs lint` are still open). A Roslyn analyzer (and, later, an
+10. **Feedback inside the agent's own loop** (✅ Roslyn analyzer `DIBS001`-`003` shipped inside `dibs-lock-aspnetcore`, 9 tests, and the sample API fails `dotnet build` without `WithDibs` or its version check; the ESLint plugin `eslint-plugin-dibs-lock` shipped too, with the same three rules and a test on the sample servers; an IDE-neutral `dibs lint` is still open). A Roslyn analyzer (and, later, an
     ESLint rule and an IDE-neutral `dibs lint`) that fails the build when a
     governed write endpoint has no `hold` or `WithDibs`, or writes without a
     version check, or ignores `lease.Lost`. Messages name the fix and link the

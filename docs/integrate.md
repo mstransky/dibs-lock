@@ -306,6 +306,33 @@ An endpoint that really does not change a governed record is exempted with
 this for its append route and fails to build if you remove `.WithDibs` or the
 `If-Match` check from `PUT /notes/{id}`.
 
+<a id="eslint"></a>
+
+### 3f. Let the linter check it (ESLint)
+
+`eslint-plugin-dibs-lock` (in `sdk/typescript/eslint-plugin`) has the same three checks for Express-style routes. They
+only look at files that import `dibs-lock`.
+
+| Rule | Fires when | Default |
+|---|---|---|
+| `dibs-lock/write-needs-hold` | an `app.put` / `post` / `patch` / `delete("/path", ...)` route has no `dibs.guard(...)` and its handler never calls `hold`, `release`, `reprioritize` or `delegate` | warn |
+| `dibs-lock/version-check` | a route that takes a hold (`guard` or `hold`) never reads a version (`If-Match`, `ETag`, a row version, `lastToken`, or a comparison on a version-named value). Writing `version: v + 1` alone does not count | warn |
+| `dibs-lock/check-lost` | the lease from `dibs.hold(...)` never has `.lost` or `.isLost` looked at, and is never passed on | warn |
+
+A handler passed by name (`app.put("/x", handler)`) cannot be seen, so those routes are left alone.
+
+```js
+// eslint.config.js
+import dibs from "eslint-plugin-dibs-lock";
+export default [dibs.configs["flat/recommended"]];
+// .eslintrc: { "extends": ["plugin:dibs-lock/recommended"] }
+```
+
+Make them fail the build with `"error"` instead of `"warn"`. A route that really does not change a governed record is
+exempted with `// eslint-disable-next-line dibs-lock/write-needs-hold -- why`. The sample server does this for its
+`claim` route, which takes the edit session while the `PUT` does the write. A test lints the sample servers and fails if
+they stop being clean, or stay clean after the version check or the hold is removed.
+
 ## 4. Show presence on edit screens
 
 On view, `observe` the key with the fields the screen shows. Render from the

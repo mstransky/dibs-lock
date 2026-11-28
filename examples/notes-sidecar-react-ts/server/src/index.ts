@@ -58,6 +58,7 @@ async function main() {
   });
 
   // ---- start (or keep alive) an edit session ----
+  // eslint-disable-next-line dibs-lock/version-check -- takes the edit session only; the PUT below does the write and checks the version
   app.post("/api/notes/:id/claim", async (req, res) => {
     const actor = actorOf(req);
     const k = sk(actor, req.params.id);
