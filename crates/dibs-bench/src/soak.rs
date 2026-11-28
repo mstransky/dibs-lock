@@ -7,7 +7,10 @@
 //! Without `--cluster` it is one `dibsd --data` that is killed and started again on the same data directory and port.
 //! With `--cluster N` it is an N-node Raft cluster; every `--kill-every` seconds the next node in turn (the leader
 //! included, in its turn) is killed, stays down for `--down-secs` while the load goes on (so the log is purged past
-//! it and it must install a snapshot when it comes back) and is started again.
+//! it and it must install a snapshot when it comes back) and is started again. With `--partition-every N` (needs a
+//! `dibsd` built with `--features fault-injection`) every N seconds one node in turn is cut off from the others for
+//! `--cut-secs`: in both directions, only its sends, or only what it should hear, in rotation. The cut ends before the
+//! next kill is due and no kill happens during one. After each cut the cluster must serve a write again within 15 s.
 //!
 //! Workers acquire, hold for a few milliseconds and release random keys (a quarter of them queue on one hot key and
 //! wait for `granted`) and follow the leader. Checked while it runs: no two workers own a key at once; a key's
@@ -244,6 +247,20 @@ impl Node {
     }
 }
 
+/// Tell a node (a `fault-injection` build) to drop its messages to the nodes with these 1-based ids; `&[]` heals.
+fn set_cut(n: &Node, ids: &[usize]) {
+    let text: String = ids
+        .iter()
+        .map(|i| {
+            format!(
+                "{i}
+"
+            )
+        })
+        .collect();
+    let _ = std::fs::write(n.data.join("cut"), text);
+}
+
 fn metrics(admin: &str) -> BTreeMap<String, u64> {
     let mut out = BTreeMap::new();
     let Ok(sa) = admin.parse() else {
@@ -360,13 +377,14 @@ fn nodes_for(n: usize, no_flush: bool, snapshot_every: u64, root: &Path) -> Vec<
 fn main() {
     let mut args = std::env::args().skip(1);
     let exe = args.next().unwrap_or_else(|| {
-        eprintln!("usage: dibs-soak <dibsd-path> [--secs N] [--workers N] [--keys N] [--kill-every N] [--samples N] [--cluster N [--no-flush] [--snapshot-every N] [--down-secs N]]");
+        eprintln!("usage: dibs-soak <dibsd-path> [--secs N] [--workers N] [--keys N] [--kill-every N] [--samples N] [--cluster N [--no-flush] [--snapshot-every N] [--down-secs N] [--partition-every N] [--cut-secs N]]");
         std::process::exit(2)
     });
     let (mut secs, mut workers, mut keys, mut kill_every, mut samples) =
         (60u64, 16usize, 50usize, 5u64, 6u64);
     let (mut cluster, mut no_flush, mut snapshot_every, mut down_secs) =
         (0usize, false, 500u64, 3u64);
+    let (mut partition_every, mut cut_secs) = (0u64, 4u64);
     while let Some(a) = args.next() {
         let mut num = || {
             args.next()
@@ -385,6 +403,8 @@ fn main() {
             "--cluster" => cluster = num() as usize,
             "--snapshot-every" => snapshot_every = num(),
             "--down-secs" => down_secs = num(),
+            "--partition-every" => partition_every = num(),
+            "--cut-secs" => cut_secs = num(),
             "--no-flush" => no_flush = true,
             _ => {
                 eprintln!("unknown option {a}");
@@ -424,8 +444,25 @@ fn main() {
         }]
     };
     let single = nodes.len() == 1;
+    if partition_every > 0 && single {
+        eprintln!("--partition-every needs --cluster");
+        std::process::exit(2);
+    }
     for n in nodes.iter_mut() {
         n.spawn(&exe);
+    }
+    if partition_every > 0
+        && nodes.iter().any(|n| {
+            metrics(&n.admin)
+                .get("dibs_fault_injection")
+                .is_none_or(|v| *v != 1)
+        })
+    {
+        eprintln!("--partition-every needs a dibsd built with --features fault-injection");
+        for n in nodes.iter_mut() {
+            n.kill();
+        }
+        std::process::exit(2);
     }
     let addrs: Vec<String> = nodes.iter().map(|n| n.client.clone()).collect();
     if !single {
@@ -473,6 +510,13 @@ fn main() {
     let (begin, interval) = (Instant::now(), Duration::from_millis(secs * 1000 / samples));
     let (mut next_kill, mut kills) = (Instant::now() + Duration::from_secs(kill_every), 0usize);
     let mut down: Option<(usize, Instant)> = None;
+    // A cut in force: until when, and the cycle count at its start. Then the check that writes resume after it.
+    let mut cut: Option<Instant> = None;
+    let mut resume: Option<(Instant, u64)> = None;
+    let (mut next_cut, mut cuts) = (
+        Instant::now() + Duration::from_secs(partition_every.max(1) / 2 + 2),
+        0usize,
+    );
     let (mut rss, mut data): (Vec<u64>, Vec<u64>) = (Vec::new(), Vec::new());
     let mut next_sample = Instant::now() + interval;
     while begin.elapsed() < Duration::from_secs(secs) {
@@ -483,6 +527,38 @@ fn main() {
                 down = None;
                 next_kill = Instant::now() + Duration::from_secs(kill_every);
             }
+        } else if let Some(until) = cut {
+            if Instant::now() >= until {
+                for n in &nodes {
+                    set_cut(n, &[]);
+                }
+                cut = None;
+                resume = Some((
+                    Instant::now() + Duration::from_secs(15),
+                    sh.cycles.load(Relaxed),
+                ));
+                next_kill = next_kill.max(Instant::now() + Duration::from_secs(1));
+            }
+        } else if partition_every > 0 && Instant::now() >= next_cut {
+            let victim = cuts % nodes.len();
+            let mode = (cuts / nodes.len()) % 3;
+            let (vid, others): (usize, Vec<usize>) = (
+                victim + 1,
+                (1..=nodes.len()).filter(|i| *i != victim + 1).collect(),
+            );
+            if mode != 2 {
+                set_cut(&nodes[victim], &others); // it cannot send
+            }
+            if mode != 1 {
+                for (i, n) in nodes.iter().enumerate() {
+                    if i != victim {
+                        set_cut(n, &[vid]); // it cannot hear
+                    }
+                }
+            }
+            cuts += 1;
+            cut = Some(Instant::now() + Duration::from_secs(cut_secs));
+            next_cut = Instant::now() + Duration::from_secs(partition_every);
         } else if kill_every > 0 && Instant::now() >= next_kill {
             let victim = kills % nodes.len();
             let before = sh.top.load(Relaxed);
@@ -510,6 +586,15 @@ fn main() {
                 next_kill = Instant::now() + Duration::from_secs(kill_every);
             } else {
                 down = Some((victim, Instant::now() + Duration::from_secs(down_secs)));
+            }
+        }
+        if let Some((by, at)) = resume {
+            if sh.cycles.load(Relaxed) > at + 20 {
+                resume = None;
+            } else if Instant::now() >= by {
+                eprintln!("VIOLATION: no writes served 15 s after cut {cuts} ended");
+                sh.violations.fetch_add(1, Relaxed);
+                resume = None;
             }
         }
         if Instant::now() >= next_sample {
@@ -543,6 +628,9 @@ fn main() {
     sh.stop.store(true, Relaxed);
     for t in threads {
         let _ = t.join();
+    }
+    for n in &nodes {
+        set_cut(n, &[]);
     }
     for n in nodes.iter_mut() {
         if n.child.is_none() {
@@ -614,9 +702,10 @@ fn main() {
         growth("data", &kb, (5, 4, 512), &mut failed);
     }
     println!(
-        "done: {} cycles, {} kills, {} reconnects, {} violations",
+        "done: {} cycles, {} kills, {} cuts, {} reconnects, {} violations",
         sh.cycles.load(Relaxed),
         kills,
+        cuts,
         sh.reconnects.load(Relaxed),
         v
     );

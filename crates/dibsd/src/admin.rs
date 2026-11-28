@@ -344,6 +344,13 @@ fn render_metrics(hub: &Hub) -> String {
             "Snapshots received from the leader (this node had fallen behind the purged log).",
             hub.metrics.snapshots_installed.load(Relaxed),
         );
+        #[cfg(feature = "fault-injection")]
+        gauge(
+            &mut o,
+            "fault_injection",
+            "1 in a build that obeys the test-only `fault` and `cut` files; absent in a normal build.",
+            1,
+        );
         gauge(
             &mut o,
             "raft_apply_lag",
