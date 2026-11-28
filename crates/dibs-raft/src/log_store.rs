@@ -62,6 +62,8 @@ pub enum Fault {
     DiskFull { after_bytes: usize },
     /// Writes reach the file but the fsync after them fails.
     SyncFails,
+    /// Every write takes this many milliseconds longer (a disk that is slow, not broken).
+    Slow { ms: u64 },
 }
 
 struct Journal {
@@ -84,6 +86,9 @@ impl Journal {
                 io::ErrorKind::StorageFull,
                 "no space left on device",
             ));
+        }
+        if let Some(Fault::Slow { ms }) = self.fault {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
         }
         self.file.write_all(&buf)?;
         if sync && self.flush {

@@ -10,7 +10,8 @@
 //! it and it must install a snapshot when it comes back) and is started again. With `--partition-every N` (needs a
 //! `dibsd` built with `--features fault-injection`) every N seconds one node in turn is cut off from the others for
 //! `--cut-secs`: in both directions, only its sends, or only what it should hear, in rotation. The cut ends before the
-//! next kill is due and no kill happens during one. After each cut the cluster must serve a write again within 15 s.
+//! next kill is due and no kill happens during one. With `--slow-disks` a fourth kind joins the rotation: the node's
+//! disk takes 150 ms per write instead (every node gets all four kinds only in a run of 12 cuts or more). After each cut the cluster must serve a write again within 15 s.
 //!
 //! Workers acquire, hold for a few milliseconds and release random keys (a quarter of them queue on one hot key and
 //! wait for `granted`) and follow the leader. Checked while it runs: no two workers own a key at once; a key's
@@ -241,6 +242,16 @@ impl Node {
     }
 }
 
+/// Make a node's disk slow (`true`) or healthy again; needs a `fault-injection` build.
+fn set_slow(n: &Node, slow: bool) {
+    let path = n.data.join("fault");
+    if slow {
+        let _ = std::fs::write(path, "slow");
+    } else {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 /// Tell a node (a `fault-injection` build) to drop its messages to the nodes with these 1-based ids; `&[]` heals.
 fn set_cut(n: &Node, ids: &[usize]) {
     let text: String = ids
@@ -371,7 +382,7 @@ fn nodes_for(n: usize, no_flush: bool, snapshot_every: u64, root: &Path) -> Vec<
 fn main() {
     let mut args = std::env::args().skip(1);
     let exe = args.next().unwrap_or_else(|| {
-        eprintln!("usage: dibs-soak <dibsd-path> [--secs N] [--workers N] [--keys N] [--kill-every N] [--samples N] [--cluster N [--no-flush] [--snapshot-every N] [--down-secs N] [--partition-every N] [--cut-secs N]]");
+        eprintln!("usage: dibs-soak <dibsd-path> [--secs N] [--workers N] [--keys N] [--kill-every N] [--samples N] [--cluster N [--no-flush] [--snapshot-every N] [--down-secs N] [--partition-every N] [--cut-secs N] [--slow-disks]]");
         std::process::exit(2)
     });
     let (mut secs, mut workers, mut keys, mut kill_every, mut samples) =
@@ -379,6 +390,7 @@ fn main() {
     let (mut cluster, mut no_flush, mut snapshot_every, mut down_secs) =
         (0usize, false, 500u64, 3u64);
     let (mut partition_every, mut cut_secs) = (0u64, 4u64);
+    let mut slow_disks = false;
     while let Some(a) = args.next() {
         let mut num = || {
             args.next()
@@ -400,6 +412,7 @@ fn main() {
             "--partition-every" => partition_every = num(),
             "--cut-secs" => cut_secs = num(),
             "--no-flush" => no_flush = true,
+            "--slow-disks" => slow_disks = true,
             _ => {
                 eprintln!("unknown option {a}");
                 std::process::exit(2)
@@ -525,6 +538,7 @@ fn main() {
             if Instant::now() >= until {
                 for n in &nodes {
                     set_cut(n, &[]);
+                    set_slow(n, false);
                 }
                 cut = None;
                 resume = Some((
@@ -535,15 +549,18 @@ fn main() {
             }
         } else if partition_every > 0 && Instant::now() >= next_cut {
             let victim = cuts % nodes.len();
-            let mode = (cuts / nodes.len()) % 3;
+            let mode = (cuts / nodes.len()) % if slow_disks { 4 } else { 3 };
             let (vid, others): (usize, Vec<usize>) = (
                 victim + 1,
                 (1..=nodes.len()).filter(|i| *i != victim + 1).collect(),
             );
-            if mode != 2 {
+            if mode == 3 {
+                set_slow(&nodes[victim], true); // its disk takes 150 ms per write
+            }
+            if mode != 2 && mode != 3 {
                 set_cut(&nodes[victim], &others); // it cannot send
             }
-            if mode != 1 {
+            if mode != 1 && mode != 3 {
                 for (i, n) in nodes.iter().enumerate() {
                     if i != victim {
                         set_cut(n, &[vid]); // it cannot hear

@@ -1227,7 +1227,7 @@ async fn stop_when_raft_stops(raft: Raft) {
     }
 }
 
-/// Test builds only: a file `fault` in the data directory holding `full` or `sync` makes the journal's disk fail
+/// Test builds only: a file `fault` in the data directory holding `full`, `sync` or `slow` (150 ms per write) makes the journal's disk fail
 /// that way; removing it heals the disk.
 #[cfg(feature = "fault-injection")]
 async fn fault_watch(log: dibs_raft::LogStore, dir: PathBuf) {
@@ -1240,6 +1240,7 @@ async fn fault_watch(log: dibs_raft::LogStore, dir: PathBuf) {
         {
             Ok("full") => Some(Fault::DiskFull { after_bytes: 40 }),
             Ok("sync") => Some(Fault::SyncFails),
+            Ok("slow") => Some(Fault::Slow { ms: 150 }),
             _ => None,
         };
         log.inject(fault).await;
