@@ -521,6 +521,14 @@ Goal: find the limits and the breakage before users do. Each item has a
 linearizable reads, simultaneous-owner check in the 20-way test (see M3).
 
 **Performance**
+- **Measure on Hetzner Cloud (production-like).** Every number so far is from one Windows laptop over loopback
+  (i7-1185G7, 32 GB, NVMe). Run the same `dibs-bench` on real servers: three `dibsd` nodes in one location, a fourth
+  server as the load generator on the private network, so there are real network round trips and the cloud disk's real
+  flush time. Cases: one node; three nodes durable and `--no-flush`; 1/20/200 clients; hot key and many keys; a
+  leader kill under load for the failover time. Record the server type, CPU, RAM, disk and region next to each table
+  in `docs/performance.md`, and update the numbers in `docs/how-dibs-works.html`. Needs an API token for a project the
+  user creates for this (revoked afterwards), and the servers are deleted when the run ends (a few euros).
+  *Done when:* `docs/performance.md` has a Hetzner table beside the laptop one, with the machine named.
 - Latency and throughput baselines: p50/p99/p999 per op, 1/20/200/2000
   clients, hot key vs many keys, single node and 3 nodes (flush and
   `--no-flush`), loopback and real network. Compare against the 2 s failover
