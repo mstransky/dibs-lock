@@ -1,5 +1,5 @@
 """The code shown in docs/sdks.md, run for real. scripts/check-snippets.py keeps the page and this file equal."""
-import os, pathlib, sys, threading, time, unittest
+import os, pathlib, sys, threading, time, types, unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import dibs_lock as dibs
@@ -84,6 +84,45 @@ class DocsSnippets(unittest.TestCase):
             waiter[0].release()
             # docs:status-py
             dibs.status("order/42")   # {"owner": {"actor": {"id": ...}}, "queue": [...]}, or None
+            # docs:end
+
+    def test_delegate_and_retry(self):
+        """README.md: alice holds the key, bob waits, and carol (the default client) retries a hold behind him."""
+        with DibsTestServer(exe=EXE) as server:
+            alice = dibs.Client(server.endpoint, dibs.Actor("alice", "human"))
+            bob = dibs.Client(server.endpoint, dibs.Actor("bob", "human"))
+            dibs.connect(server.endpoint, dibs.Actor("carol", "human"))
+            key = "note/2"
+            id = 42
+            load = lambda _id: types.SimpleNamespace(version=7)
+            save_if_version = lambda _v: True
+            lease = alice.hold(key)
+            got = []
+            t = threading.Thread(target=lambda: got.append(bob.hold(key)))
+            t.start()
+            for _ in range(100):
+                if dibs.queue(key):
+                    break
+                time.sleep(0.02)
+            token = dibs.queue(key)[0]["token"]
+
+            def finish():
+                t.join(5)
+                time.sleep(0.1)
+                got[0].release()
+                time.sleep(0.1)
+                lease.release()
+            threading.Thread(target=finish).start()
+
+            # docs:delegate-py
+            lease.delegate(token)            # hand the key to that waiter (token from queue()); it comes back to you when it releases
+
+            def save():
+                with dibs.hold(key):
+                    note = load(id)                                # read afresh on every try
+                    if not save_if_version(note.version):
+                        raise dibs.DibsConflict("stale")           # your version check failed
+            dibs.retry_conflicts(save)                             # full-jitter backoff, 5 tries by default
             # docs:end
 
 

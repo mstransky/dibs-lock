@@ -75,6 +75,7 @@ await dibs.reprioritize("note/1", token, "high");   // anyone may; only queued c
 
 ## Let a waiter go first, and retry a failed version check
 
+<!-- docs:delegate-ts -->
 ```ts
 await lease.delegate(token);     // hand the key to that waiter (token from queue()); it comes back to you when it releases
 

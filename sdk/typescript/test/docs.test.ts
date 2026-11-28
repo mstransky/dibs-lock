@@ -1,6 +1,7 @@
 /** The code shown in docs/sdks.md, run for real: `npm test` (needs target/debug/dibsd). scripts/check-snippets.py keeps the page and this file equal. */
 import * as assert from "assert";
 import { DibsTestServer } from "../src/testing";
+import { DibsConflict, retryConflicts } from "../src";
 
 (async () => {
   const server = await DibsTestServer.start();
@@ -72,6 +73,37 @@ import { DibsTestServer } from "../src/testing";
     // docs:status-ts
     await dibs.status("order/42");    // { owner: { actor: { id, kind }, ... }, queue: [...] } or null
     // docs:end
+
+    const alice = dibs;
+    {
+      // delegate and retry: alice holds note/2, bob waits, carol (the `dibs` below) retries a hold behind him
+      const key = "note/2";
+      const carol = await server.connect({ id: "carol", kind: "human" });
+      const lease = await alice.hold(key);
+      const bobWaits = bob.hold(key, { queue: true });
+      let token = 0;
+      for (let i = 0; i < 100 && !token; i++) token = (await carol.queue(key))[0]?.token ?? (await new Promise((r) => setTimeout(r, 20)), 0);
+      const load = async (_id: number) => ({ version: 7 });
+      const saveIfVersion = async (_v: number) => true;
+      void (async () => {
+        const b = await bobWaits;
+        await new Promise((r) => setTimeout(r, 100));
+        await b.release();
+        await new Promise((r) => setTimeout(r, 100));
+        await lease.release();
+      })();
+      const dibs = carol;
+      // docs:delegate-ts
+      await lease.delegate(token);     // hand the key to that waiter (token from queue()); it comes back to you when it releases
+
+      await retryConflicts(async () => {                    // full-jitter backoff, 5 tries by default
+        await dibs.hold(key, async () => {
+          const note = await load(id);                      // read afresh on every try
+          if (!(await saveIfVersion(note.version))) throw new DibsConflict("stale");   // your version check failed
+        });
+      });
+      // docs:end
+    }
 
     reported = "done";
     assert.equal(reported, "done");

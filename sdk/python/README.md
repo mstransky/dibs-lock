@@ -80,6 +80,7 @@ dibs.reprioritize("note/1", token, "high")   # anyone may; only queued claims
 
 ## Let a waiter go first, and retry a failed version check
 
+<!-- docs:delegate-py -->
 ```python
 lease.delegate(token)            # hand the key to that waiter (token from queue()); it comes back to you when it releases
 

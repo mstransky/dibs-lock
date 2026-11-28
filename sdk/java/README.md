@@ -93,6 +93,7 @@ dibs.statusMany(List.of("note/1", "note/2"));                  // records of the
 
 ## Let a waiter go first, and retry a failed version check
 
+<!-- docs:delegate-java -->
 ```java
 lease.delegate(token);           // hand the key to that waiter (token from queue()); it comes back to you when it releases
 

@@ -71,6 +71,9 @@ public final class DibsTest {
     static final List<String> shown = new java.util.concurrent.CopyOnWriteArrayList<>();
     static void show(String key, Object rec) { shown.add(key); }
     static void reloadFromDatabase() { }
+    static final class Note { final long version = 7; }
+    static Note load(long id) { return new Note(); }
+    static boolean saveIfVersion(long version) { return true; }
 
     static void sleep(long ms) {
         try { Thread.sleep(ms); } catch (InterruptedException e) { throw new RuntimeException(e); }
@@ -156,6 +159,39 @@ public final class DibsTest {
                 Map<String, Object> rec = dibs.status("order/42");   // owner, queue, viewers, or null when nobody holds it
                 // docs:end
                 check(rec == null, "nobody holds order/42");
+            });
+
+            test("the README's delegate and retry snippet", () -> {
+                // alice holds the key, bob waits, and carol (the `dibs` below) retries a hold behind him
+                Dibs alice = as("alice", "human");
+                Dibs bob = as("bob", "human");
+                Dibs dibs = as("carol", "human");
+                String key = "note/2";
+                long id = 42;
+                Lease lease = alice.hold(key);
+                Lease[] bobs = new Lease[1];
+                Thread bt = new Thread(() -> bobs[0] = bob.hold(key));
+                bt.start();
+                for (int i = 0; i < 100 && dibs.queue(key).isEmpty(); i++) sleep(20);
+                long token = ((Number) dibs.queue(key).get(0).get("token")).longValue();
+                Thread finish = new Thread(() -> {
+                    try { bt.join(5000); } catch (InterruptedException e) { throw new RuntimeException(e); }
+                    sleep(100); bobs[0].close(); sleep(100); lease.close();
+                });
+                finish.start();
+
+                // docs:delegate-java
+                lease.delegate(token);           // hand the key to that waiter (token from queue()); it comes back to you when it releases
+
+                Dibs.retryConflicts(() -> {      // full-jitter backoff, 5 tries by default
+                    try (Lease l = dibs.hold(key)) {
+                        Note note = load(id);                          // read afresh on every try
+                        if (!saveIfVersion(note.version)) throw new DibsException.Conflict("stale");   // your version check failed
+                        return note;
+                    }
+                });
+                // docs:end
+                try { finish.join(5000); } catch (InterruptedException e) { throw new RuntimeException(e); }
             });
 
             test("hold shows the owner and release frees it", () -> {
