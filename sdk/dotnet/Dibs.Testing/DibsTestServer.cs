@@ -10,8 +10,8 @@ namespace Dibs.Testing;
 /// using var server = new DibsTestServer();
 /// await using var dibs = await server.ConnectAsync("alice");
 /// </code>
-/// The binary is found in this order: <c>$DIBSD</c>, <c>target/debug/dibsd</c> of the Dibs repository above the
-/// test's directory, <c>dibsd</c> on the PATH. It is copied to a temp directory first, so rebuilding it never collides
+/// The binary is found in this order: <c>$DIBSD</c>, the binary shipped in the package (<c>runtimes/&lt;rid&gt;/native/</c>), <c>target/debug/dibsd</c> of the
+/// Dibs repository above the test's directory, <c>dibsd</c> on the PATH. It is copied to a temp directory first, so rebuilding it never collides
 /// with a running (locked) exe on Windows. Extra flags go to the constructor; <see cref="Stop"/> then
 /// <see cref="Start"/> simulates a restart on the same port (state is lost, as without <c>--data</c>).
 /// Start it with <c>"--manual-clock"</c> and time stands still until you move it: <c>await server.AdvanceClockAsync(TimeSpan.FromSeconds(31))</c>
@@ -75,6 +75,10 @@ public sealed class DibsTestServer : IDisposable
         var env = Environment.GetEnvironmentVariable("DIBSD");
         if (!string.IsNullOrEmpty(env)) return env;
         var name = OperatingSystem.IsWindows() ? "dibsd.exe" : "dibsd";
+        var rid = (OperatingSystem.IsWindows() ? "win" : OperatingSystem.IsMacOS() ? "osx" : "linux") + "-" +
+                  System.Runtime.InteropServices.RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant();
+        var shipped = Path.Combine(AppContext.BaseDirectory, "runtimes", rid, "native", name);   // NuGet puts it here
+        if (File.Exists(shipped)) return shipped;
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
         {
             var c = Path.Combine(dir.FullName, "target", "debug", name);
@@ -90,6 +94,8 @@ public sealed class DibsTestServer : IDisposable
         Directory.CreateDirectory(tmp);
         var dst = Path.Combine(tmp, Path.GetFileName(src));
         File.Copy(src, dst);
+        if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(dst, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);   // a NuGet package drops the bit
         return dst;
     }
 

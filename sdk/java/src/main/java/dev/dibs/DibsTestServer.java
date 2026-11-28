@@ -18,8 +18,8 @@ import java.util.List;
  * }
  * }</pre>
  *
- * The binary is found in this order: {@code $DIBSD}, {@code target/debug/dibsd} of the Dibs repository above the
- * working directory, {@code dibsd} on the PATH. Extra flags go to {@link #start(String...)}. {@link #stop()} then
+ * The binary is found in this order: {@code $DIBSD}, the binary shipped in the jar ({@code dibs-native/<os>-<arch>/}), {@code target/debug/dibsd} of the
+ * Dibs repository above the working directory, {@code dibsd} on the PATH. Extra flags go to {@link #start(String...)}. {@link #stop()} then
  * {@link #restart()} simulates a restart on the same port (state is lost, as without {@code --data}).
  *
  * <p>Start it with {@code "--manual-clock"} and time stands still until you move it: {@code server.advanceClock(31_000)}
@@ -116,11 +116,32 @@ public final class DibsTestServer implements AutoCloseable {
         String env = System.getenv("DIBSD");
         if (env != null && !env.isEmpty()) return env;
         String name = System.getProperty("os.name").startsWith("Windows") ? "dibsd.exe" : "dibsd";
+        File bundled = bundled(name);
+        if (bundled != null) return bundled.getPath();
         for (File dir = new File("").getAbsoluteFile(); dir != null; dir = dir.getParentFile()) {
             File c = new File(dir, "target/debug/" + name);
             if (new File(dir, "Cargo.toml").exists() && c.exists()) return c.getPath();
         }
         return name;   // the PATH; start() reports it if it is not there
+    }
+
+    /** The binary shipped in the jar (under {@code dibs-native/<os>-<arch>/}), copied to a temp file; null when there is none. */
+    private static File bundled(String name) {
+        String os = System.getProperty("os.name").toLowerCase(), arch = System.getProperty("os.arch").toLowerCase();
+        String rid = (os.startsWith("windows") ? "win" : os.contains("mac") ? "osx" : "linux") + "-"
+                + (arch.equals("amd64") || arch.equals("x86_64") ? "x64" : arch.equals("aarch64") ? "arm64" : arch);
+        try (java.io.InputStream in = DibsTestServer.class.getResourceAsStream("/dibs-native/" + rid + "/" + name)) {
+            if (in == null) return null;
+            File dir = java.nio.file.Files.createTempDirectory("dibsd-").toFile();
+            File f = new File(dir, name);
+            java.nio.file.Files.copy(in, f.toPath());
+            f.setExecutable(true);
+            f.deleteOnExit();
+            dir.deleteOnExit();
+            return f;
+        } catch (IOException e) {
+            return null;
+        }
     }
 
     private static int freePort() {

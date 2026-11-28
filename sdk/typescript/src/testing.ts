@@ -6,7 +6,7 @@
  *   ...
  *   await server.stop();
  *
- * The binary is found in this order: `exe` in the options, `$DIBSD`, `target/debug/dibsd` of the Dibs repository
+ * The binary is found in this order: `exe` in the options, `$DIBSD`, the binary shipped in the package (`native/<os>-<arch>/`), `target/debug/dibsd` of the Dibs repository
  * above this file, `dibsd` on the PATH. Extra flags go in `args`. `stop()` then `start()` again simulates a restart
  * on the same port (state is lost, as without `--data`).
  *
@@ -32,6 +32,9 @@ export function findDibsd(exe?: string): string {
   if (exe) return exe;
   if (process.env.DIBSD) return process.env.DIBSD;
   const name = process.platform === "win32" ? "dibsd.exe" : "dibsd";
+  const rid = `${process.platform === "win32" ? "win" : process.platform === "darwin" ? "osx" : "linux"}-${process.arch === "x64" ? "x64" : process.arch}`;
+  const bundled = path.join(__dirname, "..", "..", "native", rid, name);   // shipped inside the package
+  if (existsSync(bundled)) return bundled;
   for (let dir = __dirname, prev = ""; dir !== prev; prev = dir, dir = path.dirname(dir)) {
     const c = path.join(dir, "target", "debug", name);
     if (existsSync(path.join(dir, "Cargo.toml")) && existsSync(c)) return c;

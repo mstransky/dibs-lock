@@ -69,7 +69,7 @@ Things the agents cannot do: they need an account, a credential, a runner, or a 
 - A coverage table (every protocol op has one call in every SDK) in `docs/sdk-spec.md`.
 
 **What is left in the SDKs (approved; agents do these)**
-- All four: publishing (above), shipping the `dibsd` binary inside the test-server package, conformance (above).
+- All four: publishing (above), conformance (above). The `dibsd` binary now ships inside the test-server packages (`scripts/bundle-dibsd.sh`); CI must run it per platform before packing.
 - Java: Testcontainers module, a Spring Data JPA sample app, a `@Held` annotation and a Boot starter that bundles
   filter, JPA and JUnit, a WebFlux variant of the filter.
 - Sidecar examples: the `advanced` parts (live panel, urgency, promotion) in the Python and Java servers; driving the

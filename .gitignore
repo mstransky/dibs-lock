@@ -15,3 +15,9 @@ __pycache__/
 !/fuzz/corpus/auth_file/two
 examples/notes-sidecar-java/out/
 sdk/java/**/target/
+
+# dibsd copies bundled into the SDK packages by scripts/bundle-dibsd.sh
+sdk/typescript/native/
+sdk/python/dibs_lock/native/
+sdk/java/src/main/resources/dibs-native/
+sdk/dotnet/Dibs.Testing/native/

@@ -10,7 +10,7 @@
             ...
 
 It is in-memory (``--dev``), so every server starts empty. The binary is found in this order: the ``exe=``
-argument, ``$DIBSD``, ``target/debug/dibsd`` of the Dibs repository above this file, ``dibsd`` on the ``PATH``.
+argument, ``$DIBSD``, the binary shipped in the package (``native/<os>-<arch>/``), ``target/debug/dibsd`` of the Dibs repository above this file, ``dibsd`` on the ``PATH``.
 Pass extra ``dibsd`` flags as arguments (``DibsTestServer("--auth-file", path)``); ``stop()`` and ``start()`` again
 simulate a server restart on the same port (state is lost, as in production without ``--data``).
 
@@ -22,9 +22,11 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import platform
 import shutil
 import socket
 import subprocess
+import sys
 import time
 from typing import Optional
 
@@ -33,11 +35,24 @@ from . import Actor, Client
 __all__ = ["DibsTestServer", "find_dibsd"]
 
 
+def _rid() -> str:
+    arch = {"amd64": "x64", "x86_64": "x64", "arm64": "arm64", "aarch64": "arm64"}.get(platform.machine().lower(), platform.machine().lower())
+    return ("win" if os.name == "nt" else "osx" if sys.platform == "darwin" else "linux") + "-" + arch
+
+
 def find_dibsd(exe: Optional[str] = None) -> str:
     name = "dibsd.exe" if os.name == "nt" else "dibsd"
     for c in (exe, os.environ.get("DIBSD")):
         if c:
             return c
+    bundled = pathlib.Path(__file__).resolve().parent / "native" / _rid() / name   # shipped inside the package
+    if bundled.exists():
+        if not os.access(bundled, os.X_OK):
+            try:
+                bundled.chmod(0o755)   # a wheel or a copy may have dropped the bit
+            except OSError:
+                pass
+        return str(bundled)
     for up in pathlib.Path(__file__).resolve().parents:
         c = up / "target" / "debug" / name
         if (up / "Cargo.toml").exists() and c.exists():

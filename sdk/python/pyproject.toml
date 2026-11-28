@@ -11,3 +11,6 @@ dependencies = []
 
 [tool.setuptools]
 packages = ["dibs_lock"]
+
+[tool.setuptools.package-data]
+dibs_lock = ["native/*/*"]

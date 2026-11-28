@@ -112,10 +112,12 @@ A failure names its seed. This is for server developers, not for apps.
 SDKs: `Dibs.Testing` (.NET, package `dibs-lock-testing`), `dev.dibs.DibsTestServer` (Java), `dibs_lock.testing`
 (Python) and `dibs-lock/testing` (TypeScript). Each exposes the endpoint, a `connect`/`client` helper for an actor,
 extra `dibsd` flags (`--auth-file`, `--tls-cert`, ...), and `stop` then `start` (or `restart`) to simulate a restart,
-which forgets all state. It does not ship the binary: it uses `$DIBSD`, else `target/debug/dibsd` of a Dibs checkout
-above the working directory, else `dibsd` on the PATH, and says so if none runs. There's one server per test class,
-and keys are prefixed per test, so tests run in parallel. Not built yet: a container through Testcontainers, a JUnit 5
-extension, and `AdvanceClock(ms)` (it needs `--manual-clock`).
+which forgets all state. It finds the binary in this order: `$DIBSD`, the copy shipped in the package, `target/debug/dibsd` of a Dibs
+checkout above the working directory, `dibsd` on the PATH, and says so if none runs. The package copy is put there at release time:
+`scripts/bundle-dibsd.sh <dibsd> <os>-<arch>` (for example `linux-x64`, a static musl build) copies it into all four SDKs
+(`native/<rid>/` in the npm and Python packages, `dibs-native/<rid>/` in the Java jar, `runtimes/<rid>/native/` in the NuGet
+package); run it once per platform before packing. The copies are git-ignored, so a checkout never shadows a fresh `cargo build`. There's one server per test class,
+and keys are prefixed per test, so tests run in parallel. Not built yet: a container through Testcontainers.
 
 Scenarios every integrating app should test:
 
