@@ -25,6 +25,15 @@ public sealed class DibsOptions
 
     public DibsMode Mode { get; set; } = DibsMode.Enforce;
 
+    /// <summary>Serve the Dibs client as an HTTP API for pages, agents and scripts (<see cref="DibsApiExtensions.MapDibsApi"/>). Off by default.</summary>
+    public DibsExpose Expose { get; set; } = DibsExpose.Off;
+
+    /// <summary>Where the exposed API lives.</summary>
+    public string ExposePath { get; set; } = "/dibs";
+
+    /// <summary>A lease taken over HTTP is released when its caller sends no heartbeat for this long.</summary>
+    public TimeSpan ExposeLeaseTtl { get; set; } = TimeSpan.FromSeconds(30);
+
     /// <summary>Lease window of a hold. Renewed automatically while the handler runs.</summary>
     public TimeSpan Window { get; set; } = TimeSpan.FromSeconds(30);
 

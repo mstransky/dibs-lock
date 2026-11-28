@@ -17,6 +17,7 @@ public static partial class DibsExtensions
         if (configure is not null) services.Configure(configure);
         services.TryAddSingleton<DibsGateway>();
         services.TryAddSingleton<DibsStats>();
+        services.TryAddSingleton<DibsApiLeases>();
         return services;
     }
 

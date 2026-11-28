@@ -88,6 +88,18 @@ var dibs = await DibsClient.ConnectAsync(new DibsClientOptions
 `.WithDibs("note/{id}")` per endpoint; see [docs/integrate.md](../../docs/integrate.md)
 section A and [examples/notes-api-dotnet](../../examples/notes-api-dotnet/).
 
+**Let a page, an agent or a script use all of it over HTTP** (off by default). Set `Expose` and map the routes:
+
+```csharp
+builder.Services.AddDibs(o => { o.Expose = DibsExpose.Read; });  // or All: also hold, reprioritize, policy
+app.MapDibsApi()?.RequireAuthorization();                        // /dibs/status?key=..., /dibs/observe?key=... (live stream)
+```
+
+`Read` serves ping, status, status-many, queue, outcome, poll and the `observe` event stream; `All` adds `hold` (the
+lease is kept alive for you and released when the caller stops sending heartbeats), `reprioritize` and `policy`. The
+routes, bodies and events are in [docs/sdk-spec.md](../../docs/sdk-spec.md) ("Exposed API"). Your own authentication
+goes in front: Dibs does not check who may call these routes.
+
 ## Test your own code
 
 ```csharp
