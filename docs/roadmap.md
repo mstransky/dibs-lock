@@ -24,8 +24,7 @@ check.
    schedule), the musl release build and `bundle-dibsd` (the `v0.1.0` tag is the first run) and every `publish-*` job.
 2. **Cluster tests took turns** (done): the cluster tests in `dibs-conformance` and the TLS cluster tests in `dibsd` now
    run one cluster at a time, and some waits poll instead of sleeping.
-3. **Performance work not done:** a real-network and 2000-client
-   bench, snapshot pauses, the baseline from a fixed runner (M6).
+3. **Performance work not done:** a real-network bench (2,000 clients measured), snapshot pauses, the baseline from a fixed runner (M6).
 4. **Stress and chaos** (M6): a days-long run (kills, fault injection, partitions, slow disks, reconnect storms, clock
    steps and the reply model are done).
 5. **Operate** (M5): more metrics (cut-in time per key, fail-closed time, cluster snapshot age, version-conflict

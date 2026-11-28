@@ -130,7 +130,23 @@ Milliseconds, release build.
   state changed. Serializing happens off the lock. Removing it needs a snapshot that does not copy the whole state
   (copy-on-write maps or dirty-key snapshots).
 
+## 2,000 clients (single node, same laptop, release build)
+
+`dibs-bench target/release/dibsd --clients 2000 --secs 6 --server-arg --max-queue --server-arg 5000`
+
+| scenario | cycles/s | acquire p50 | release p50 | p99 |
+|---|---:|---:|---:|---:|
+| many-keys (every client on its own key) | 14,286 | 62.7 ms | 63.2 ms | 165 ms |
+| hot-key (all on one key, 41.6 events per cycle) | 660 | 1.1 ms | 0.45 ms | 884 ms (acquire) |
+
+- Many keys: the server is the bottleneck (a ping alone is 42,000/s), so a closed loop of 2,000 clients waits about
+  2,000 / 14,286 s = 140 ms per cycle; the p50 above is half of it per request. This is queueing, not a slow request.
+- Hot key: a hand-off still costs three round trips, so one key tops out at hundreds of cycles per second however many
+  wait. The fan-out cut (ADR 0010) keeps events per cycle at about 42 whatever the queue length.
+- With the default `--max-queue 1024`, the 2,000-client hot-key run refuses most acquires (`queue_full`) and the bench
+  says the run is not clean. That is the designed limit, not a fault.
+
 ## Not measured yet
 
-A real network between the nodes, 2,000 clients, a leader change under load, and the same pauses end to end (the
-numbers above are the engine alone).
+A real network between the nodes, a leader change under load, and the same pauses end to end (the numbers above are
+the engine alone).
