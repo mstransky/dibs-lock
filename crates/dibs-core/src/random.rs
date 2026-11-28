@@ -39,10 +39,14 @@ const ACTORS: [(&str, ActorKind); 5] = [
 ];
 
 /// `fifo`: only plain long, normal-urgency acquires, no aging, delegation or reprioritizing, so grants must follow
-/// arrival order exactly.
+/// arrival order exactly. `urgent` (with `fifo`) lets some acquires be high urgency, which go ahead of every normal
+/// waiter and behind earlier high ones.
 struct Run {
     rng: Rng,
     fifo: bool,
+    urgent: bool,
+    /// With `fifo`: some acquires are short work, which may cut in under the budget.
+    cut_in: bool,
     now: Millis,
     seen: Vec<Token>,
 }
@@ -84,8 +88,16 @@ impl Run {
                 0..=4 => Command::Acquire {
                     key,
                     actor: self.actor(),
-                    class: WorkClass::Long,
-                    urgency: Urgency::Normal,
+                    class: if self.cut_in && self.rng.chance(40) {
+                        WorkClass::Short
+                    } else {
+                        WorkClass::Long
+                    },
+                    urgency: if self.urgent && self.rng.chance(35) {
+                        Urgency::High
+                    } else {
+                        Urgency::Normal
+                    },
                     window_ms,
                     intent: None,
                     wait: true,
@@ -187,28 +199,72 @@ struct Model {
 struct ModelKey {
     owner: Option<ModelClaim>,
     line: Vec<ModelClaim>,
+    /// Time the owners that cut in have held this key since the first waiter was last served.
+    spent: Millis,
 }
 
 #[derive(Clone)]
 struct ModelClaim {
     token: Token,
+    high: bool,
+    short: bool,
+    /// Granted by cutting in; and when the current grant began.
+    cut_in: bool,
+    since: Millis,
     actor: String,
     window: Millis,
     expires: Millis,
 }
 
+impl ModelKey {
+    /// Where a waiter stands: high urgency first; within a level the short waiters first while the cut-in budget
+    /// lasts; then arrival order (the line itself is in arrival order).
+    fn position(&self, token: Token, cap: Millis) -> Option<usize> {
+        let budget = self.spent < cap;
+        let mut order: Vec<&ModelClaim> = self.line.iter().collect();
+        order.sort_by_key(|w| (!w.high, !(budget && w.short)));
+        order.iter().position(|w| w.token == token)
+    }
+}
+
 impl Model {
-    fn end(&mut self, key: &str, token: Token, now: Millis) -> bool {
+    fn end(&mut self, key: &str, token: Token, now: Millis, cap: Millis) -> bool {
         let Some(k) = self.keys.get_mut(key) else {
             return false;
         };
         if k.owner.as_ref().is_some_and(|o| o.token == token) {
-            k.owner = None;
-            if !k.line.is_empty() {
-                let mut next = k.line.remove(0);
-                next.expires = now + next.window;
-                k.owner = Some(next);
+            let old = k.owner.take().unwrap();
+            if old.cut_in {
+                k.spent += now - old.since;
             }
+            if k.line.is_empty() {
+                k.spent = 0;
+                return true;
+            }
+            // The next owner: within the top urgency level the first short waiter while the budget lasts, else the
+            // first of the level.
+            let top = k.line.iter().any(|w| w.high);
+            let level: Vec<usize> = (0..k.line.len())
+                .filter(|&i| k.line[i].high == top)
+                .collect();
+            let head = level[0];
+            let cut = if k.spent < cap {
+                level.iter().copied().find(|&i| k.line[i].short)
+            } else {
+                None
+            };
+            let (i, by_cut_in) = match cut {
+                Some(i) if i != head => (i, true),
+                _ => (head, false),
+            };
+            if !by_cut_in && i == 0 {
+                k.spent = 0;
+            }
+            let mut next = k.line.remove(i);
+            next.expires = now + next.window;
+            next.since = now;
+            next.cut_in = by_cut_in;
+            k.owner = Some(next);
             return true;
         }
         if let Some(i) = k.line.iter().position(|c| c.token == token) {
@@ -218,12 +274,15 @@ impl Model {
         false
     }
 
-    fn apply(&mut self, cmd: &Command, now: Millis, max_queue: usize) -> Reply {
+    fn apply(&mut self, cmd: &Command, now: Millis, config: &Config) -> Reply {
+        let (max_queue, cap) = (config.max_queue, config.cutin_cap_ms);
         match cmd {
             Command::Acquire {
                 key,
                 actor,
                 window_ms,
+                urgency,
+                class,
                 ..
             } => {
                 let k = self.keys.entry(key.clone()).or_default();
@@ -234,14 +293,18 @@ impl Model {
                         expires_at: o.expires,
                     };
                 }
-                if let Some(i) = k.line.iter().position(|c| c.actor == actor.id) {
+                if let Some(w) = k.line.iter().find(|c| c.actor == actor.id) {
                     return Reply::Queued {
-                        token: k.line[i].token,
-                        position: i + 1,
+                        token: w.token,
+                        position: k.position(w.token, cap).unwrap() + 1,
                     };
                 }
                 let claim = |token| ModelClaim {
                     token,
+                    high: *urgency == Urgency::High,
+                    short: *class == WorkClass::Short,
+                    cut_in: false,
+                    since: now,
                     actor: actor.id.clone(),
                     window: *window_ms,
                     expires: now + window_ms,
@@ -265,7 +328,7 @@ impl Model {
                 k.line.push(claim(self.next_token));
                 Reply::Queued {
                     token: self.next_token,
-                    position: k.line.len(),
+                    position: k.position(self.next_token, cap).unwrap() + 1,
                 }
             }
             Command::Renew { key, token } => {
@@ -282,7 +345,7 @@ impl Model {
                         expires_at: o.expires,
                     };
                 }
-                match k.line.iter().position(|c| c.token == *token) {
+                match k.position(*token, cap) {
                     Some(i) => Reply::Queued {
                         token: *token,
                         position: i + 1,
@@ -291,11 +354,11 @@ impl Model {
                 }
             }
             Command::Release { key, token, .. } => {
-                self.end(key, *token, now);
+                self.end(key, *token, now, cap);
                 Reply::Ok
             }
             Command::Leave { key, token } => {
-                if self.end(key, *token, now) {
+                if self.end(key, *token, now, cap) {
                     Reply::Ok
                 } else {
                     Reply::Error {
@@ -315,7 +378,7 @@ impl Model {
                     })
                     .collect();
                 for (k, t) in lapsed {
-                    self.end(&k, t, now);
+                    self.end(&k, t, now, cap);
                 }
                 Reply::Ok
             }
@@ -345,10 +408,12 @@ fn config(fifo: bool) -> Config {
     }
 }
 
-fn check_seed(seed: u64, fifo: bool, steps: usize) {
+fn check_seed(seed: u64, fifo: bool, urgent: bool, cut_in: bool, steps: usize) {
     let mut run = Run {
         rng: Rng(seed),
         fifo,
+        urgent,
+        cut_in,
         now: 0,
         seen: Vec::new(),
     };
@@ -359,7 +424,9 @@ fn check_seed(seed: u64, fifo: bool, steps: usize) {
     let mut last_seq: HashMap<String, u64> = HashMap::new();
     let mut last_grant: HashMap<String, Token> = HashMap::new();
     for step in 0..steps {
-        let at = |what: &str| format!("seed {seed} fifo={fifo} step {step}: {what}");
+        let at = |what: &str| {
+            format!("seed {seed} fifo={fifo} urgent={urgent} cut_in={cut_in} step {step}: {what}")
+        };
         run.now += if run.rng.chance(30) {
             0
         } else {
@@ -372,7 +439,7 @@ fn check_seed(seed: u64, fifo: bool, steps: usize) {
             let json = serde_json::to_string(&twin).unwrap();
             twin = serde_json::from_str(&json).unwrap();
         }
-        let predicted = fifo.then(|| model.apply(&cmd, run.now, e.config.max_queue));
+        let predicted = fifo.then(|| model.apply(&cmd, run.now, &e.config));
         let (reply, events) = e.apply(cmd.clone(), run.now);
         if let Some(p) = predicted {
             assert_eq!(
@@ -439,7 +506,7 @@ fn check_seed(seed: u64, fifo: bool, steps: usize) {
                 Event::Ended { token, .. } | Event::ViewerLeft { token, .. } => {
                     ended.insert(*token);
                 }
-                Event::Granted { key, token, .. } if fifo => {
+                Event::Granted { key, token, .. } if fifo && !urgent && !cut_in => {
                     let prev = last_grant.insert(key.clone(), *token).unwrap_or(0);
                     assert!(
                         *token > prev,
@@ -494,20 +561,35 @@ fn check_seed(seed: u64, fifo: bool, steps: usize) {
     assert_eq!(
         serde_json::to_value(&e).unwrap(),
         serde_json::to_value(&twin).unwrap(),
-        "seed {seed} fifo={fifo}: the engines ended in different states"
+        "seed {seed} fifo={fifo} urgent={urgent} cut_in={cut_in}: the engines ended in different states"
     );
 }
 
 #[test]
 fn random_sequences_keep_the_rules() {
     for seed in 0..100 {
-        check_seed(seed, false, 600);
+        check_seed(seed, false, false, false, 600);
     }
 }
 
 #[test]
 fn random_sequences_without_cut_in_grant_in_arrival_order() {
     for seed in 0..100 {
-        check_seed(seed, true, 600);
+        check_seed(seed, true, false, false, 600);
+    }
+}
+
+#[test]
+fn random_sequences_with_urgent_waiters_follow_the_model() {
+    for seed in 0..100 {
+        check_seed(seed, true, true, false, 600);
+    }
+}
+
+#[test]
+fn random_sequences_with_cut_in_follow_the_model() {
+    for seed in 0..100 {
+        check_seed(seed, true, false, true, 600);
+        check_seed(seed, true, true, true, 600);
     }
 }

@@ -574,8 +574,11 @@ linearizable reads, simultaneous-owner check in the 20-way test (see M3).
   checks the `next_due` bound against a full scan (a planted bug in it fails both tests). *Model ✅:* in the plain-FIFO runs a
   second, much simpler implementation (`Model` in `random.rs`: one owner and one line per key, expiry at a tick) predicts every
   reply and the owner and line of every key after every command (a planted bug that stops a retried acquire from
-  extending the lease fails at seed 0). *Still open:* the cut-in cap, and delegation and viewer rules in the model and the
-  invariants.
+  extending the lease fails at seed 0). *Urgency and cut-in ✅:* the model also covers high-urgency acquires (ahead of normal waiters, in arrival order) and
+  short work cutting in while the key's budget lasts (spent by the cut-in owner's time held, reset when the first waiter is
+  served or the line empties), including the position in every `queued` reply (two more test runs; a model with cut-in
+  switched off, or one that never spends the budget, fails at seed 0). *Still open:* delegation, viewers, aging and
+  policies in the model.
 
 **Security**
 - Auth on connect (the v1 item in protocol.md): token or mTLS, per-actor
