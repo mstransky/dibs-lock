@@ -66,8 +66,8 @@ cargo run --release -p dibsd -- --listen 127.0.0.1:7878 --data ./data
 ← {"id":2,"result":"ok"}
 ```
 
-Full wire format: [docs/protocol.md](docs/protocol.md). Model and rules:
-[docs/design.md](docs/design.md).
+Using it from TypeScript, Python, Java or C#: [docs/sdks.md](docs/sdks.md). Full wire format:
+[docs/protocol.md](docs/protocol.md). Model and rules: [docs/design.md](docs/design.md).
 
 ## Origin
 
