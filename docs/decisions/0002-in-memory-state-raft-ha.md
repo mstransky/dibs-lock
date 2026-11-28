@@ -26,6 +26,9 @@ is down) is only acceptable if Dibs is rarely down.
   Replicas apply the stamped value. To survive failover to a node whose clock
   is behind, the applied time is `max(entry.now, last_applied_now)`, so time
   never goes backwards.
+- The leader's clock is the wall clock read once at start and advanced by the monotonic clock, so a step of the system
+  clock (NTP, a manual change, a VM resume) neither stretches nor cuts short a lease on that node (2026-11-28; a single
+  node and a cluster leader used the raw wall clock before).
 - The leader proposes `Tick` every `tick_ms`. Followers never tick on their own.
 - Writes and linearizable reads go to the leader. A `status` call may ask for
   stale-OK reads from a follower.

@@ -273,11 +273,20 @@ fn parse_opts() -> Result<Opts, String> {
     Ok(o)
 }
 
+/// Server time in milliseconds: the wall clock read once at start, then advanced by the monotonic clock. An NTP step
+/// or a manual change of the system clock (back or forward) cannot move it, so leases are never stretched or cut
+/// short by one and time never goes backwards (ADR 0002). It drifts from the wall clock only as far as the two
+/// clocks disagree in rate.
 fn now_ms() -> Millis {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as Millis)
-        .unwrap_or(0)
+    static ANCHOR: std::sync::OnceLock<(Millis, std::time::Instant)> = std::sync::OnceLock::new();
+    let (wall, start) = ANCHOR.get_or_init(|| {
+        let wall = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as Millis)
+            .unwrap_or(0);
+        (wall, std::time::Instant::now())
+    });
+    wall + start.elapsed().as_millis() as Millis
 }
 
 /// The queue of lines waiting to be written to one client, with a bound on its size in bytes. A client that stops
@@ -1726,5 +1735,25 @@ async fn serve(
             }
             Err(e) => eprintln!("dibsd: accept failed: {e}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use super::*;
+
+    #[test]
+    fn server_time_never_goes_backwards_and_follows_real_elapsed_time() {
+        let a = now_ms();
+        std::thread::sleep(Duration::from_millis(30));
+        let b = now_ms();
+        assert!(b >= a + 30, "{a} -> {b}");
+        assert!(b < a + 5_000, "{a} -> {b}");
+        // Close to the wall clock when the process starts (the anchor is the wall clock at the first call).
+        let wall = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as Millis;
+        assert!(wall.abs_diff(b) < 5_000);
     }
 }
