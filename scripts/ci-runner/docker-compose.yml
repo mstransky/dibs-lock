@@ -1,0 +1,16 @@
+# A GitLab CI runner in a container, using the host's Docker for the job containers.
+#   1. In GitLab: Settings > CI/CD > Runners > New project runner (no tags, "Run untagged jobs"). Copy the glrt- token.
+#   2. docker compose up -d
+#   3. docker compose exec runner gitlab-runner register --non-interactive --url https://gitlab.com \
+#        --token glrt-XXXX --executor docker --docker-image alpine:3.20 --docker-volumes /var/run/docker.sock:/var/run/docker.sock
+#      (drop the socket volume if no job builds images; none does today)
+# The config lives in the named volume, so the runner survives `docker compose pull && docker compose up -d`.
+services:
+  runner:
+    image: gitlab/gitlab-runner:latest
+    restart: unless-stopped
+    volumes:
+      - runner-config:/etc/gitlab-runner
+      - /var/run/docker.sock:/var/run/docker.sock
+volumes:
+  runner-config:
