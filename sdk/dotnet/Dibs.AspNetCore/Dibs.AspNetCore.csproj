@@ -5,6 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>Dibs.AspNetCore</RootNamespace>
     <AssemblyName>Dibs.AspNetCore</AssemblyName>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <PackageId>dibs-lock-aspnetcore</PackageId>
     <LangVersion>12.0</LangVersion>
   </PropertyGroup>

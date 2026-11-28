@@ -5,6 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>Dibs.Testing</RootNamespace>
     <AssemblyName>Dibs.Testing</AssemblyName>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <PackageId>dibs-lock-testing</PackageId>
     <LangVersion>12.0</LangVersion>
   </PropertyGroup>

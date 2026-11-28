@@ -34,7 +34,7 @@ check.
 6. **SDK gaps** (M4, M4.5): a published image and prebuilt binaries (linux-x64 only so far), and publishing (written, never run).
 7. **Security left:** an external review; no lockout on guessing a
    secret (accepted risk).
-8. **Before going public:** final registry names, CONTRIBUTING and a code of conduct.
+8. **Before going public:** final registry names (npm becomes `@mstransky/dibs-lock`).
 
 ## To do for you (only you can do these)
 
@@ -55,8 +55,12 @@ Things the agents cannot do: they need an account, a credential, a runner, or a 
   expose `hold`/`status`/`observe`. Options: (a) leave it: the Rust runner already checks the server and each SDK has its
   own tests against a real `dibsd` (recommended); (b) each SDK gets a small raw-socket runner, which tests the fixtures
   and not the SDK; (c) expose a raw `send(op)` in each SDK for tests only. Say which.
-- [ ] **Hot-key fan-out** (a protocol change; see M6). Decide whether to do it before 1.0.
-- [ ] Licence, `CONTRIBUTING.md` and a code of conduct (text that speaks for the project).
+- [x] **Hot-key fan-out: decided 2026-11-28.** Cut the queue list, and push position changes only to waiters inside the cut
+  (default 20). A waiter outside it is told once when it enters the cut and otherwise asks `status`; it shows "20+ ahead".
+  Priority needs no special case: the cut is on the *effective* order (urgency, aging, cut-in), so a waiter that jumps
+  forward into the cut gets its event, and one pushed out of it gets one "you left the top 20". To build in M6 with an ADR,
+  a protocol change in `docs/protocol.md`, the SDK callbacks, and `dibs-bench` before and after.
+- [x] Licence: Apache-2.0 (`LICENSE`, the package manifests, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, drafted 2026-11-28; edit as you like).
 - [ ] An external security review before a public release.
 
 **Done in the SDKs**

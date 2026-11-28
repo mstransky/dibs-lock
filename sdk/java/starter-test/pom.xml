@@ -8,6 +8,12 @@
   <packaging>jar</packaging>
   <name>Dibs Spring Boot test starter</name>
   <description>Add with test scope: the JUnit 5 extension that starts a private dibsd for your tests.</description>
+  <licenses>
+    <license>
+      <name>Apache-2.0</name>
+      <url>https://www.apache.org/licenses/LICENSE-2.0.txt</url>
+    </license>
+  </licenses>
   <dependencies>
     <dependency>
       <groupId>dev.dibs</groupId>

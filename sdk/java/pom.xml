@@ -8,6 +8,12 @@
   <packaging>jar</packaging>
   <name>Dibs client</name>
   <description>Client for Dibs: ownership and a FIFO queue for records edited by people, AI agents and jobs.</description>
+  <licenses>
+    <license>
+      <name>Apache-2.0</name>
+      <url>https://www.apache.org/licenses/LICENSE-2.0.txt</url>
+    </license>
+  </licenses>
   <properties>
     <maven.compiler.release>11</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>

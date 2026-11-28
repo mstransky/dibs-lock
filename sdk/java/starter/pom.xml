@@ -8,6 +8,12 @@
   <packaging>jar</packaging>
   <name>Dibs Spring Boot starter</name>
   <description>One dependency for a Spring Boot app: the client, the filter, the @Held annotation, the optional exposed API and the JPA root-version listener.</description>
+  <licenses>
+    <license>
+      <name>Apache-2.0</name>
+      <url>https://www.apache.org/licenses/LICENSE-2.0.txt</url>
+    </license>
+  </licenses>
   <dependencies>
     <dependency>
       <groupId>dev.dibs</groupId>

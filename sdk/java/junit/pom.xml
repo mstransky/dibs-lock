@@ -8,6 +8,12 @@
   <packaging>jar</packaging>
   <name>Dibs JUnit 5 extension</name>
   <description>Starts a private in-memory dibsd for a JUnit 5 test class and hands tests a client.</description>
+  <licenses>
+    <license>
+      <name>Apache-2.0</name>
+      <url>https://www.apache.org/licenses/LICENSE-2.0.txt</url>
+    </license>
+  </licenses>
   <properties>
     <maven.compiler.release>11</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>

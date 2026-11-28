@@ -4,6 +4,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>Dibs.EntityFrameworkCore</RootNamespace>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <PackageId>dibs-lock-efcore</PackageId>
     <LangVersion>12.0</LangVersion>
   </PropertyGroup>

@@ -77,4 +77,5 @@ of that system's code or data is part of it.
 
 ## License
 
-Apache-2.0 (intended). Private until the author decides otherwise.
+Apache-2.0. See [LICENSE](LICENSE). Anyone may use, change and redistribute it, commercially too, as long as they keep the
+licence text and say what they changed. See [CONTRIBUTING.md](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md).

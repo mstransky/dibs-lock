@@ -8,6 +8,12 @@
   <packaging>jar</packaging>
   <name>Dibs Testcontainers</name>
   <description>A Testcontainers container for dibsd: a private Dibs server per test, in Docker.</description>
+  <licenses>
+    <license>
+      <name>Apache-2.0</name>
+      <url>https://www.apache.org/licenses/LICENSE-2.0.txt</url>
+    </license>
+  </licenses>
   <properties>
     <maven.compiler.release>11</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
