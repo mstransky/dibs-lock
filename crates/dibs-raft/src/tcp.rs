@@ -1,8 +1,10 @@
 //! Node-to-node transport: one JSON line per request and per response over a
 //! persistent TCP connection. Peers are addressed by `Node::addr`.
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::io::Cursor;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use openraft::alias::{LogIdOf, SnapshotMetaOf, SnapshotOf, VoteOf};
@@ -182,26 +184,71 @@ fn secret_matches(line: &str, secret: &str) -> bool {
     diff == 0
 }
 
+/// Which directed links silently drop everything, for tests: a call over a cut link hangs for its timeout and then
+/// fails, as it does when a network is partitioned. Production code never sets one.
+#[derive(Clone, Default)]
+pub struct LinkFaults(Arc<Mutex<BTreeSet<(u64, u64)>>>);
+
+impl LinkFaults {
+    /// Drop what `from` sends to `to` (one direction only).
+    pub fn cut(&self, from: u64, to: u64) {
+        self.0.lock().unwrap().insert((from, to));
+    }
+
+    /// Nodes in different groups cannot reach each other; a node in no group is cut off from all of `all`.
+    pub fn split(&self, all: &[u64], groups: &[&[u64]]) {
+        let group = |n: u64| groups.iter().position(|g| g.contains(&n));
+        let mut cut = self.0.lock().unwrap();
+        cut.clear();
+        for a in all {
+            for b in all {
+                if a != b && (group(*a).is_none() || group(*a) != group(*b)) {
+                    cut.insert((*a, *b));
+                }
+            }
+        }
+    }
+
+    pub fn heal(&self) {
+        self.0.lock().unwrap().clear();
+    }
+
+    fn is_cut(&self, from: u64, to: u64) -> bool {
+        self.0.lock().unwrap().contains(&(from, to))
+    }
+}
+
 /// Opens links to peers; each new connection follows `security`.
 #[derive(Default)]
 pub struct TcpNetwork {
     security: PeerSecurity,
+    faults: Option<(u64, LinkFaults)>,
 }
 
 impl TcpNetwork {
     pub fn new(security: PeerSecurity) -> Self {
-        Self { security }
+        Self {
+            security,
+            faults: None,
+        }
+    }
+
+    /// Make this node's links obey `faults` (node `me` is the sender). For tests.
+    pub fn with_faults(mut self, me: u64, faults: LinkFaults) -> Self {
+        self.faults = Some((me, faults));
+        self
     }
 }
 
 impl RaftNetworkFactory<TypeConfig> for TcpNetwork {
     type Network = TcpLink;
 
-    async fn new_client(&mut self, _target: u64, node: &Node) -> TcpLink {
+    async fn new_client(&mut self, target: u64, node: &Node) -> TcpLink {
         TcpLink {
             addr: node.addr.clone(),
             security: self.security.clone(),
             conn: None,
+            cut: self.faults.clone().map(|(me, f)| (me, target, f)),
         }
     }
 }
@@ -210,6 +257,7 @@ pub struct TcpLink {
     addr: String,
     security: PeerSecurity,
     conn: Option<BufReader<Conn>>,
+    cut: Option<(u64, u64, LinkFaults)>,
 }
 
 impl TcpLink {
@@ -221,6 +269,16 @@ impl TcpLink {
         } else {
             RPC_TIMEOUT
         };
+        if self
+            .cut
+            .as_ref()
+            .is_some_and(|(from, to, f)| f.is_cut(*from, *to))
+        {
+            // A dropped packet is silence, not an error: the caller finds out when its timeout runs out.
+            self.conn = None;
+            tokio::time::sleep(limit).await;
+            return Err(down("timed out"));
+        }
         let r = tokio::time::timeout(limit, self.call_inner(rpc)).await;
         match r {
             Ok(Ok(resp)) => Ok(resp),
