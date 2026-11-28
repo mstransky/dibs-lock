@@ -146,7 +146,7 @@ eval/agent-adoption/run.sh dibs --reference            # must pass
 
 | Date | Release | Arm | Runs | Passed first try | Median turns | Notes |
 |---|---|---|---|---|---|---|
-| 2026-11-28 | 9bd4a31 | `kit` | 3 runs, 2 valid | 2 of 2 | 15, 18 | $0.28–0.30; no Dibs docs, only `dibs init`, `dibs scan` and `dibs lint`. One run was void (a port clash in the harness). In the first valid run the agent could not run lint (a permission pattern in `run.sh`, since fixed); in the second it ran lint and it was clean. Neither run started the app, so the agent never tested it itself |
+| 2026-11-28 | 9bd4a31 | `kit` | 3 runs, 2 valid | 2 of 2 | 15, 18 | $0.28–0.30; no Dibs docs, only `dibs init`, `dibs scan` and `dibs lint`. One run was void (a port clash in the harness; `run.sh` now asks the OS for free ports). In the first valid run the agent could not run lint (a permission pattern in `run.sh`, since fixed); in the second it ran lint and it was clean. Neither run started the app, so the agent never tested it itself |
 | 2026-11-22 | 368ec45 | `dibs`, vanish | 1 | 1 of 1 | 26 | $0.61 |
 | 2026-11-22 | 368ec45 | `lock-column`, vanish | 1 | 1 of 1 | 15 | $0.30 |
 | 2026-11-21 | faab80c | `dibs`, mixed | 1 | 1 of 1 | 31 | $0.59; the agent added an idle limit for abandoned claims unasked |

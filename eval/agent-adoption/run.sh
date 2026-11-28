@@ -16,7 +16,14 @@ if [ "$SCEN" = vanish ]; then APPDIR=app-mixed; PFX=vanish-; TEST=vanish.py; RAR
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 WORK=$(mktemp -d)
-APP_PORT=$((20000 + RANDOM % 10000)); DIBS_PORT=$((30000 + RANDOM % 10000))
+# two free ports in a row for the app instances, one for dibsd (a random pick can hit a port that is in use)
+free_port() { python -c "import socket,sys;n=int(sys.argv[1]);s=[socket.socket() for _ in range(n)]
+for i,k in enumerate(s):
+    k.bind(('127.0.0.1',0))
+print(*[k.getsockname()[1] for k in s])" "$1"; }
+free_pair() { for _ in $(seq 1 20); do set -- $(free_port 1); [ -n "$1" ] || continue
+  python -c "import socket,sys;p=int(sys.argv[1])+1;s=socket.socket();s.bind(('127.0.0.1',p))" "$1" 2>/dev/null && { echo "$1"; return; }; done; echo 20000; }
+APP_PORT=$(free_pair); DIBS_PORT=$(free_port 1)
 export DIBS_SDK="$ROOT/sdk/dotnet" DIBS_DOCS="$ROOT/docs"
 cp -r "$HERE/$APPDIR" "$WORK/app"
 PIDS=()
