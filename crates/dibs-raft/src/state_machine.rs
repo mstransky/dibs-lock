@@ -72,9 +72,9 @@ struct Inner {
     snapshot: Option<Stored>,
 }
 
-/// Called after each applied command, in log order, on every node. It runs with
+/// Called after each applied command, in log order, on every node, with the entry's log index. It runs with
 /// no state-machine lock held.
-pub type Hook = Arc<dyn Fn(&Request, &Response) + Send + Sync>;
+pub type Hook = Arc<dyn Fn(u64, &Request, &Response) + Send + Sync>;
 
 /// Called after a snapshot from the leader replaced this node's state. The
 /// events of the entries it covers were never produced here.
@@ -215,13 +215,13 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
                         let now = req.now.max(inner.last_now);
                         inner.last_now = now;
                         let (reply, events) = inner.engine.apply(req.cmd.clone(), now);
-                        Some((req, Response { reply, events }))
+                        Some((entry.log_id.index, req, Response { reply, events }))
                     }
                 }
             };
-            if let Some((req, resp)) = applied {
+            if let Some((index, req, resp)) = applied {
                 if let Some(hook) = &self.hook {
-                    hook(&req, &resp);
+                    hook(index, &req, &resp);
                 }
                 if let Some(responder) = responder {
                     responder.send(resp);

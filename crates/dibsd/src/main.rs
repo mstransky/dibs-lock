@@ -1273,7 +1273,7 @@ async fn start_cluster(hub: &Arc<Mutex<Hub>>, opts: &Opts) {
     // requester's reply first, then the events to whoever watches.
     let hook = {
         let hub = hub.clone();
-        Arc::new(move |req: &Request, resp: &Response| {
+        Arc::new(move |_index: u64, req: &Request, resp: &Response| {
             let mut h = hub.lock().unwrap();
             h.audit(req.now, Some(&req.cmd), Some(&resp.reply), &resp.events);
             if let Some(o) = req

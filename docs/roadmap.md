@@ -225,8 +225,8 @@ static membership, one tick log entry per 200 ms, and no snapshot streaming
    revert (never two owners at an index); all nodes end in the same state.
    Seeded and repeatable (`DIBS_JEPSEN_SEED=N`, `DIBS_JEPSEN_SECS=N`). Checked
    to have teeth: removing the `max(now, last_now)` rule makes it fail.
-   Not covered: partitions between separate `dibsd` processes (the in-process
-   router stands in), disk faults, and snapshot installs (M6).
+   Snapshots are on (installs are counted). Not covered: partitions between separate `dibsd` processes (the in-process
+   router stands in) and disk faults (the soak covers those).
 
 **Pre-push review of M3** (an independent review found these). Fixed:
 torn journal tail now truncated on open and mid-file damage refused
@@ -250,9 +250,9 @@ connection hears nothing while the leader changes the key.
 
 **Still open from the review (moved to M6, none blocks use):**
 - Stream snapshots in chunks instead of one JSON message.
-- Jepsen with snapshots on (the checker aligns histories by log position, which
-  needs the applied index in the hook), linearizable reads in the history, a
-  stricter owner check, and the no-op-write check.
+- ~~Jepsen with snapshots on.~~ Done: the hook gets the log index, the checker merges histories by index, nodes keep
+  snapshots on disk (`LogsSinceLast(25)`, 5 entries of tail), and the run reports `snapshot installs` (1-4 per seed).
+  Still open: linearizable reads in the history, a stricter owner check, and the no-op-write check.
 - ~~The 20-way load test does not check for simultaneous owners.~~ Done: each worker marks the key it holds (2 ms hold)
   and the test fails if a grant finds it marked.
 

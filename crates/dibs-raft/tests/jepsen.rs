@@ -26,7 +26,10 @@ use dibs_raft::{
 };
 use serde_json::json;
 
-type History = Arc<Mutex<Vec<(Request, Response)>>>;
+/// What one incarnation of a node applied: (log index, request, response). A node that installed a snapshot has a
+/// hole where the snapshot stood in for the entries.
+type Applied = (u64, Request, Response);
+type History = Arc<Mutex<Vec<Applied>>>;
 
 struct Rng(u64);
 
@@ -60,6 +63,9 @@ struct World {
     stats: Mutex<BTreeMap<&'static str, u64>>,
 }
 
+/// Snapshots installed from the leader, over the whole run (a check that the path is exercised).
+static INSTALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 impl World {
     fn count(&self, what: &'static str) {
         *self.stats.lock().unwrap().entry(what).or_default() += 1;
@@ -74,14 +80,22 @@ impl World {
     async fn start_node(&self, id: NodeId, init: bool) {
         let history: History = Default::default();
         let h = history.clone();
-        let sm = StateMachine::new(Config::default()).with_hook(Arc::new(move |req, resp| {
-            h.lock().unwrap().push((req.clone(), resp.clone()));
-        }));
+        let sm = StateMachine::open(Config::default(), &self.dir.join(format!("n{id}")))
+            .unwrap()
+            .with_hook(Arc::new(move |index, req, resp| {
+                h.lock().unwrap().push((index, req.clone(), resp.clone()));
+            }))
+            .with_install_hook(Arc::new(|| {
+                INSTALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }));
         let cfg = openraft::Config {
             heartbeat_interval: 50,
             election_timeout_min: 150,
             election_timeout_max: 300,
-            snapshot_policy: openraft::SnapshotPolicy::Never,
+            // Snapshots on and a short log tail, so a node that was down comes back by installing one.
+            snapshot_policy: openraft::SnapshotPolicy::LogsSinceLast(25),
+            max_in_snapshot_log_to_keep: 5,
+            purge_batch_size: 1,
             ..Default::default()
         };
         let log = LogStore::open(&self.dir.join(format!("n{id}")), false).unwrap();
@@ -313,13 +327,13 @@ async fn settle(w: &World) -> Result<(), String> {
         // A committed write in the current term pushes every node's commit up.
         let _ = propose(w, &mut rng, Request::new(Command::Tick, 0), tag).await;
         tokio::time::sleep(Duration::from_millis(100)).await;
-        let lens: Vec<usize> = {
+        let lens: Vec<u64> = {
             let hs = w.histories.lock().unwrap();
             (1..=3)
                 .map(|id| {
                     hs.iter()
                         .rfind(|(n, _)| *n == id)
-                        .map_or(0, |(_, h)| h.lock().unwrap().len())
+                        .map_or(0, |(_, h)| h.lock().unwrap().last().map_or(0, |e| e.0))
                 })
                 .collect()
         };
@@ -330,30 +344,69 @@ async fn settle(w: &World) -> Result<(), String> {
     Err("nodes did not converge within 30 s of healing".into())
 }
 
+/// Where two JSON values first differ, as a path, with both sides.
+fn first_difference(path: &str, a: &serde_json::Value, b: &serde_json::Value) -> String {
+    use serde_json::Value::{Array, Object};
+    match (a, b) {
+        (Object(x), Object(y)) => {
+            for (k, v) in x {
+                match y.get(k) {
+                    Some(w) if v != w => return first_difference(&format!("{path}/{k}"), v, w),
+                    None => return format!("{path}/{k} (only on the node)"),
+                    _ => {}
+                }
+            }
+            for k in y.keys() {
+                if !x.contains_key(k) {
+                    return format!("{path}/{k} (only in the replay)");
+                }
+            }
+            path.to_string()
+        }
+        (Array(x), Array(y)) if x.len() == y.len() => {
+            for (i, (v, w)) in x.iter().zip(y).enumerate() {
+                if v != w {
+                    return first_difference(&format!("{path}/{i}"), v, w);
+                }
+            }
+            path.to_string()
+        }
+        _ => format!("{path}: node {a} vs replay {b}"),
+    }
+}
+
 fn check(w: &World) -> Result<(), String> {
-    let hs: Vec<(NodeId, Vec<(Request, Response)>)> = w
+    let hs: Vec<(NodeId, Vec<Applied>)> = w
         .histories
         .lock()
         .unwrap()
         .iter()
         .map(|(n, h)| (*n, h.lock().unwrap().clone()))
         .collect();
-    let canonical = hs
-        .iter()
-        .map(|(_, h)| h)
-        .max_by_key(|h| h.len())
-        .cloned()
-        .unwrap_or_default();
-
-    // 1. Every node's history is a prefix of the longest one.
+    // 1. Whatever two nodes applied at the same log index is the same entry with the same result, and each node
+    // applied indexes in rising order. The canonical history is every index any node applied, in order.
+    let mut merged: BTreeMap<u64, (Request, Response)> = BTreeMap::new();
     for (node, h) in &hs {
-        for (i, entry) in h.iter().enumerate() {
-            let c = &canonical[i];
-            if js(&entry.0) != js(&c.0) || js(&entry.1) != js(&c.1) {
-                return Err(format!("node {node} diverges from the others at entry {i}"));
+        let mut prev = 0;
+        for (index, req, resp) in h {
+            if *index <= prev {
+                return Err(format!("node {node} applied index {index} after {prev}"));
+            }
+            prev = *index;
+            match merged.get(index) {
+                Some((r, p)) if js(r) != js(req) || js(p) != js(resp) => {
+                    return Err(format!(
+                        "node {node} diverges from the others at index {index}"
+                    ));
+                }
+                Some(_) => {}
+                None => {
+                    merged.insert(*index, (req.clone(), resp.clone()));
+                }
             }
         }
     }
+    let canonical: Vec<(Request, Response)> = merged.into_values().collect();
 
     // 2. Replay with a fresh engine; check the per-entry invariants.
     let mut engine = Engine::new(Config::default());
@@ -465,8 +518,19 @@ fn check(w: &World) -> Result<(), String> {
 
     // 4. All nodes hold the state the replay produced.
     for (id, sm) in w.sms.lock().unwrap().iter() {
-        if !sm.with_engine(|e| *e == engine) {
-            return Err(format!("node {id} state differs from the replayed state"));
+        // The serialized state, not `==`: derived fields (the next expiry bound) are rebuilt after a restart or a
+        // snapshot install and are allowed to differ.
+        if !sm.with_engine(|e| {
+            serde_json::to_value(e).unwrap() == serde_json::to_value(&engine).unwrap()
+        }) {
+            let (x, y) = (
+                sm.with_engine(|e| serde_json::to_value(e).unwrap()),
+                serde_json::to_value(&engine).unwrap(),
+            );
+            return Err(format!(
+                "node {id} state differs from the replayed state at {}",
+                first_difference("", &x, &y)
+            ));
         }
     }
     Ok(())
@@ -511,6 +575,10 @@ async fn run(seed: u64, secs: u64) -> Result<String, String> {
     w.skew_ms.lock().unwrap().values_mut().for_each(|s| *s = 0);
     settle(&w).await?;
     let result = check(&w);
+    w.stats.lock().unwrap().insert(
+        "snapshot installs",
+        INSTALLS.swap(0, std::sync::atomic::Ordering::Relaxed),
+    );
     let summary = format!("{:?}", w.stats.lock().unwrap());
     for (_, r) in w.alive() {
         let _ = r.shutdown().await;
