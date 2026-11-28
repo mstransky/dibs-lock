@@ -98,5 +98,6 @@ Peer connections that go quiet are closed after 60 s, and a peer that stops
 reading its answers is cut off after 2 s. A node that dies without closing its
 connection (power loss, a dropped route) therefore leaves nothing behind on the
 others; when it returns it reconnects.
-A peer message may be up to 256 MiB (a snapshot is one message) and the shared-secret
-line 4 KiB; a longer line closes the connection.
+A peer message may be up to 4 MiB (a snapshot goes in chunks of 256 KiB, hex encoded, and the
+receiver gathers up to 4 GiB of them) and the shared-secret line 4 KiB; a longer line closes
+the connection.

@@ -249,7 +249,10 @@ reads after `unavailable`; `ha-redirect` now checks that the refused follower
 connection hears nothing while the leader changes the key.
 
 **Still open from the review (moved to M6, none blocks use):**
-- Stream snapshots in chunks instead of one JSON message.
+- ~~Stream snapshots in chunks instead of one JSON message.~~ Done: 256 KiB chunks (hex, since a JSON number array was
+  3-4x the size and would have hit the old 256 MiB cap at about 70 MB of state), peer messages capped at 4 MiB, one
+  gathering buffer per connection (`a_snapshot_many_times_the_size_of_a_message_arrives_in_chunks`). The receiver still
+  holds the whole snapshot in memory; writing chunks straight to disk is not done.
 - ~~Jepsen with snapshots on.~~ Done: the hook gets the log index, the checker merges histories by index, nodes keep
   snapshots on disk (`LogsSinceLast(25)`, 5 entries of tail), and the run reports `snapshot installs` (1-4 per seed).
   Still open: linearizable reads in the history, a stricter owner check, and the no-op-write check.

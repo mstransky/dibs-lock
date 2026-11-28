@@ -69,3 +69,46 @@ fn a_follower_that_fell_behind_the_purged_log_installs_a_snapshot() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A snapshot of a few megabytes does not fit one peer message, so it has to arrive in pieces.
+#[test]
+fn a_snapshot_many_times_the_size_of_a_message_arrives_in_chunks() {
+    let (mut nodes, dir) = cluster("big");
+    for n in nodes.iter_mut() {
+        n.start();
+    }
+    let lead = leader(&nodes, Duration::from_secs(30));
+    let behind = (lead + 1) % 3;
+    nodes[behind].stop();
+
+    // 300 claims whose actor name is long: the snapshot is well over one 256 KiB chunk.
+    let pad = "x".repeat(8_000);
+    let mut last = json!(null);
+    for i in 0..300 {
+        let actor = json!({"id": format!("{i}-{pad}"), "kind": "code"});
+        last = nodes[lead]
+            .call(json!({"id":1,"op":"acquire","key":format!("k{i}"),"actor":actor,"window_ms":600000}))
+            .expect("acquire");
+        assert_eq!(last["result"], "owner", "{last}");
+    }
+
+    nodes[behind].start();
+    let end = Instant::now() + Duration::from_secs(60);
+    loop {
+        let n = &nodes[behind];
+        let installed = n.metric("dibs_raft_snapshots_installed_total").unwrap_or(0);
+        let owner = n
+            .call(json!({"id":1,"op":"status","key":"k299"}))
+            .and_then(|r| r["record"]["owner"]["token"].as_u64());
+        if installed >= 1 && owner == last["token"].as_u64() {
+            break;
+        }
+        assert!(
+            Instant::now() < end,
+            "node {} after 60 s: installed {installed}, owner of `k299` {owner:?}",
+            n.id
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

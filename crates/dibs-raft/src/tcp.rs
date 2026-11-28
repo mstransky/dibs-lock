@@ -48,14 +48,18 @@ impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + Sync> Io f
 type Conn = Box<dyn Io>;
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(2);
-/// A snapshot is the whole state in one message, so it gets longer.
+/// A snapshot chunk is large, so it gets longer.
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(30);
 /// A peer connection that sends nothing for this long is closed. A peer that is gone without a FIN (power loss, a
 /// dropped route) would otherwise hold a task and a socket for ever; a live peer reconnects on its next call.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
-/// The longest message a peer may send: a snapshot is the whole state in one line, so this is generous, but it is a
-/// bound. The shared-secret line is held to `MAX_AUTH_LINE`.
-const MAX_MESSAGE: usize = 256 << 20;
+/// The longest message a peer may send. A snapshot travels in chunks of `CHUNK` bytes (twice that as hex), so this is
+/// generous. The shared-secret line is held to `MAX_AUTH_LINE`.
+const MAX_MESSAGE: usize = 4 << 20;
+/// Raw snapshot bytes per message.
+const CHUNK: usize = 256 << 10;
+/// The most a receiver will gather for one snapshot before it gives up on it.
+const MAX_SNAPSHOT: usize = 4 << 30;
 const MAX_AUTH_LINE: usize = 4096;
 
 /// One line of at most `max` bytes (without the newline), or `None` at end of input. A longer line is an error and
@@ -90,11 +94,40 @@ enum Rpc {
     Append(AppendEntriesRequest<TypeConfig>),
     Vote(VoteRequest<TypeConfig>),
     PreVote(VoteRequest<TypeConfig>),
-    Snapshot {
+    /// One piece of a snapshot, in order on one connection; `offset` is where it starts and `last` ends the snapshot.
+    SnapshotChunk {
         vote: VoteOf<TypeConfig>,
         meta: SnapshotMetaOf<TypeConfig>,
-        data: Vec<u8>,
+        offset: u64,
+        last: bool,
+        /// Hex of the bytes (a JSON array of numbers would be 3-4 times larger).
+        data: String,
     },
+}
+
+fn to_hex(b: &[u8]) -> String {
+    const D: &[u8; 16] = b"0123456789abcdef";
+    let mut s = String::with_capacity(b.len() * 2);
+    for x in b {
+        s.push(D[(x >> 4) as usize] as char);
+        s.push(D[(x & 15) as usize] as char);
+    }
+    s
+}
+
+fn from_hex(s: &str) -> Option<Vec<u8>> {
+    let d = |c: u8| match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        _ => None,
+    };
+    let b = s.as_bytes();
+    if !b.len().is_multiple_of(2) {
+        return None;
+    }
+    b.chunks(2)
+        .map(|p| Some(d(p[0])? << 4 | d(p[1])?))
+        .collect()
 }
 
 #[derive(Serialize, Deserialize)]
@@ -102,6 +135,8 @@ enum Resp {
     Append(Result<Option<LogIdOf<TypeConfig>>, StreamAppendError<TypeConfig>>),
     Vote(VoteResponse<TypeConfig>),
     Snapshot(SnapshotResponse<TypeConfig>),
+    /// A snapshot chunk was taken; more follow.
+    Chunk,
     Err(String),
 }
 
@@ -153,11 +188,13 @@ pub async fn serve_peers_with(
                     return;
                 }
             }
+            // The snapshot being gathered on this connection.
+            let mut partial: Vec<u8> = Vec::new();
             while let Ok(Ok(Some(line))) =
                 tokio::time::timeout(idle, read_capped(&mut lines, max_message)).await
             {
                 let resp = match serde_json::from_str::<Rpc>(&line) {
-                    Ok(rpc) => handle(&raft, rpc).await,
+                    Ok(rpc) => handle(&raft, rpc, &mut partial).await,
                     Err(e) => Resp::Err(e.to_string()),
                 };
                 let Ok(mut out) = serde_json::to_vec(&resp) else {
@@ -176,7 +213,7 @@ pub async fn serve_peers_with(
     }
 }
 
-async fn handle(raft: &Raft, rpc: Rpc) -> Resp {
+async fn handle(raft: &Raft, rpc: Rpc, partial: &mut Vec<u8>) -> Resp {
     match rpc {
         Rpc::Append(r) => match raft.append_entries(r).await {
             Ok(x) => Resp::Append(x.map_err(|e| match e {
@@ -193,10 +230,28 @@ async fn handle(raft: &Raft, rpc: Rpc) -> Resp {
             Ok(x) => Resp::Vote(x),
             Err(e) => Resp::Err(e.to_string()),
         },
-        Rpc::Snapshot { vote, meta, data } => {
+        Rpc::SnapshotChunk {
+            vote,
+            meta,
+            offset,
+            last,
+            data,
+        } => {
+            let Some(bytes) = from_hex(&data) else {
+                partial.clear();
+                return Resp::Err("bad snapshot chunk".into());
+            };
+            if offset != partial.len() as u64 || partial.len() + bytes.len() > MAX_SNAPSHOT {
+                partial.clear();
+                return Resp::Err("snapshot chunk out of order or too large".into());
+            }
+            partial.extend_from_slice(&bytes);
+            if !last {
+                return Resp::Chunk;
+            }
             let snapshot = SnapshotOf::<TypeConfig, Cursor<Vec<u8>>> {
                 meta,
-                snapshot: Cursor::new(data),
+                snapshot: Cursor::new(std::mem::take(partial)),
             };
             match raft.install_full_snapshot(vote, snapshot).await {
                 Ok(x) => Resp::Snapshot(x),
@@ -300,7 +355,7 @@ impl TcpLink {
     /// One request, one response. Any failure drops the connection so the next
     /// call reconnects.
     async fn call(&mut self, rpc: &Rpc) -> Result<Resp, Unreachable<TypeConfig>> {
-        let limit = if matches!(rpc, Rpc::Snapshot { .. }) {
+        let limit = if matches!(rpc, Rpc::SnapshotChunk { .. }) {
             SNAPSHOT_TIMEOUT
         } else {
             RPC_TIMEOUT
@@ -411,15 +466,38 @@ impl RaftNetworkV2<TypeConfig> for TcpLink {
         _cancel: impl Future<Output = ReplicationClosed> + OptionalSend + 'static,
         _option: RPCOption,
     ) -> Result<SnapshotResponse<TypeConfig>, StreamingError<TypeConfig>> {
-        let rpc = Rpc::Snapshot {
-            vote,
-            meta: snapshot.meta,
-            data: snapshot.snapshot.into_inner(),
-        };
-        match self.call(&rpc).await? {
-            Resp::Snapshot(x) => Ok(x),
-            Resp::Err(e) => Err(StreamingError::Unreachable(down(e))),
-            _ => Err(StreamingError::Unreachable(down("unexpected response"))),
+        let data = snapshot.snapshot.into_inner();
+        let mut offset = 0;
+        loop {
+            let end = (offset + CHUNK).min(data.len());
+            let last = end == data.len();
+            let rpc = Rpc::SnapshotChunk {
+                vote,
+                meta: snapshot.meta.clone(),
+                offset: offset as u64,
+                last,
+                data: to_hex(&data[offset..end]),
+            };
+            match self.call(&rpc).await? {
+                Resp::Chunk if !last => offset = end,
+                Resp::Snapshot(x) if last => return Ok(x),
+                Resp::Err(e) => return Err(StreamingError::Unreachable(down(e))),
+                _ => return Err(StreamingError::Unreachable(down("unexpected response"))),
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hex_round_trips_every_byte() {
+        let all: Vec<u8> = (0..=255).collect();
+        assert_eq!(from_hex(&to_hex(&all)).unwrap(), all);
+        assert_eq!(from_hex("").unwrap(), Vec::<u8>::new());
+        assert!(from_hex("abc").is_none());
+        assert!(from_hex("zz").is_none());
     }
 }
