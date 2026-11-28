@@ -135,7 +135,9 @@ fn render_metrics(hub: &Hub) -> String {
     let m = &hub.metrics;
     let (mut keys, mut owned, mut waiting, mut deepest, mut viewers, mut unacked) =
         (0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+    let (mut cutin_max, mut cutin_spent_keys) = (0u64, 0u64);
     hub.read(|e| {
+        let cap = e.config.cutin_cap_ms;
         for (_, r) in e.records() {
             keys += 1;
             owned += r.owner.is_some() as u64;
@@ -143,6 +145,8 @@ fn render_metrics(hub: &Hub) -> String {
             waiting += r.queue.len() as u64;
             deepest = deepest.max(r.queue.len() as u64);
             viewers += r.viewers.len() as u64;
+            cutin_max = cutin_max.max(r.cutin_spent_ms);
+            cutin_spent_keys += (r.cutin_spent_ms >= cap) as u64;
         }
     });
     let g = |a: &AtomicU64| a.load(Relaxed);
@@ -170,6 +174,18 @@ fn render_metrics(hub: &Hub) -> String {
         deepest,
     );
     gauge(&mut o, "viewers", "Read-presence claims.", viewers);
+    gauge(
+        &mut o,
+        "cutin_spent_ms_max",
+        "The most time any key has spent on cut-in grants since its cut-in budget last reset.",
+        cutin_max,
+    );
+    gauge(
+        &mut o,
+        "cutin_budget_spent_keys",
+        "Keys whose cut-in budget is used up (short waiters no longer jump the line there).",
+        cutin_spent_keys,
+    );
     gauge(
         &mut o,
         "connections",

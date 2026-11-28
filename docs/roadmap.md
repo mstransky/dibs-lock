@@ -27,7 +27,7 @@ check.
 3. **Performance work not done:** a real-network bench (2,000 clients measured), snapshot pauses, the baseline from a fixed runner (M6).
 4. **Stress and chaos** (M6): a days-long run (kills, fault injection, partitions, slow disks, reconnect storms, clock
    steps and the reply model are done).
-5. **Operate** (M5): more metrics (cut-in time per key, fail-closed time, cluster snapshot age, version-conflict
+5. **Operate** (M5): more metrics (~~cut-in time per key~~ done as `cutin_spent_ms_max` and `cutin_budget_spent_keys`, fail-closed time, cluster snapshot age, version-conflict
    rate), a Grafana dashboard and alert rules, Windows Service mode, systemd unit and Helm chart, aarch64 and Windows
    release builds.
 6. **SDK gaps** (M4, M4.5): a published image and prebuilt binaries (linux-x64 only so far), and publishing (written, never run).

@@ -160,6 +160,8 @@ With `--dev --admin-listen 127.0.0.1:0` the second stdout line is
 
 Metrics, all prefixed `dibs_`: gauges `active_keys`, `owned_keys`,
 `unacknowledged_owners`, `queue_depth`, `queue_depth_max`, `viewers`,
+`cutin_spent_ms_max` (the most any key has spent on cut-in grants since its budget last reset) and
+`cutin_budget_spent_keys` (keys whose cut-in budget is used up; both are computed when scraped),
 `connections`, `uptime_seconds`, `tick_lag_ms` (how late the last expiry tick ran),
 `tick_lag_max_ms`, and with `--data` `snapshot_age_seconds` and
 `snapshot_duration_ms` (after the first successful snapshot); counters `requests_total`, `slow_readers_closed_total`, `connections_refused_total`, `rate_limited_total`, `tls_reloads_total`, `tls_reload_failures_total`, `grants_total`,

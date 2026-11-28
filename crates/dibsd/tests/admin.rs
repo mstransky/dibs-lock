@@ -121,6 +121,8 @@ fn metrics_follow_the_queue() {
     assert_eq!(sample(&m, "dibs_queue_depth"), 2);
     assert_eq!(sample(&m, "dibs_queue_depth_max"), 2);
     assert_eq!(sample(&m, "dibs_owned_keys"), 1);
+    assert_eq!(sample(&m, "dibs_cutin_spent_ms_max"), 0);
+    assert_eq!(sample(&m, "dibs_cutin_budget_spent_keys"), 0);
     assert_eq!(sample(&m, "dibs_connections"), 3);
 
     let (code, keys) = http(&s.admin, "GET", "/debug/keys");
