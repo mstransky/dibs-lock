@@ -43,6 +43,7 @@ rust-windows:
   needs: []
   tags: [saas-windows-medium-amd64]
   allow_failure: true
+  when: manual   # GitLab's Windows runner costs shared minutes; start it by hand (a self-hosted Windows runner could run it always)
   variables:
     CARGO_HOME: "$CI_PROJECT_DIR\\.cargo"
   script:

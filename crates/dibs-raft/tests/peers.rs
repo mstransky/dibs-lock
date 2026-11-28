@@ -277,9 +277,12 @@ async fn the_secret_line_is_held_to_a_few_kilobytes() {
         Duration::from_secs(60),
         1 << 30,
     ));
+    // The server reads at most `MAX_AUTH_LINE` and hangs up. What the client counts is what the kernel's socket
+    // buffers took before the reset came back, which is a few MiB on Linux, so the bound is the same 16 MiB as above:
+    // a server that read without a limit would take all 64 MiB.
     let sent = endless_line(addr, b"", 64 << 20).await;
     assert!(
-        sent.is_some_and(|n| n < 1 << 20),
+        sent.is_some_and(|n| n < 16 << 20),
         "the server took {sent:?} bytes before the secret"
     );
 }
