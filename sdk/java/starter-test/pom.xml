@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>dev.dibs</groupId>
+  <artifactId>dibs-spring-boot-starter-test</artifactId>
+  <version>0.1.0</version>
+  <packaging>pom</packaging>
+  <name>Dibs Spring Boot test starter</name>
+  <description>Add with test scope: the JUnit 5 extension that starts a private dibsd for your tests.</description>
+  <dependencies>
+    <dependency>
+      <groupId>dev.dibs</groupId>
+      <artifactId>dibs-junit</artifactId>
+      <version>0.1.0</version>
+    </dependency>
+  </dependencies>
+</project>

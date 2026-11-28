@@ -83,6 +83,8 @@ java-sdk:
     - (cd spring && mvn -B test)
     - (cd junit && mvn -B test)
     - (cd jpa && mvn -B test)
+    - (cd starter && mvn -B -q install)
+    - (cd starter-test && mvn -B -q install)
     - cd ../../examples/notes-sidecar-java
     - javac -d out ../../sdk/java/src/main/java/dev/dibs/*.java NotesServer.java NotesServerTest.java
     - java -cp out NotesServerTest

@@ -6,6 +6,7 @@ import dev.dibs.DibsApi;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import org.springframework.beans.factory.config.BeanDefinition;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -14,6 +15,7 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Role;
 
 /**
  * Switched on by {@code dibs.endpoint}. Everything else is optional:
@@ -84,6 +86,14 @@ public class DibsAutoConfiguration {
         FilterRegistrationBean<DibsFilter> reg = new FilterRegistrationBean<>(f);
         reg.addUrlPatterns("/*");
         return reg;
+    }
+
+    /** Makes {@link Held} work on any Spring bean (the auto-proxy creator picks the advisor up). */
+    @Bean
+    @Role(BeanDefinition.ROLE_INFRASTRUCTURE)
+    @ConditionalOnMissingBean
+    public HeldAdvisor heldAdvisor(Dibs dibs) {
+        return new HeldAdvisor(dibs);
     }
 
     @Bean(destroyMethod = "close")

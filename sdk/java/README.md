@@ -15,6 +15,31 @@ Order saved = dibs.guard("order/" + id, () -> repo.save(order, expectedVersion))
 The caller waits in line if someone else has the order, the hold is kept alive while the lambda
 runs, and it is released when it returns or throws. `guard(key, Runnable)` works too.
 
+## Guard a service method: `@Held`
+
+```java
+@Service
+class NoteService {
+    @Held("note/{id}")                       // {id} is the parameter of that name; {note.id} reads a property
+    public void rename(long id, String title) { ... }
+}
+```
+
+The record is held while the method runs and freed when it returns or throws. Another actor holds it and
+`queue = false`: the call throws `DibsException.Busy`; Dibs cannot be reached: `DibsException.Unavailable` (fail
+closed). Call it from another bean (it works through a Spring proxy, like `@Transactional`) and compile with
+`-parameters`. Inside the method `HeldLease.current()` is the lease, for `report(version, fields)`.
+
+## One dependency for Spring Boot
+
+```xml
+<dependency><groupId>dev.dibs</groupId><artifactId>dibs-spring-boot-starter</artifactId><version>0.1.0</version></dependency>
+<dependency><groupId>dev.dibs</groupId><artifactId>dibs-spring-boot-starter-test</artifactId><version>0.1.0</version><scope>test</scope></dependency>
+```
+
+The first brings the client, the filter, `@Held`, the optional exposed API and the JPA root-version listener; the
+second the JUnit 5 extension that starts a private `dibsd`. Set `dibs.endpoint` and everything is on.
+
 ## Guard a block
 
 ```java
