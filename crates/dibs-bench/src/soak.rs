@@ -143,7 +143,6 @@ fn worker(addrs: &[String], sh: &Shared, i: usize, keys: usize) {
         } else {
             format!("soak/{slot}")
         };
-        let mut held: Option<u64> = None;
         let mut cycle = || -> std::io::Result<()> {
             let r =
                 c.req(json!({"op":"acquire","key":key,"actor":actor,"window_ms":2000,"wait":hot}))?;
@@ -157,7 +156,6 @@ fn worker(addrs: &[String], sh: &Shared, i: usize, keys: usize) {
                 }
                 _ => return Ok(()), // busy, rate limited, ...
             };
-            held = Some(token);
             if sh.holder[slot].swap(token, Relaxed) != 0 {
                 eprintln!("VIOLATION: two owners of {key} (token {token})");
                 sh.violations.fetch_add(1, Relaxed);
@@ -171,15 +169,11 @@ fn worker(addrs: &[String], sh: &Shared, i: usize, keys: usize) {
             }
             std::thread::sleep(Duration::from_millis(rng(&mut seed) % 4));
             let _ = sh.holder[slot].compare_exchange(token, 0, Relaxed, Relaxed);
-            held = None;
             c.req(json!({"op":"release","key":key,"token":token}))?;
             sh.cycles.fetch_add(1, Relaxed);
             Ok(())
         };
         if cycle().is_err() {
-            if let Some(t) = held {
-                let _ = sh.holder[slot].compare_exchange(t, 0, Relaxed, Relaxed);
-            }
             conn = None;
             sh.reconnects.fetch_add(1, Relaxed);
             std::thread::sleep(Duration::from_millis(20));
