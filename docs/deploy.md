@@ -84,3 +84,13 @@ Until service mode lands, run it under any service wrapper.
 Run 3 nodes (tolerates 1 failure) or 5 (tolerates 2), each with its own
 local data directory. Keep all nodes on the same OS family and version.
 Clients get the full endpoint list.
+
+A node whose disk fails (full, read-only, fsync error) does not stay up half
+working: it writes a message to stderr and exits with code 2, and the other
+nodes elect a leader and go on. Run it under a supervisor (systemd
+`Restart=on-failure`, the Windows Service recovery actions, the container
+restart policy); on start it drops a torn last record from the journal. Free
+the disk first, or it will stop again. A single node (`--data` without
+`--peers`) that cannot write its snapshot counts `dibs_snapshot_failures_total`,
+keeps the last good snapshot, retries on the next interval and keeps serving;
+alert on that counter.

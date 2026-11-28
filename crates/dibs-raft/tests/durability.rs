@@ -5,7 +5,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dibs_core::{Actor, ActorKind, Command, Config, Reply, Urgency, WorkClass};
-use dibs_raft::{LogStore, NetworkFactory, Node as Member, Raft, Request, Router, StateMachine};
+use dibs_raft::{
+    Fault, LogStore, NetworkFactory, Node as Member, Raft, Request, Router, StateMachine,
+};
 
 fn acquire(key: &str, who: &str) -> Command {
     Command::Acquire {
@@ -294,4 +296,123 @@ async fn a_journal_cut_at_every_byte_opens_cleanly() {
     }
     let _ = std::fs::remove_dir_all(&work);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Boot one node on `dir` and keep a handle on its log store, to fail the disk under it.
+async fn boot_with_store(dir: &std::path::Path, init: bool) -> (Raft, StateMachine, LogStore) {
+    let sm = StateMachine::new(Config::default());
+    let cfg = openraft::Config {
+        heartbeat_interval: 50,
+        election_timeout_min: 150,
+        election_timeout_max: 300,
+        ..Default::default()
+    };
+    let store = LogStore::open(dir, true).unwrap();
+    let raft = Raft::new(
+        1,
+        Arc::new(cfg.validate().unwrap()),
+        NetworkFactory::new(1, Router::default()),
+        store.clone(),
+        sm.clone(),
+    )
+    .await
+    .unwrap();
+    if init {
+        raft.initialize(
+            [(1, Member::new("n1", ""))]
+                .into_iter()
+                .collect::<std::collections::BTreeMap<_, _>>(),
+        )
+        .await
+        .unwrap();
+    }
+    for _ in 0..100 {
+        if raft.current_leader().await == Some(1) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    (raft, sm, store)
+}
+
+async fn owner_of(sm: &StateMachine, key: &str) -> Option<String> {
+    let key = key.to_string();
+    sm.read(move |e| {
+        e.status(&key)
+            .and_then(|r| r.owner.as_ref().map(|c| c.actor.id.clone()))
+    })
+    .await
+}
+
+/// A disk that fails must never turn into an acknowledgement: the write that hit it is not acknowledged, the node
+/// stops taking writes (nothing is glued after a torn record), and the journal opens again with everything that
+/// was acknowledged and nothing the failed write left half done.
+async fn failing_disk_is_never_acknowledged(fault: Fault, after_bytes: usize) {
+    let tag = format!("{fault:?}").replace([' ', '{', '}', ':'], "");
+    let dir = std::env::temp_dir().join(format!(
+        "dibs-raft-fault-{tag}-{after_bytes}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let (raft, _sm, store) = boot_with_store(&dir, true).await;
+    for (k, who) in [("a", "alice"), ("b", "bob")] {
+        let r = raft
+            .client_write(Request::new(acquire(k, who), 100))
+            .await
+            .unwrap();
+        assert!(matches!(r.data.reply, Reply::Owner { .. }));
+    }
+    store.inject(Some(fault)).await;
+    let failed = tokio::time::timeout(
+        Duration::from_secs(5),
+        raft.client_write(Request::new(acquire("c", "carol"), 200)),
+    )
+    .await;
+    assert!(
+        !matches!(failed, Ok(Ok(_))),
+        "a write that hit a failing disk was acknowledged: {failed:?}"
+    );
+    // The node does not carry on writing after the failure, even if the disk came back.
+    store.inject(None).await;
+    let later = tokio::time::timeout(
+        Duration::from_secs(5),
+        raft.client_write(Request::new(acquire("d", "dave"), 300)),
+    )
+    .await;
+    assert!(
+        !matches!(later, Ok(Ok(_))),
+        "the node kept taking writes after a storage error: {later:?}"
+    );
+    drop(raft);
+    drop(store);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    // After a restart: the acknowledged claims are there, the unacknowledged one is not, and writing works again.
+    let (raft, sm, _store) = boot_with_store(&dir, false).await;
+    assert_eq!(owner_of(&sm, "a").await.as_deref(), Some("alice"));
+    assert_eq!(owner_of(&sm, "b").await.as_deref(), Some("bob"));
+    assert_eq!(owner_of(&sm, "d").await, None);
+    let r = raft
+        .client_write(Request::new(acquire("e", "eve"), 400))
+        .await
+        .unwrap();
+    assert!(matches!(r.data.reply, Reply::Owner { .. }));
+    raft.shutdown().await.unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_full_disk_before_any_byte_is_not_acknowledged() {
+    failing_disk_is_never_acknowledged(Fault::DiskFull { after_bytes: 0 }, 0).await;
+}
+
+#[tokio::test]
+async fn a_full_disk_in_the_middle_of_a_record_is_not_acknowledged() {
+    failing_disk_is_never_acknowledged(Fault::DiskFull { after_bytes: 40 }, 40).await;
+}
+
+#[tokio::test]
+async fn a_failed_fsync_is_not_acknowledged() {
+    failing_disk_is_never_acknowledged(Fault::SyncFails, 0).await;
 }

@@ -11,7 +11,7 @@ fn dibsd() -> PathBuf {
     }
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let st = Command::new(cargo)
-        .args(["build", "-p", "dibsd"])
+        .args(["build", "-p", "dibsd", "--features", "fault-injection"])
         .status()
         .expect("run cargo build -p dibsd");
     assert!(st.success(), "cargo build -p dibsd failed");

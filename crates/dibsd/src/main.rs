@@ -1107,6 +1107,38 @@ fn sync_policies(engine: &mut Engine, file: BTreeMap<String, Policy>) {
     }
 }
 
+/// Raft stops itself when its storage fails (a full disk, a failed fsync). A node that stays up in that state would
+/// keep answering `ping` and `/healthz` while taking no writes, so exit instead: a supervisor restarts it, the journal
+/// drops a torn tail on open, and the cluster carries on with the other nodes meanwhile.
+async fn stop_when_raft_stops(raft: Raft) {
+    loop {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        if raft.metrics().borrow_watched().state == dibs_raft::openraft::ServerState::Shutdown {
+            eprintln!("dibsd: the Raft node stopped (storage error?); exiting");
+            std::process::exit(2);
+        }
+    }
+}
+
+/// Test builds only: a file `fault` in the data directory holding `full` or `sync` makes the journal's disk fail
+/// that way; removing it heals the disk.
+#[cfg(feature = "fault-injection")]
+async fn fault_watch(log: dibs_raft::LogStore, dir: PathBuf) {
+    use dibs_raft::Fault;
+    loop {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let fault = match std::fs::read_to_string(dir.join("fault"))
+            .as_deref()
+            .map(str::trim)
+        {
+            Ok("full") => Some(Fault::DiskFull { after_bytes: 40 }),
+            Ok("sync") => Some(Fault::SyncFails),
+            _ => None,
+        };
+        log.inject(fault).await;
+    }
+}
+
 /// Start this node's part of a cluster: the Raft node, the peer listener, the
 /// proposal pipe and the leader's ticker. Returns once the node is running.
 async fn start_cluster(hub: &Arc<Mutex<Hub>>, opts: &Opts) {
@@ -1169,6 +1201,8 @@ async fn start_cluster(hub: &Arc<Mutex<Hub>>, opts: &Opts) {
         .with_hook(hook)
         .with_install_hook(on_install);
     let log = LogStore::open(&dir, !opts.no_flush).expect("open raft log");
+    #[cfg(feature = "fault-injection")]
+    tokio::spawn(fault_watch(log.clone(), dir.clone()));
     let cfg = dibs_raft::openraft::Config {
         heartbeat_interval: 100,
         election_timeout_min: 400,
@@ -1202,6 +1236,7 @@ async fn start_cluster(hub: &Arc<Mutex<Hub>>, opts: &Opts) {
         opts.peers.len() == 1,
         rx,
     ));
+    tokio::spawn(stop_when_raft_stops(raft.clone()));
 
     let peer_addr = &opts.peers[&me].addr;
     let listener = TcpListener::bind(peer_addr)

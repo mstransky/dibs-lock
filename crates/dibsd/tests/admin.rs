@@ -303,3 +303,83 @@ fn metrics_report_snapshots_and_tick_lag() {
     drop(s);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A snapshot write that fails (here: the temporary file cannot be created) is counted, leaves the last good
+/// snapshot as it was, and does not stop the server; the next write that can succeed does.
+#[test]
+fn a_failed_snapshot_write_is_counted_and_keeps_the_old_snapshot() {
+    let dir = std::env::temp_dir().join(format!("dibs-admin-snapfail-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dibsd"))
+        .args(["--listen", "127.0.0.1:0", "--snapshot-ms", "50", "--data"])
+        .arg(&dir)
+        .args(["--admin-listen", "127.0.0.1:0"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("start dibsd");
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    out.read_line(&mut line).unwrap();
+    let client = line
+        .trim()
+        .strip_prefix("dibsd: listening on ")
+        .unwrap()
+        .to_string();
+    line.clear();
+    out.read_line(&mut line).unwrap();
+    let admin = line
+        .trim()
+        .strip_prefix("dibsd: admin listening on ")
+        .unwrap()
+        .to_string();
+    let s = Server {
+        child,
+        client: client.clone(),
+        admin,
+    };
+    let wait = |what: &str, ok: &dyn Fn(&str) -> bool| {
+        let start = std::time::Instant::now();
+        loop {
+            let (_, m) = http(&s.admin, "GET", "/metrics");
+            if ok(&m) {
+                return m;
+            }
+            assert!(start.elapsed().as_secs() < 10, "{what}:\n{m}");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    };
+
+    let mut a = Client::new(&client);
+    assert_eq!(a.call(&acquire(1, "alice"))["result"], "owner");
+    wait("no first snapshot", &|m| {
+        m.contains("dibs_snapshot_age_seconds")
+    });
+    let good = std::fs::read(dir.join("dibs.snapshot.json")).unwrap();
+
+    // A directory where the temporary file goes: creating it fails, as a full or read-only disk would.
+    std::fs::create_dir(dir.join("dibs.snapshot.json.tmp")).unwrap();
+    assert_eq!(a.call(&acquire(2, "bob"))["result"], "queued");
+    wait("no failure counted", &|m| {
+        sample(m, "dibs_snapshot_failures_total") >= 1
+    });
+    assert_eq!(std::fs::read(dir.join("dibs.snapshot.json")).unwrap(), good);
+    assert_eq!(http(&s.admin, "GET", "/healthz").0, 200);
+    assert_eq!(
+        a.call(&acquire(3, "carol"))["result"],
+        "queued",
+        "still serving"
+    );
+
+    // The disk is fine again: the pending change is written.
+    std::fs::remove_dir(dir.join("dibs.snapshot.json.tmp")).unwrap();
+    let start = std::time::Instant::now();
+    while std::fs::read(dir.join("dibs.snapshot.json")).unwrap() == good {
+        assert!(
+            start.elapsed().as_secs() < 10,
+            "no snapshot after the disk healed"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}

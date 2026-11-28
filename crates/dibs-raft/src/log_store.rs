@@ -55,10 +55,20 @@ pub(crate) fn sync_dir(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// A failing disk, for tests: production code never sets one.
+#[derive(Clone, Copy, Debug)]
+pub enum Fault {
+    /// The next write puts only this many bytes on disk and then reports a full disk.
+    DiskFull { after_bytes: usize },
+    /// Writes reach the file but the fsync after them fails.
+    SyncFails,
+}
+
 struct Journal {
     file: File,
     flush: bool,
     path: PathBuf,
+    fault: Option<Fault>,
 }
 
 impl Journal {
@@ -68,8 +78,18 @@ impl Journal {
             serde_json::to_writer(&mut buf, r).map_err(io::Error::other)?;
             buf.push(b'\n');
         }
+        if let Some(Fault::DiskFull { after_bytes }) = self.fault {
+            self.file.write_all(&buf[..after_bytes.min(buf.len())])?;
+            return Err(io::Error::new(
+                io::ErrorKind::StorageFull,
+                "no space left on device",
+            ));
+        }
         self.file.write_all(&buf)?;
         if sync && self.flush {
+            if let Some(Fault::SyncFails) = self.fault {
+                return Err(io::Error::other("fsync failed"));
+            }
             self.file.sync_data()?;
         }
         Ok(())
@@ -77,6 +97,13 @@ impl Journal {
 }
 
 impl LogStore {
+    /// Make the journal's disk fail from now on (`None` heals it). For tests.
+    pub async fn inject(&self, fault: Option<Fault>) {
+        if let Some(j) = &mut self.inner.lock().await.journal {
+            j.fault = fault;
+        }
+    }
+
     /// Open (or create) the journal in `dir` and replay it.
     pub fn open(dir: &Path, flush: bool) -> io::Result<Self> {
         std::fs::create_dir_all(dir)?;
@@ -120,7 +147,12 @@ impl LogStore {
             }
         }
         let file = OpenOptions::new().create(true).append(true).open(&path)?;
-        inner.journal = Some(Journal { file, flush, path });
+        inner.journal = Some(Journal {
+            file,
+            flush,
+            path,
+            fault: None,
+        });
         Ok(Self {
             inner: Arc::new(Mutex::new(inner)),
         })
