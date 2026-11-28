@@ -21,6 +21,9 @@ import java.util.List;
  * The binary is found in this order: {@code $DIBSD}, {@code target/debug/dibsd} of the Dibs repository above the
  * working directory, {@code dibsd} on the PATH. Extra flags go to {@link #start(String...)}. {@link #stop()} then
  * {@link #restart()} simulates a restart on the same port (state is lost, as without {@code --data}).
+ *
+ * <p>Start it with {@code "--manual-clock"} and time stands still until you move it: {@code server.advanceClock(31_000)}
+ * ends a 30 s lease at once, with no sleeping. Without that flag {@code advanceClock} throws.
  */
 public final class DibsTestServer implements AutoCloseable {
     private final int port;
@@ -28,6 +31,7 @@ public final class DibsTestServer implements AutoCloseable {
     private final List<String> extra;
     private final List<Dibs> clients = new ArrayList<>();
     private Process process;
+    private long now;
 
     private DibsTestServer(int port, String exe, List<String> extra) {
         this.port = port;
@@ -52,9 +56,28 @@ public final class DibsTestServer implements AutoCloseable {
         return d;
     }
 
+    /** Move the server's manual clock forward by {@code ms} (leases expire, waiters are granted); returns the new time. */
+    public synchronized long advanceClock(long ms) {
+        if (!extra.contains("--manual-clock")) throw new IllegalStateException("advanceClock needs DibsTestServer.start(\"--manual-clock\")");
+        if (ms < 0) throw new IllegalArgumentException("time never goes backwards");
+        long to = now + ms;
+        try (Socket s = new Socket("127.0.0.1", port)) {
+            s.setSoTimeout(5000);
+            s.getOutputStream().write(("{\"id\":1,\"op\":\"advance\",\"to\":" + to + "}\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            s.getOutputStream().flush();
+            String line = new java.io.BufferedReader(new java.io.InputStreamReader(s.getInputStream(), java.nio.charset.StandardCharsets.UTF_8)).readLine();
+            if (line == null || !line.contains("\"result\":\"ok\"")) throw new IllegalStateException("advance failed: " + line);
+        } catch (IOException e) {
+            throw new IllegalStateException("advance failed: " + e.getMessage(), e);
+        }
+        now = to;
+        return to;
+    }
+
     /** Start the process again after {@link #stop()} (a no-op while it runs). */
     public synchronized void restart() {
         if (process != null && process.isAlive()) return;
+        now = 0;   // a manual clock starts at 0 with every process
         List<String> cmd = new ArrayList<>(List.of(exe, "--dev", "--listen", endpoint(), "--tick-ms", "50"));
         cmd.addAll(extra);
         try {

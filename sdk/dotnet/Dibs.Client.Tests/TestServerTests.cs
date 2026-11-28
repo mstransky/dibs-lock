@@ -29,6 +29,25 @@ public class TestServerTests
     }
 
     [Fact]
+    public async Task AdvanceClock_ends_a_lease_without_waiting()
+    {
+        using var server = new DibsTestServer("--manual-clock");
+        var a = await server.ConnectAsync("alice");
+        await using var lease = await a.HoldAsync("clock/1");
+        var b = await server.ConnectAsync("bob");
+        Assert.NotEqual(System.Text.Json.JsonValueKind.Null, (await b.StatusAsync("clock/1")).ValueKind);
+        Assert.Equal(600_000, await server.AdvanceClockAsync(TimeSpan.FromMinutes(10)));
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, (await b.StatusAsync("clock/1")).ValueKind);
+    }
+
+    [Fact]
+    public async Task AdvanceClock_needs_the_flag()
+    {
+        using var server = new DibsTestServer();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => server.AdvanceClockAsync(TimeSpan.FromSeconds(1)));
+    }
+
+    [Fact]
     public void A_bad_flag_is_reported_not_waited_out()
     {
         var e = Assert.Throws<InvalidOperationException>(() => new DibsTestServer("--no-such-flag"));

@@ -486,6 +486,19 @@ class WebTests(Dibsd):
 
 
 class TestServerTests(unittest.TestCase):
+    def test_advance_clock_ends_a_lease_without_waiting(self):
+        with DibsTestServer("--manual-clock", exe=EXE) as server:
+            lease = server.client("alice").hold("clock/1")
+            self.assertEqual(server.client("bob").status("clock/1")["owner"]["actor"]["id"], "alice")
+            self.assertEqual(server.advance_clock(600_000), 600_000)
+            self.assertIsNone(server.client("bob").status("clock/1"))
+            del lease
+
+    def test_advance_clock_needs_the_flag(self):
+        with DibsTestServer(exe=EXE) as server:
+            with self.assertRaises(RuntimeError):
+                server.advance_clock(1000)
+
     def test_it_starts_on_a_free_port_and_serves_a_client(self):
         with DibsTestServer(exe=EXE) as server:
             with server.client("alice").hold("ts/1") as lease:

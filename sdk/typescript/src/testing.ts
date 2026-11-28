@@ -9,6 +9,9 @@
  * The binary is found in this order: `exe` in the options, `$DIBSD`, `target/debug/dibsd` of the Dibs repository
  * above this file, `dibsd` on the PATH. Extra flags go in `args`. `stop()` then `start()` again simulates a restart
  * on the same port (state is lost, as without `--data`).
+ *
+ * Start it with `args: ["--manual-clock"]` and time stands still until you move it: `await server.advanceClock(31_000)`
+ * ends a 30 s lease at once, with no sleeping. Without that flag `advanceClock` throws.
  */
 import { ChildProcess, spawn } from "child_process";
 import { existsSync } from "fs";
@@ -55,6 +58,7 @@ function reachable(port: number): Promise<boolean> {
 export class DibsTestServer {
   private proc?: ChildProcess;
   private clients: Client[] = [];
+  private now = 0;
   private constructor(readonly port: number, private readonly exe: string, private readonly args: string[]) {}
 
   get endpoint(): string { return `127.0.0.1:${this.port}`; }
@@ -68,6 +72,7 @@ export class DibsTestServer {
   /** Start the process again after `stop()` (a no-op while it runs). */
   async restart(timeoutMs = 10000): Promise<void> {
     if (this.proc && this.proc.exitCode === null && !this.proc.killed) return;
+    this.now = 0;   // a manual clock starts at 0 with every process
     const proc = spawn(this.exe, ["--dev", "--listen", this.endpoint, "--tick-ms", "50", ...this.args], { stdio: "ignore" });
     this.proc = proc;
     let failed: Error | undefined;
@@ -81,6 +86,24 @@ export class DibsTestServer {
     }
     await this.stop();
     throw new Error("dibsd did not start");
+  }
+
+  /** Move the server's manual clock forward by `ms` (leases expire, waiters are granted); resolves to the new time. */
+  async advanceClock(ms: number): Promise<number> {
+    if (!this.args.includes("--manual-clock")) throw new Error('advanceClock needs DibsTestServer.start({ args: ["--manual-clock"] })');
+    if (ms < 0) throw new Error("time never goes backwards");
+    const to = this.now + ms;
+    const reply = await new Promise<any>((resolve, reject) => {
+      const s = net.connect(this.port, "127.0.0.1");
+      let buf = "";
+      s.setEncoding("utf8");
+      s.once("error", reject);
+      s.on("data", (d) => { buf += d; const i = buf.indexOf("\n"); if (i >= 0) { s.destroy(); resolve(JSON.parse(buf.slice(0, i))); } });
+      s.once("connect", () => s.write(JSON.stringify({ id: 1, op: "advance", to }) + "\n"));
+    });
+    if (reply.result !== "ok") throw new Error("advance failed: " + JSON.stringify(reply));
+    this.now = to;
+    return to;
   }
 
   /** A client of this server; `stop()` closes it. */

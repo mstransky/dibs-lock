@@ -14,6 +14,8 @@ namespace Dibs.Testing;
 /// test's directory, <c>dibsd</c> on the PATH. It is copied to a temp directory first, so rebuilding it never collides
 /// with a running (locked) exe on Windows. Extra flags go to the constructor; <see cref="Stop"/> then
 /// <see cref="Start"/> simulates a restart on the same port (state is lost, as without <c>--data</c>).
+/// Start it with <c>"--manual-clock"</c> and time stands still until you move it: <c>await server.AdvanceClockAsync(TimeSpan.FromSeconds(31))</c>
+/// ends a 30 s lease at once, with no sleeping. Without that flag it throws.
 /// </summary>
 public sealed class DibsTestServer : IDisposable
 {
@@ -21,6 +23,7 @@ public sealed class DibsTestServer : IDisposable
     private readonly string[] _extra;
     private readonly List<DibsClient> _clients = [];
     private Process? _proc;
+    private long _now;
 
     public int Port { get; }
     public string Endpoint => $"127.0.0.1:{Port}";
@@ -50,6 +53,23 @@ public sealed class DibsTestServer : IDisposable
         return c;
     }
 
+    /// <summary>Move the server's manual clock forward (leases expire, waiters are granted); returns the new server time in ms.</summary>
+    public async Task<long> AdvanceClockAsync(TimeSpan by)
+    {
+        if (!_extra.Contains("--manual-clock")) throw new InvalidOperationException("AdvanceClockAsync needs new DibsTestServer(\"--manual-clock\")");
+        if (by < TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(by), "time never goes backwards");
+        var to = _now + (long)by.TotalMilliseconds;
+        using var tcp = new TcpClient();
+        await tcp.ConnectAsync(IPAddress.Loopback, Port);
+        using var stream = tcp.GetStream();
+        await stream.WriteAsync(System.Text.Encoding.UTF8.GetBytes("{\"id\":1,\"op\":\"advance\",\"to\":" + to + "}\n"));
+        using var reader = new StreamReader(stream);
+        var reply = await reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        if (reply is null || !reply.Contains("\"result\":\"ok\"")) throw new InvalidOperationException("advance failed: " + reply);
+        _now = to;
+        return to;
+    }
+
     private static string FindDibsd()
     {
         var env = Environment.GetEnvironmentVariable("DIBSD");
@@ -77,6 +97,7 @@ public sealed class DibsTestServer : IDisposable
     public void Start()
     {
         if (_proc is { HasExited: false }) return;
+        _now = 0;   // a manual clock starts at 0 with every process
         var psi = new ProcessStartInfo(_exe) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true };
         foreach (var a in new[] { "--dev", "--listen", Endpoint, "--tick-ms", "50" }.Concat(_extra)) psi.ArgumentList.Add(a);
         try { _proc = Process.Start(psi)!; }

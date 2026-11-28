@@ -458,6 +458,24 @@ public final class DibsTest {
                 } finally { server.close(); }
             });
 
+            test("advanceClock ends a lease without waiting", () -> {
+                try (DibsTestServer server = DibsTestServer.start("--manual-clock")) {
+                    Dibs a = server.connect("alice", "human");
+                    Lease l = a.hold("clock/1");
+                    check(server.connect("bob", "human").status("clock/1") != null, "owned");
+                    check(server.advanceClock(600_000) == 600_000, "new time");
+                    check(server.connect("bob", "human").status("clock/1") == null, "expired");
+                    try { l.close(); } catch (RuntimeException ignored) { /* the lease is already gone */ }
+                }
+            });
+
+            test("advanceClock needs the flag", () -> {
+                try (DibsTestServer server = DibsTestServer.start()) {
+                    try { server.advanceClock(1000); check(false, "should fail"); }
+                    catch (IllegalStateException e) { check(e.getMessage().contains("manual-clock"), e.getMessage()); }
+                }
+            });
+
             test("the test server reports a bad flag", () -> {
                 try { DibsTestServer.start("--no-such-flag"); check(false, "should fail"); }
                 catch (IllegalStateException e) { check(e.getMessage().contains("exited with code"), e.getMessage()); }

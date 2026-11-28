@@ -259,7 +259,8 @@ searching each SDK's source, so a "?" means the search found nothing and I did n
   layer of its own and would test the fixtures, not the SDK (the Rust runner already does that).
 - [x] **Test server helper**: `DibsTestServer` in all four SDKs (.NET `Dibs.Testing`, Java, Python
   `dibs_lock.testing`, TypeScript `dibs-lock/testing`); each starts a private in-memory `dibsd`, tested, and the
-  SDK suites use it. Left: a JUnit 5 extension, Testcontainers, `AdvanceClock` (needs `--manual-clock`), and
+  SDK suites use it. `AdvanceClock` is in all four (start the server with `--manual-clock`; `advanceClock` / `AdvanceClockAsync` /
+  `advance_clock` ends a lease at once, tested). Left: a JUnit 5 extension, Testcontainers, and
   shipping the binary with the package.
 - [ ] **Java**: `dibs-jpa` (scope annotations, key resolver, version listener); run `mvn package` (Maven not installed here).
   Baseline decided: Java 11 (compiles with `--release 11`; spec, README and pom agree).
