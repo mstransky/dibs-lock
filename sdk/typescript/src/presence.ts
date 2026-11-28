@@ -31,9 +31,11 @@ export interface ServeLiveOptions {
 
 /** Relay a Dibs observer to one open page. Dibs unreachable: the response just ends, and the page falls back to polling. */
 export async function serveLive(dibs: Client, key: string, req: any, res: any, o: ServeLiveOptions = {}): Promise<void> {
-  const emit = (name: string, data: unknown) => {
+  const write = (name: string, data: unknown) => {
     if (!res.writableEnded) res.write(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`);
   };
+  let early: [string, unknown][] | undefined = [];   // events that arrive while `hello` is being prepared wait behind it
+  const emit = (name: string, data: unknown) => { if (early) early.push([name, data]); else write(name, data); };
   res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
   res.flushHeaders?.();                            // before observing: the observer's first events arrive during the call
   let last: string | null | undefined;
@@ -60,7 +62,9 @@ export async function serveLive(dibs: Client, key: string, req: any, res: any, o
     req.on("close", stop);
     const record: any = await dibs.status(key);
     last = record?.owner?.actor?.id ?? null;
-    emit("hello", { queue: await dibs.queue(key), record });
+    write("hello", { queue: await dibs.queue(key), record });
+    const waiting = early ?? []; early = undefined;
+    for (const [n, d] of waiting) write(n, d);
     if ((o.ownerPollMs ?? 2000) > 0) timer = setInterval(() => void owner(), o.ownerPollMs ?? 2000);
   } catch {
     if (timer) clearInterval(timer);

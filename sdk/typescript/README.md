@@ -120,6 +120,21 @@ setInterval(async () => {
 
 A record that went idle comes back as null/None. The first call, with no `last`, returns every record that is not idle. A lease renewal is not a change.
 
+## Let a page, an agent or a script use all of it over HTTP
+
+Off by default. Mount one middleware and the client is a small HTTP API under `/dibs`:
+
+```ts
+import { dibsApi } from "dibs-lock/api";
+
+app.use(dibsApi(dibs, { expose: "read" }));   // status, queue, poll, live observe (server-sent events)
+app.use(dibsApi(dibs, { expose: "all" }));    // adds hold + heartbeat + release, reprioritize, policy
+```
+
+A lease taken over HTTP is renewed by your server and released when the caller stops sending heartbeats
+(`leaseTtl`, 30 s) or the lease is lost. Only the actor that took it may use it. Put your own authentication in
+front: Dibs does not check who may call these routes. Routes, bodies and events: `docs/sdk-spec.md`, "Exposed API".
+
 ## See who has it
 
 ```ts

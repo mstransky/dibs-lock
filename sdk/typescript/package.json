@@ -7,14 +7,15 @@
   "exports": {
     ".": { "types": "./dist/src/index.d.ts", "default": "./dist/src/index.js" },
     "./testing": { "types": "./dist/src/testing.d.ts", "default": "./dist/src/testing.js" },
-    "./presence": { "types": "./dist/src/presence.d.ts", "default": "./dist/src/presence.js" }
+    "./presence": { "types": "./dist/src/presence.d.ts", "default": "./dist/src/presence.js" },
+    "./api": { "types": "./dist/src/api.d.ts", "default": "./dist/src/api.js" }
   },
-  "typesVersions": { "*": { "testing": ["dist/src/testing.d.ts"], "presence": ["dist/src/presence.d.ts"] } },
+  "typesVersions": { "*": { "testing": ["dist/src/testing.d.ts"], "presence": ["dist/src/presence.d.ts"], "api": ["dist/src/api.d.ts"] } },
   "files": ["dist"],
   "engines": { "node": ">=16" },
   "scripts": {
     "build": "tsc",
-    "test": "tsc && node dist/test/dibs.test.js && node dist/test/testing.test.js && node dist/test/presence.test.js"
+    "test": "tsc && node dist/test/dibs.test.js && node dist/test/testing.test.js && node dist/test/presence.test.js && node dist/test/api.test.js"
   },
   "license": "Apache-2.0",
   "devDependencies": { "@types/node": "^16.18.0", "typescript": "^5.4.0" }
