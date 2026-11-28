@@ -74,11 +74,15 @@ typescript-sdk:
 
 java-sdk:
   extends: .sdk
-  image: eclipse-temurin:17
+  image: maven:3.9-eclipse-temurin-17
   script:
     - cd sdk/java
     - javac -Xlint:all -d out src/main/java/dev/dibs/*.java src/test/java/dev/dibs/DibsTest.java
     - java -cp out dev.dibs.DibsTest
+    - mvn -B -q install
+    - (cd spring && mvn -B test)
+    - (cd junit && mvn -B test)
+    - (cd jpa && mvn -B test)
     - cd ../../examples/notes-sidecar-java
     - javac -d out ../../sdk/java/src/main/java/dev/dibs/*.java NotesServer.java NotesServerTest.java
     - java -cp out NotesServerTest

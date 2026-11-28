@@ -33,7 +33,7 @@ Without Docker: `cargo run --release -p dibsd` (in memory, `127.0.0.1:7878`).
 | Node/TypeScript, Python and Java clients (`hold`, `observe`, one-line guards), sample with React and a sidecar in [examples/notes-sidecar-react-ts](../examples/notes-sidecar-react-ts/) | ready, see `sdk/*/README.md` |
 | EF Core version helper `dibs-lock-efcore` (child-row edits bump the root version), see section 3c | ready |
 | `DibsTestServer` (all four SDKs, see [testing.md](testing.md)) | ready |
-| JPA listener | planned ([roadmap](roadmap.md) M4) |
+| JPA module `dibs-jpa` (`@DibsScope`, `@DibsRoot`, `@DibsExempt`; child-row edits bump the root `@Version`), Spring filter `dibs-spring`, JUnit 5 `dibs-junit` | ready, see [sdk/java/README.md](../sdk/java/README.md) |
 | UTCP manual for agents (`utcp/dibs-manual.json`, tools over the `dibs` CLI, [ADR 0007](decisions/0007-utcp-manual-over-cli.md)) | ready, checked with the Python `utcp` client. Allow the `cli` protocol and set `<manual name>_DIBS_ADDR` |
 | Java, TypeScript, Python clients | planned. Until then, speak the [wire protocol](protocol.md) or shell out to `dibs --hold` |
 

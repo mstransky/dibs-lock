@@ -34,11 +34,45 @@ check.
 5. **Operate** (M5): more metrics (cut-in time per key, fail-closed time, cluster snapshot age, version-conflict
    rate), a Grafana dashboard and alert rules, Windows Service mode, systemd unit and Helm chart, aarch64 and Windows
    release builds.
-6. **SDK gaps** (M4, M4.5): JPA listener, `DibsTestServer` package, TypeScript and Python extras, the ESLint rule and
+6. **SDK gaps** (M4, M4.5): Testcontainers, TypeScript and Python extras, the ESLint rule and
    `dibs lint`, compiled snippets in CI, the fresh-clone agent check, a published image and prebuilt binaries.
 7. **Security left:** an external review; no lockout on guessing a
    secret (accepted risk).
 8. **Before going public:** final registry names, CONTRIBUTING and a code of conduct.
+
+## To do for you (only you can do these)
+
+Things the agents cannot do: they need an account, a credential, a runner, or a decision. Tick them off here.
+
+**Accounts and credentials**
+- [ ] Choose the final package names (`dibs` is taken on crates.io, npm and PyPI). Everything below waits on this.
+- [ ] **Publish the four SDKs.** Each needs a registry account and a token kept in CI variables, never in the repo:
+  - NuGet (`Dibs.Client`, `Dibs.AspNetCore`, `Dibs.EntityFrameworkCore`, `Dibs.Testing`): account and API key.
+  - npm (`sdk/typescript`): account and an automation token; claim the name or scope first.
+  - PyPI (`sdk/python`): account and a project-scoped token (trusted publishing works too).
+  - Maven Central (`sdk/java`, `spring`, `junit`, `jpa`): a Sonatype Central account, a verified namespace (the `groupId`,
+    now `dev.dibs`, must be one you own) and a GPG key to sign. The poms also need `<url>`, `<licenses>`, `<scm>` and
+    `<developers>`, and the source and javadoc jars; ask for that when you are ready.
+- [ ] A container registry for the `dibs` image and a release page for the prebuilt binaries (Linux musl now; aarch64 and Windows builds are not in CI yet).
+- [ ] Pipeline schedules in GitLab for the `bench`, `audit` and `fuzz` jobs; they have never run. Look at the first
+  pipeline of the current commit, the Windows job in particular (it is allowed to fail until you have seen it pass).
+
+**Decisions**
+- [ ] **Conformance runs in the SDKs.** The fixtures (`conformance/*.ndjson`) are ops and expected events, but the SDKs
+  expose `hold`/`status`/`observe`. Options: (a) leave it: the Rust runner already checks the server and each SDK has its
+  own tests against a real `dibsd` (recommended); (b) each SDK gets a small raw-socket runner, which tests the fixtures
+  and not the SDK; (c) expose a raw `send(op)` in each SDK for tests only. Say which.
+- [ ] **Hot-key fan-out** (a protocol change; see M6). Decide whether to do it before 1.0.
+- [ ] Licence, `CONTRIBUTING.md` and a code of conduct (text that speaks for the project).
+- [ ] An external security review before a public release.
+
+**What is left in the SDKs (agents can do these when you say so)**
+- All four: publishing (above), shipping the `dibsd` binary inside the test-server package, conformance (above).
+- Java: Testcontainers module, a Spring Data JPA sample app, a `@Held` annotation and a Boot starter that bundles
+  filter, JPA and JUnit, a WebFlux variant of the filter.
+- Sidecar examples: the `advanced` parts (live panel, urgency, promotion) in the Python and Java servers; driving the
+  React screen in a real browser.
+- ESLint rule and `dibs lint`, compiled snippets in CI, the fresh-clone agent check (M4.5).
 
 ## M1 — core + single node ✅
 
@@ -244,8 +278,9 @@ searching each SDK's source, so a "?" means the search found nothing and I did n
   for your failed version check. It does not retry a lost ack by itself; see `docs/sdk-spec.md`.
 - [x] **`set_policy`** (per-prefix cut-in cap and aging time, ADR 0006): now in all four SDKs. A waiter that
   has already aged stays aged when the policy is removed.
-- [ ] **Web middleware** for the other stacks: Python ASGI and WSGI are done (`dibs_lock.web`, one rule per
-  route, 423/503/400 like the others, tested against a real `dibsd`); TypeScript has `guard`. Left: a Spring filter (Java).
+- [x] **Web middleware** for the other stacks: Python ASGI and WSGI are done (`dibs_lock.web`, one rule per
+  route, 423/503/400 like the others, tested against a real `dibsd`); TypeScript has `guard`. Java too now: `DibsFilter` in `sdk/java/spring` (Servlet filter plus Spring Boot auto-configuration from `dibs.*`
+  properties, tested against a real `dibsd`). Not done: a WebFlux variant.
 - [x] **`poll(keys, last)`** in all four SDKs: records that changed since the last look (owner, queue, viewers,
   version), for a page that polls and takes the lock when the person starts typing; tested against a real `dibsd`.
   Server-side filtering by a per-record revision would save bandwidth; not needed yet.
@@ -260,10 +295,13 @@ searching each SDK's source, so a "?" means the search found nothing and I did n
 - [x] **Test server helper**: `DibsTestServer` in all four SDKs (.NET `Dibs.Testing`, Java, Python
   `dibs_lock.testing`, TypeScript `dibs-lock/testing`); each starts a private in-memory `dibsd`, tested, and the
   SDK suites use it. `AdvanceClock` is in all four (start the server with `--manual-clock`; `advanceClock` / `AdvanceClockAsync` /
-  `advance_clock` ends a lease at once, tested). Left: a JUnit 5 extension, Testcontainers, and
-  shipping the binary with the package.
-- [ ] **Java**: `dibs-jpa` (scope annotations, key resolver, version listener); run `mvn package` (Maven not installed here).
-  Baseline decided: Java 11 (compiles with `--release 11`; spec, README and pom agree).
+  `advance_clock` ends a lease at once, tested). Java also has a JUnit 5 extension (`sdk/java/junit`, `DibsExtension`: a server per test class, `Dibs` and
+  `DibsTestServer` as test parameters). Left: Testcontainers, and shipping the binary with the package.
+- [x] **Java**: `dibs-jpa` (`sdk/java/jpa`: `@DibsScope`, `@DibsRoot`, `@DibsExempt`, `DibsKeys.keyOf`, and a Hibernate
+  flush listener that applies `OPTIMISTIC_FORCE_INCREMENT` to the root when a child is added, changed or removed, once
+  per transaction); tested on H2 (child-only edit, two edits, removal, stale writer refused, exempt field, root and
+  child together). `mvn package` works: the client, `spring`, `junit` and `jpa` are four separate poms (Java 11). Not
+  done: a Spring Data JPA sample app and a `dibs-spring-boot-starter` that also adds a `@Held` annotation.
 - [ ] **Publishing**: none of the four packages is published.
 - [ ] **Examples**: the sidecar example (`examples/notes-sidecar-react-ts`) now has Python
   (`examples/notes-sidecar-python`, standard library) and Java (`examples/notes-sidecar-java`, JDK HTTP server)

@@ -137,5 +137,29 @@ javac -d out src/main/java/dev/dibs/*.java src/test/java/dev/dibs/DibsTest.java
 java -cp out dev.dibs.DibsTest
 ```
 
-`pom.xml` builds the jar (`mvn package`). Not yet: the JPA listener and a Spring Boot starter
-(see [docs/sdk-spec.md](../../docs/sdk-spec.md)).
+`pom.xml` builds the jar (`mvn package`; `mvn install` first when you build the modules below). Three more
+modules sit beside it, each with its own `pom.xml` and tests against a real `dibsd` (`cargo build -p dibsd` first):
+
+**`spring/` (`dibs-spring`): a Servlet filter.** One rule per governed route.
+
+```java
+@Bean DibsFilter dibsFilter(Dibs dibs) {
+    return new DibsFilter(dibs, "PUT /notes/{id} note/{id}", "DELETE /notes/{id} note/{id}");
+}
+```
+
+With Spring Boot, set `dibs.endpoint=127.0.0.1:7878` and `dibs.rules[0]=PUT /notes/{id} note/{id}` and nothing else is
+needed (also `dibs.actor`, `dibs.queue`, `dibs.window`). Another owner: `423` with the owner and `Retry-After`; Dibs
+down: `503` (fail closed); a bad `X-Dibs-Actor-Kind`: `400`. The lease is the request attribute `dibs.lease`.
+
+**`jpa/` (`dibs-jpa`): child-row edits bump the root version.** Put `@DibsScope("order")` on the root (it needs a JPA
+`@Version`) and `@DibsRoot` on the child's field that points at it. Adding, changing or removing a child then raises the
+root version once per transaction, so a stale writer that only touched a child fails like any other. `@DibsExempt` marks a
+field (or a class) whose change does not count. `DibsKeys.keyOf(entity)` gives `order/42` for the root and for any of its
+children. Hibernate 5.6 (`javax.persistence`); having the jar on the classpath is the whole setup.
+
+**`junit/` (`dibs-junit`): a server per test class.** `@ExtendWith(DibsExtension.class)` starts a private in-memory
+`dibsd`; test methods take `Dibs` and `DibsTestServer` parameters. For flags, `@RegisterExtension static DibsExtension d =
+new DibsExtension("--manual-clock")`, then `d.server().advanceClock(31_000)` ends a 30 s lease with no sleeping.
+
+Not yet: Testcontainers, a Spring Data JPA sample app, a `@Held` method annotation.

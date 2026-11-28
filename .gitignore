@@ -14,3 +14,4 @@ __pycache__/
 !/fuzz/corpus/snapshot/empty
 !/fuzz/corpus/auth_file/two
 examples/notes-sidecar-java/out/
+sdk/java/**/target/
