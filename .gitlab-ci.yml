@@ -196,8 +196,8 @@ fuzz:
     paths: [fuzz/artifacts/]
     expire_in: 30 days
 
-# Static Linux binaries on tags (the image in the Dockerfile builds the same way). aarch64 and the Windows MSVC
-# build are not here yet: see docs/deploy.md.
+# Static Linux binaries on tags (the image in the Dockerfile builds the same way). The Windows MSVC build is not here
+# yet: see docs/deploy.md.
 release-linux-musl:
   image: rust:1.88-alpine
   stage: release
@@ -212,16 +212,50 @@ release-linux-musl:
   artifacts:
     paths: [dist/]
 
-# Put the static dibsd into every SDK package directory, so the packing jobs (publishing, later) ship a test server
-# that runs without Rust. One run per platform; only linux-x64 is built here so far.
-bundle-dibsd:
-  image: alpine:3.20
+# The same static binaries for 64-bit ARM (Graviton, Ampere, Raspberry Pi, Apple silicon in Docker), cross-built with
+# zig as the linker because `ring` has C code. Not run as a program here: the runner is x86.
+release-linux-musl-arm64:
+  image: rust:1.88
+  stage: release
+  needs: [rust]
+  rules:
+    - if: $CI_COMMIT_TAG
+  script:
+    - apt-get update -qq && apt-get install -y -qq python3-pip
+    - pip install --break-system-packages -q ziglang cargo-zigbuild
+    - rustup target add aarch64-unknown-linux-musl
+    - cargo zigbuild --release --locked --target aarch64-unknown-linux-musl -p dibsd -p dibs-cli
+    - mkdir -p dist-arm64 && cp target/aarch64-unknown-linux-musl/release/dibsd target/aarch64-unknown-linux-musl/release/dibs dist-arm64/
+  artifacts:
+    paths: [dist-arm64/]
+
+# The image (Dockerfile.release) on this project's container registry, tagged with the release and `latest`. Built with
+# kaniko, so the runner needs no Docker socket. amd64 only; an arm64 image is a second run of the same file on dist-arm64.
+container-image:
+  image:
+    name: gcr.io/kaniko-project/executor:v1.23.2-debug
+    entrypoint: [""]
   stage: release
   needs: [release-linux-musl]
   rules:
     - if: $CI_COMMIT_TAG
   script:
+    - mkdir -p /kaniko/.docker
+    - AUTH=$(printf '%s:%s' "$CI_REGISTRY_USER" "$CI_REGISTRY_PASSWORD" | base64 | tr -d '\n')
+    - printf '{"auths":{"%s":{"auth":"%s"}}}' "$CI_REGISTRY" "$AUTH" > /kaniko/.docker/config.json
+    - /kaniko/executor --context "$CI_PROJECT_DIR" --dockerfile Dockerfile.release --destination "$CI_REGISTRY_IMAGE:$CI_COMMIT_TAG" --destination "$CI_REGISTRY_IMAGE:latest"
+
+# Put the static dibsd into every SDK package directory, so the packing jobs (publishing, later) ship a test server
+# that runs without Rust. One run per platform: linux-x64 and linux-arm64 so far.
+bundle-dibsd:
+  image: alpine:3.20
+  stage: release
+  needs: [release-linux-musl, release-linux-musl-arm64]
+  rules:
+    - if: $CI_COMMIT_TAG
+  script:
     - sh scripts/bundle-dibsd.sh dist/dibsd linux-x64
+    - sh scripts/bundle-dibsd.sh dist-arm64/dibsd linux-arm64
   artifacts:
     paths:
       - sdk/typescript/native/

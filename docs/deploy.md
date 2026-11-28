@@ -12,8 +12,9 @@ container.
 | `aarch64-unknown-linux-musl` | ARM servers |
 | `x86_64-pc-windows-msvc` | Windows Server 2019+ |
 
-`.gitlab-ci.yml` builds the Linux x86_64 musl binary on every tag. aarch64 and
-the Windows build are not in CI yet. Every push runs fmt, clippy (`-D warnings`),
+`.gitlab-ci.yml` builds the Linux x86_64 and aarch64 musl binaries on every tag (aarch64 cross-built with zig and
+checked once under emulation: `dibs ping` answers) and publishes the container image (`Dockerfile.release`, x86_64)
+to the project's registry. The Windows build is not in CI yet. Every push runs fmt, clippy (`-D warnings`),
 the tests and the conformance scenarios on Linux (Rust 1.88, the minimum
 `openraft` needs) and the same tests on Windows (allowed to fail until the first
 pipeline shows the runner setup works). A schedule adds the benchmark and
