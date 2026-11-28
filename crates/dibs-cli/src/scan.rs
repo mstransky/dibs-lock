@@ -62,7 +62,14 @@ const GOVERNED: &[&str] = &[
     "@dibs",
 ];
 /// A route that gives a hold back or reorders the line manages a lock; it does not write a governed record.
-const MANAGES: &[&str] = &[".release(", "reprioritize(", ".delegate("];
+const MANAGES: &[&str] = &[
+    ".release(",
+    "releaseasync(",
+    "reprioritize(",
+    "reprioritizeasync(",
+    ".delegate(",
+    "delegateasync(",
+];
 /// Evidence on the endpoint itself.
 const CHECK: &[&str] = &[
     "if-match",

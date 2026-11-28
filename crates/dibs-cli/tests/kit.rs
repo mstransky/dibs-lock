@@ -243,3 +243,28 @@ fn the_shipped_examples_lint_clean() {
     let (code, out) = run(&examples, &["lint"]);
     assert_eq!((code, out.as_str()), (0, ""), "{out}");
 }
+
+#[test]
+fn lint_agrees_with_the_agent_eval_apps() {
+    // The eval gives an agent an app with a lost-update bug. Lint must flag the routes it is asked to fix, and
+    // stay quiet about routes the reference solution already guards.
+    let eval = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../eval/agent-adoption");
+    let (code, out) = run(&eval.join("app"), &["lint"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("`PATCH /tickets/{id}` is a write route with no Dibs hold"),
+        "{out}"
+    );
+    assert!(
+        out.contains("`POST /tickets/{id}/append` is a write route with no Dibs hold"),
+        "{out}"
+    );
+
+    // the reference solution holds both: only the append is left, which takes a hold and needs no version check
+    let (_, out) = run(&eval.join("reference/dibs"), &["lint"]);
+    assert!(!out.contains("PATCH /tickets/{id}"), "{out}");
+    assert!(
+        out.contains("`POST /tickets/{id}/append` takes a Dibs hold but no version check"),
+        "{out}"
+    );
+}
