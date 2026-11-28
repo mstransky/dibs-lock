@@ -115,6 +115,19 @@ A record that went idle comes back as null/None. The first call, with no `last`,
 dibs.status("order/42")   # {"owner": {"actor": {"id": ...}}, "queue": [...]}, or None
 ```
 
+## Let a page, an agent or a script use all of it over HTTP
+
+Off by default. One option on the same middleware serves the client as a small HTTP API under `/dibs`:
+
+```python
+app = DibsASGI(app, rules, expose="read")   # status, queue, poll, live observe (server-sent events)
+app = DibsWSGI(app, rules, expose="all")    # adds hold + heartbeat + release, reprioritize, policy
+```
+
+A lease taken over HTTP is renewed by your server and released when the caller stops sending heartbeats
+(`lease_ttl`, 30 s) or the lease is lost. Only the actor that took it may use it. Put your own authentication in
+front: Dibs does not check who may call these routes. Routes, bodies and events: `docs/sdk-spec.md`, "Exposed API".
+
 ## Who is calling
 
 `dibs.connect(actor=dibs.Actor("nightly-sync", "code"))`. Kinds: `human`, `assisted` (an AI drafting
