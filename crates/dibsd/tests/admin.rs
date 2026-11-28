@@ -187,6 +187,9 @@ fn readyz_fails_without_a_leader() {
     let (_, m) = http(&s.admin, "GET", "/metrics");
     assert_eq!(sample(&m, "dibs_raft_has_leader"), 0);
     assert_eq!(sample(&m, "dibs_raft_is_leader"), 0);
+    // the snapshot gauges exist from the start: no snapshot yet, nothing applied
+    assert_eq!(sample(&m, "dibs_raft_snapshot_index"), 0);
+    assert_eq!(sample(&m, "dibs_raft_entries_since_snapshot"), 0);
     drop(s);
     let _ = std::fs::remove_dir_all(&dir);
 }

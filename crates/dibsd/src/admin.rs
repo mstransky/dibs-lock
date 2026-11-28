@@ -351,6 +351,19 @@ fn render_metrics(hub: &Hub) -> String {
             "1 in a build that obeys the test-only `fault` and `cut` files; absent in a normal build.",
             1,
         );
+        let snap = rm.snapshot.map_or(0, |l| l.index);
+        gauge(
+            &mut o,
+            "raft_snapshot_index",
+            "Log index the last Raft snapshot covers (0 if none yet).",
+            snap,
+        );
+        gauge(
+            &mut o,
+            "raft_entries_since_snapshot",
+            "Applied log entries not yet covered by a snapshot: how much a restart replays and how far the log can grow.",
+            applied.saturating_sub(snap),
+        );
         gauge(
             &mut o,
             "raft_apply_lag",
