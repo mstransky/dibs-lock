@@ -34,7 +34,7 @@ check.
 5. **Operate** (M5): more metrics (cut-in time per key, fail-closed time, cluster snapshot age, version-conflict
    rate), a Grafana dashboard and alert rules, Windows Service mode, systemd unit and Helm chart, aarch64 and Windows
    release builds.
-6. **SDK gaps** (M4, M4.5): Testcontainers, TypeScript and Python extras, `dibs lint`, compiled snippets in CI, the fresh-clone agent check, a published image and prebuilt binaries.
+6. **SDK gaps** (M4, M4.5): a published image and prebuilt binaries, a short "how it works inside" page per SDK, publishing (Testcontainers, the extras, `dibs lint`, compiled snippets and the fresh-clone check are done).
 7. **Security left:** an external review; no lockout on guessing a
    secret (accepted risk).
 8. **Before going public:** final registry names, CONTRIBUTING and a code of conduct.
@@ -72,10 +72,9 @@ Things the agents cannot do: they need an account, a credential, a runner, or a 
 - Java: (`dibs-testcontainers` is done too; `@Held`, the Boot starters `dibs-spring-boot-starter` and `-test`, the Spring Data JPA
   sample `examples/notes-api-spring` and the WebFlux filter `DibsWebFilter` are done.)
 - Readable docs: `docs/sdks.md` (one task-by-task page for all four languages) is written; still to do is a short
-  "how it works inside" page per SDK, and more compiled snippets ("guard a write" is done in all four languages, see `docs/testing.md`).
+  "how it works inside" page per SDK, (the compiled snippets are done: 29, see `docs/testing.md`; the TLS, HTTP-API, Spring and Testcontainers blocks are not compiled).
 - Sidecar examples: Java does not drop a caller that hangs up (the JDK HTTP server cannot tell). The `advanced` routes are
   in the Python and Java servers, and the React screen runs in a real browser against all three (`e2e/`, CI job `e2e-browser`).
-- `dibs lint`, compiled snippets for the rest of the docs, the fresh-clone agent check (M4.5).
 
 ## M1 — core + single node ✅
 
@@ -432,7 +431,7 @@ Items 9-12 are the agent-specific work; 1-8 also count towards it.
    with a migration path from one to the other.
    *Done when:* it is linked from the README and `integrate.md`, and a fresh
    reader can decide in five minutes.
-9. **Agent integration kit** (🟡 `dibs scan` and `dibs init` work and are tested; the fresh-clone agent check passed on 2026-11-28 (`run.sh kit`, no Dibs docs, 2 of 2 valid runs); compiled snippets in CI are still open). `dibs init` and `dibs scan` for a repo an agent
+9. **Agent integration kit** (✅ `dibs scan` and `dibs init` work and are tested; the fresh-clone agent check passed on 2026-11-28 (`run.sh kit`, no Dibs docs, 2 of 2 valid runs); compiled snippets run in CI: 29 of them). `dibs init` and `dibs scan` for a repo an agent
    has just opened.
    - `dibs scan` lists write paths (HTTP handlers, ORM saves, job entry points)
      that look like governed records and proposes the key map from
