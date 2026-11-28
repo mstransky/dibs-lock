@@ -114,8 +114,9 @@
 
 <header class="hero">
   <h1>How Dibs works</h1>
-  <p class="lead">Dibs is a small service that helps people, AI agents and jobs cooperate on a shared record: <b>who is working on it right now, who is next, and can I jump the queue?</b> It keeps people, AI agents and background jobs from trampling each other's edits, without ever blocking anyone who doesn't need to wait.</p>
+  <p class="lead">Dibs is a small service that helps people, AI agents and jobs cooperate on a shared record: <b>who is working on it right now, who is next, and can I jump the queue?</b> It keeps people, AI agents (through a UTCP manual or the <code>dibs</code> CLI) and background jobs from trampling each other's edits, without ever blocking anyone who doesn't need to wait.</p>
   <nav class="toc" aria-label="Contents">
+    <a href="#cost">What it costs</a>
     <a href="#idea">1 The idea</a>
     <a href="#architecture">2 Architecture</a>
     <a href="#lifecycle">3 A claim's life</a>
@@ -131,6 +132,17 @@
     <a href="#state">13 Where the work stands</a>
   </nav>
 </header>
+
+<!-- ============================================================ cost -->
+<section id="cost">
+  <h2>What it costs you</h2>
+  <p class="sub">One line of code and a fraction of a millisecond.</p>
+  <div class="grid">
+    <div class="tile"><h4>One line</h4><p>Governing an endpoint is one line: <code>dibs.guard("note/:id")</code> in TypeScript, <code>.WithDibs("note/{id}")</code> in .NET, <code>@dibs.held(...)</code> in Python, <code>dibs.guard(...)</code> in Java.</p></div>
+    <div class="tile"><h4>About 0.06 to 0.3 ms</h4><p>Per call on one node or a fast cluster, measured over loopback. Waiting in line is not overhead: it is the holder's time, and Dibs makes it visible and fair.</p></div>
+  </div>
+  <p>The durable (stored on disk) three-node default is slower, about 5 ms per write. A record with hundreds of waiters can be slower, see the <a href="#speed">measured performance</a> in section 12.</p>
+</section>
 
 <!-- ============================================================ 1 -->
 <section id="idea">
@@ -916,6 +928,21 @@ title/42: held by alice (human), token 7, lease ends in 24s
   <h2><span class="num">12</span>Pros and cons of using Dibs</h2>
   <p class="sub">Honest trade-offs, so you can decide whether a record is worth governing.</p>
 
+  <h3 id="speed">Speed: what one hold costs</h3>
+  <p><b>Measured on:</b> a laptop with an Intel Core i7-1185G7 (4 cores, 8 threads, 3.0 GHz), 32 GB RAM and a 1 TB Samsung NVMe SSD, running Windows 11, with the server and the load generator on the same machine (loopback). Numbers from a server in a data centre will differ; the disk flush in particular depends on the drive.</p>
+  <p>Measured with <code>dibs-bench</code> (the full table is in <code>docs/performance.md</code>). A hold is two calls, acquire and release, so the cost of a governed write is about the sum.</p>
+  <table>
+    <tr><th>Setup</th><th>One call (p50)</th><th>What it means</th></tr>
+    <tr><td><b>One node</b></td><td>about 0.06 ms</td><td>6,900 acquire-and-release cycles a second from one client; 17-20k a second across many keys.</td></tr>
+    <tr><td><b>Three nodes, <code>--no-flush</code></b></td><td>about 0.3 ms</td><td>Replicated to a quorum, not forced to disk. Gives up durability only if a majority loses power at the same moment.</td></tr>
+    <tr><td><b>Three nodes, durable (default)</b></td><td>about 5 ms</td><td>Each write waits for a disk flush so an acknowledged claim survives a crash. Concurrent writes share a flush: 200 clients reach 7,500 cycles a second.</td></tr>
+  </table>
+  <ul>
+    <li><b>Time spent waiting in line is not overhead.</b> If someone holds the record for 40 s, the next person waits for that, with or without Dibs. Dibs just makes the wait visible and fair.</li>
+    <li><b>A very hot record gets slower as more people queue on it.</b> With 200 waiters on one key, hand-offs drop to about 80 a second (each one tells every waiter their new place); a cap on the queue list is planned. Most records are not like this.</li>
+    <li><b>A real network adds its round trip</b> to every call; these numbers are loopback.</li>
+  </ul>
+
   <div class="grid">
     <div class="tile" style="border-color: var(--owner)">
       <h4><span class="pill owner">Pros</span></h4>
@@ -925,7 +952,8 @@ title/42: held by alice (human), token 7, lease ends in 24s
         <li><b>One model for everyone.</b> People, AI agents and background jobs use the same rules. Actor kind never ranks anyone.</li>
         <li><b>Your data stays safe.</b> The version check still guards every write, so a Dibs mistake, outage or bypass costs a retry, never corrupt data.</li>
         <li><b>Forgiving.</b> Leases, ack timeouts and skipping mean away users and crashed programs never block the line, and drafts are kept.</li>
-        <li><b>Small footprint.</b> No schema in your database, no keys to create. One line per governed endpoint with the middleware planned for the SDKs.</li>
+        <li><b>One line of code.</b> Governing an endpoint is one line (<code>dibs.guard("note/:id")</code> in TypeScript, <code>.WithDibs("note/{id}")</code> in .NET), <code>@dibs.held(...)</code> in Python and <code>dibs.guard(...)</code> in Java. No schema in your database, no keys to create.</li>
+        <li><b>Fast.</b> On one node an acquire or release answers in about 0.06 ms (measured, loopback). A three-node cluster that waits for the disk before it replies takes about 5 ms per write; <code>--no-flush</code> makes that about 0.3 ms. Waiting in a queue takes as long as the holder keeps the record. See <code>docs/performance.md</code>.</li>
         <li><b>Highly available.</b> Three nodes survive one failure; the leader can be killed under load and a new one serves in about 1.5 s.</li>
         <li><b>Easy to inspect.</b> <code>dibs status</code>, <code>dibs watch</code>, resumable events and an outcome lookup for lost replies.</li>
       </ul>
@@ -950,7 +978,7 @@ title/42: held by alice (human), token 7, lease ends in 24s
   <table>
     <tr><th></th><th>Soft lock column</th><th>Dibs</th></tr>
     <tr><td><b>Setup</b></td><td>None. Lives in your database.</td><td>A server (three nodes for HA) and a client library.</td></tr>
-    <tr><td><b>Code per endpoint</b></td><td>A few lines.</td><td>One line with the planned middleware; today a <code>hold</code> block.</td></tr>
+    <tr><td><b>Code per endpoint</b></td><td>A few lines.</td><td>One line of middleware (<code>guard</code> / <code>WithDibs</code>), or a <code>hold</code> block when you need more control.</td></tr>
     <tr><td><b>Waiting in line</b></td><td>No. Callers poll and race, and the loser may starve.</td><td>Fair queue with urgency, aging and short-job cut-in.</td></tr>
     <tr><td><b>Who is editing, live</b></td><td>Only by polling the row.</td><td>Presence and push events, with catch-up after a dropped connection.</td></tr>
     <tr><td><b>Crashed or away holder</b></td><td>Stuck until <code>locked_until</code>, and nobody is told.</td><td>Lease and ack timers; the line moves on and says why.</td></tr>
@@ -964,7 +992,7 @@ title/42: held by alice (human), token 7, lease ends in 24s
   <ul>
     <li><b>Try mode.</b> A no-wait acquire that answers "busy, Alice has it for 40 s" without joining the line, which is the soft-lock experience.</li>
     <li><b>Fail-open for people.</b> A per-route choice, so an edit screen can keep saving (still version-checked) if Dibs is down, while agents and jobs stay fail-closed.</li>
-    <li><b>One-line middleware</b> and a <b>shadow mode</b> that only logs what it would have blocked.</li>
+    <li><b>Shadow mode</b> that only logs what it would have blocked.</li>
     <li><b>Agent-friendly adoption.</b> <code>dibs init</code> and <code>dibs scan</code>, build-time checks for missing locks or version checks, errors that say what to do next, and a repeatable benchmark against other locking approaches.</li>
   </ul>
 
