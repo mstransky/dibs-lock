@@ -83,6 +83,7 @@ java-sdk:
     - (cd spring && mvn -B test)
     - (cd junit && mvn -B test)
     - (cd jpa && mvn -B test)
+    - (cd testcontainers && mvn -B test)   # skipped without Docker
     - (cd starter && mvn -B -q install)
     - (cd starter-test && mvn -B -q install)
     - (cd ../../examples/notes-api-spring && mvn -B test)

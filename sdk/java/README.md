@@ -161,6 +161,19 @@ try (DibsTestServer server = DibsTestServer.start()) {      // a private in-memo
 The binary comes from `$DIBSD`, else `target/debug/dibsd` of a Dibs checkout above the working directory, else the PATH.
 Extra flags are arguments (`DibsTestServer.start("--auth-file", path)`); `stop()` then `restart()` forgets state.
 
+## Test with Docker (Testcontainers)
+
+```java
+try (DibsContainer dibsd = new DibsContainer()) {        // module dibs-testcontainers; image dibs:latest
+    dibsd.start();
+    Dibs alice = dibsd.connect("alice", "human");
+}
+```
+
+Use it when your tests already run containers. `new DibsContainer("registry/dibs:tag")` picks another image,
+`withManualClock()` plus `advanceClock(ms)` moves time by hand. Build the image once with `docker build -t dibs .`.
+Without Docker the module's own tests are skipped; `DibsTestServer` needs no Docker.
+
 ## Build and test
 
 ```

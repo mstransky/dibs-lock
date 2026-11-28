@@ -70,7 +70,7 @@ Things the agents cannot do: they need an account, a credential, a runner, or a 
 
 **What is left in the SDKs (approved; agents do these)**
 - All four: publishing (above), conformance (above). The `dibsd` binary now ships inside the test-server packages (`scripts/bundle-dibsd.sh`); CI must run it per platform before packing.
-- Java: Testcontainers module. (`@Held`, the Boot starters `dibs-spring-boot-starter` and `-test`, the Spring Data JPA
+- Java: (`dibs-testcontainers` is done too; `@Held`, the Boot starters `dibs-spring-boot-starter` and `-test`, the Spring Data JPA
   sample `examples/notes-api-spring` and the WebFlux filter `DibsWebFilter` are done.)
 - Readable docs: `docs/sdks.md` (one task-by-task page for all four languages) is written; still to do is a short
   "how it works inside" page per SDK, and compiled snippets so the examples cannot rot.
