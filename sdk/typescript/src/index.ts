@@ -1,7 +1,7 @@
 /**
  * Dibs client for Node: take a record while you edit it, see who has it.
  *
- *   import { connect } from "dibs-lock";
+ *   import { connect } from "@mstransky/dibs-lock";
  *   const dibs = await connect("127.0.0.1:7878");
  *
  *   await dibs.hold(`order/${id}`, async (lease) => {

@@ -288,7 +288,7 @@ searching each SDK's source, so a "?" means the search found nothing and I did n
   version), for a page that polls and takes the lock when the person starts typing; tested against a real `dibsd`.
   Server-side filtering by a per-record revision would save bandwidth; not needed yet.
 - [x] **Browser presence helper** (TypeScript): `serveLive` (backend, relays one observer per page as SSE) and
-  `watchLive` (page) in `dibs-lock/presence`, tested against a real `dibsd`; the advanced example uses it. Not driven
+  `watchLive` (page) in `@mstransky/dibs-lock/presence`, tested against a real `dibsd`; the advanced example uses it. Not driven
   in a real browser. Taking a free key sends observers no event, so `serveLive` reads the owner from `status`.
 - [x] **Fail-closed SDK test** in all four SDKs: the test starts its own `dibsd`, kills it, then expects
   `DibsUnavailable` from a new `hold` and from `status`, and the held lease to report lost after one window.
@@ -296,7 +296,7 @@ searching each SDK's source, so a "?" means the search found nothing and I did n
   the SDKs only offer `hold`/`status`/`observe`, not raw ops and events, so a runner would need a raw socket
   layer of its own and would test the fixtures, not the SDK (the Rust runner already does that).
 - [x] **Test server helper**: `DibsTestServer` in all four SDKs (.NET `Dibs.Testing`, Java, Python
-  `dibs_lock.testing`, TypeScript `dibs-lock/testing`); each starts a private in-memory `dibsd`, tested, and the
+  `dibs_lock.testing`, TypeScript `@mstransky/dibs-lock/testing`); each starts a private in-memory `dibsd`, tested, and the
   SDK suites use it. `AdvanceClock` is in all four (start the server with `--manual-clock`; `advanceClock` / `AdvanceClockAsync` /
   `advance_clock` ends a lease at once, tested). Java also has a JUnit 5 extension (`sdk/java/junit`, `DibsExtension`: a server per test class, `Dibs` and
   `DibsTestServer` as test parameters). Left: Testcontainers, and shipping the binary with the package.

@@ -19,7 +19,7 @@ npm (2015) and PyPI (2014), both abandoned. NuGet `Dibs` was free.
 |---|---|
 | Server binary / crate | `dibsd` |
 | Core crate | `dibs-core` |
-| npm | `dibs-lock` |
+| npm | `@mstransky/dibs-lock` (scoped: the registry here is GitLab's, which needs a scope) |
 | NuGet | `dibs-lock` (namespace `Dibs`) |
 | PyPI | `dibs-lock` (import name `dibs_lock`; a hyphen is not a valid module name) |
 | Maven | artifactId `dibs-lock` |

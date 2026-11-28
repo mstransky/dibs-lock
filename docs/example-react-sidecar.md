@@ -56,7 +56,7 @@ check, same frontend. An agent or a job that hits a busy note now waits up to
 
 ```diff
  import express, { NextFunction, Request, Response } from "express";
-+import { connect, Actor, ActorKind, DibsAborted, DibsUnavailable, DibsWaitTimeout } from "dibs-lock";
++import { connect, Actor, ActorKind, DibsAborted, DibsUnavailable, DibsWaitTimeout } from "@mstransky/dibs-lock";
  ...
 +let dibs: Awaited<ReturnType<typeof connect>>;
  const app = express();

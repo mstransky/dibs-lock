@@ -1,6 +1,6 @@
 "use strict";
 // eslint-plugin-dibs-lock: keeps an integration honest while an agent (or a person) edits it. The same three checks as the
-// .NET analyzer (DIBS001-003); each message names the fix. They only look at files that import `dibs-lock`.
+// .NET analyzer (DIBS001-003); each message names the fix. They only look at files that import `@mstransky/dibs-lock`.
 const { isFunction, callsAny, mentionsVersion, writeRoute, label, importsDibs, DIBS_CALLS, TAKES_HOLD } = require("./lib");
 
 const DOC = "https://gitlab.com/mstransky/dibs-lock/-/blob/main/docs/integrate.md#eslint";

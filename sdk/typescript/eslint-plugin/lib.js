@@ -80,7 +80,7 @@ const label = (r) => `${r.method.toUpperCase()} ${r.path}`;
 
 /** True if the file imports or requires dibs-lock: the rules do nothing elsewhere. */
 function importsDibs(program) {
-  const isDibs = (s) => typeof s === "string" && (s === "dibs-lock" || s.startsWith("dibs-lock/"));
+  const isDibs = (s) => typeof s === "string" && (s === "dibs-lock" || s.startsWith("dibs-lock/") || s === "@mstransky/dibs-lock" || s.startsWith("@mstransky/dibs-lock/"));
   let found = false;
   walk(program, (n) => {
     if (n.type === "ImportDeclaration" && isDibs(n.source.value)) found = true;

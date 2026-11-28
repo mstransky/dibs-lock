@@ -1,5 +1,5 @@
 {
-  "name": "dibs-lock",
+  "name": "@mstransky/dibs-lock",
   "version": "0.1.0",
   "description": "Client for Dibs: ownership and a FIFO queue for records edited by people, AI agents and jobs.",
   "main": "dist/src/index.js",

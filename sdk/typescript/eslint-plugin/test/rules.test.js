@@ -6,7 +6,7 @@ const { ESLint, RuleTester, Linter } = require("eslint");
 const plugin = require("../index.js");
 
 const tester = new RuleTester({ parserOptions: { ecmaVersion: 2022, sourceType: "module" } });
-const imp = `import { connect } from "dibs-lock";\n`;
+const imp = `import { connect } from "@mstransky/dibs-lock";\n`;
 const rule = (name) => plugin.rules[name];
 
 tester.run("write-needs-hold", rule("write-needs-hold"), {

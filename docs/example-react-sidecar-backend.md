@@ -13,7 +13,7 @@ For live view, urgency and promotion see [the advanced example](example-react-si
 ```sh
 mkdir server && cd server
 npm init -y
-npm i express ./path/to/dibs/sdk/typescript   # the client (package dibs-lock; run `npm run build` there first; not on npm yet)
+npm i express ./path/to/dibs/sdk/typescript   # the client (package @mstransky/dibs-lock; run `npm run build` there first; not on npm yet)
 npm i -D typescript @types/express @types/node tsx
 ```
 
@@ -38,7 +38,7 @@ write goes through your version check.
 
 ```ts
 import express, { NextFunction, Request, Response } from "express";
-import { connect, Actor, ActorKind, DibsAborted, DibsBusy, DibsUnavailable, DibsWaitTimeout, Lease } from "dibs-lock";
+import { connect, Actor, ActorKind, DibsAborted, DibsBusy, DibsUnavailable, DibsWaitTimeout, Lease } from "@mstransky/dibs-lock";
 
 type Note = { text: string; version: number };
 const notes = new Map<string, Note>();            // stand-in for your database

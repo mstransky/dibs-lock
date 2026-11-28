@@ -54,7 +54,7 @@ This is the diff of `advanced.ts` against the basic `index.ts`:
 +//   - a queue endpoint that shows the promotion order and why each waiter sits where it does.
 +// Everything else (edit sessions for people, the version check, fail closed) is unchanged.
  import express, { NextFunction, Request, Response } from "express";
- import { connect, Actor, ActorKind, DibsAborted, DibsBusy, DibsUnavailable, DibsWaitTimeout, Lease } from "dibs-lock";
+ import { connect, Actor, ActorKind, DibsAborted, DibsBusy, DibsUnavailable, DibsWaitTimeout, Lease } from "@mstransky/dibs-lock";
 @@ -16,24 +23,15 @@ app.use((req: Request, _res: Response, next: NextFunction) => {
  });
  const actorOf = (req: Request) => (req as any).actor as Actor;

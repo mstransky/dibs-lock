@@ -119,7 +119,7 @@ A failure names its seed. This is for server developers, not for apps.
 
 `DibsTestServer` starts a private in-memory `dibsd` on a free port and stops it when the test ends. It is in all four
 SDKs: `Dibs.Testing` (.NET, package `dibs-lock-testing`), `dev.dibs.DibsTestServer` (Java), `dibs_lock.testing`
-(Python) and `dibs-lock/testing` (TypeScript). Each exposes the endpoint, a `connect`/`client` helper for an actor,
+(Python) and `@mstransky/dibs-lock/testing` (TypeScript). Each exposes the endpoint, a `connect`/`client` helper for an actor,
 extra `dibsd` flags (`--auth-file`, `--tls-cert`, ...), and `stop` then `start` (or `restart`) to simulate a restart,
 which forgets all state. It finds the binary in this order: `$DIBSD`, the copy shipped in the package, `target/debug/dibsd` of a Dibs
 checkout above the working directory, `dibsd` on the PATH, and says so if none runs. The package copy is put there at release time:

@@ -6,8 +6,8 @@
 //   - a queue endpoint that shows the promotion order and why each waiter sits where it does.
 // Everything else (edit sessions for people, the version check, fail closed) is unchanged.
 import express, { NextFunction, Request, Response } from "express";
-import { serveLive } from "dibs-lock/presence";
-import { connect, Actor, ActorKind, DibsAborted, DibsBusy, DibsUnavailable, DibsWaitTimeout, Lease } from "dibs-lock";
+import { serveLive } from "@mstransky/dibs-lock/presence";
+import { connect, Actor, ActorKind, DibsAborted, DibsBusy, DibsUnavailable, DibsWaitTimeout, Lease } from "@mstransky/dibs-lock";
 
 type Note = { text: string; version: number };
 const notes = new Map<string, Note>();            // stand-in for your database

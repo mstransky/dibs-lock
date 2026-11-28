@@ -10,7 +10,7 @@
  *     const stop = watchLive(`/api/notes/${id}/events`, { onPresence: (e) => ..., onReload: () => refetch() });
  *
  * Events on the stream: `hello` (queue and record, once), `queue`, `presence`, `owner` (`{owner: id | null}`, only when it changes), `changed`, `reload` (events
- * were missed and cannot be replayed: re-read the record). The server side needs `dibs-lock`'s client; the browser side
+ * were missed and cannot be replayed: re-read the record). The server side needs `@mstransky/dibs-lock`'s client; the browser side
  * is plain `EventSource` and imports nothing from Node.
  */
 import type { Actor, Client, DibsEvent } from "./index";

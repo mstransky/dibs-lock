@@ -1,5 +1,5 @@
 import express, { NextFunction, Request, Response } from "express";
-import { connect, Actor, ActorKind, DibsAborted, DibsBusy, DibsUnavailable, DibsWaitTimeout, Lease } from "dibs-lock";
+import { connect, Actor, ActorKind, DibsAborted, DibsBusy, DibsUnavailable, DibsWaitTimeout, Lease } from "@mstransky/dibs-lock";
 
 type Note = { text: string; version: number };
 const notes = new Map<string, Note>();            // stand-in for your database

@@ -3,7 +3,7 @@
 Node 16+, no runtime dependencies.
 
 ```ts
-import { connect } from "dibs-lock";
+import { connect } from "@mstransky/dibs-lock";
 const dibs = await connect("127.0.0.1:7878");        // or set DIBS_ENDPOINT and call connect()
 ```
 
@@ -54,7 +54,7 @@ Browsers never talk to Dibs. The backend relays one observer per open page as Se
 follows that stream:
 
 ```ts
-import { serveLive, watchLive } from "dibs-lock/presence";
+import { serveLive, watchLive } from "@mstransky/dibs-lock/presence";
 
 app.get("/api/notes/:id/events", (req, res) => void serveLive(dibs, `note/${req.params.id}`, req, res, { actor }));
 
@@ -131,7 +131,7 @@ A record that went idle comes back as null/None. The first call, with no `last`,
 Off by default. Mount one middleware and the client is a small HTTP API under `/dibs`:
 
 ```ts
-import { dibsApi } from "dibs-lock/api";
+import { dibsApi } from "@mstransky/dibs-lock/api";
 
 app.use(dibsApi(dibs, { expose: "read" }));   // status, queue, poll, live observe (server-sent events)
 app.use(dibsApi(dibs, { expose: "all" }));    // adds hold + heartbeat + release, reprioritize, policy
@@ -154,7 +154,7 @@ Dibs orders writers; it does not make a write correct, so keep your version chec
 ## Test your own code
 
 ```ts
-import { DibsTestServer } from "dibs-lock/testing";
+import { DibsTestServer } from "@mstransky/dibs-lock/testing";
 const server = await DibsTestServer.start();                 // a private in-memory dibsd on a free port
 const dibs = await server.connect({ id: "alice", kind: "human" });
 await server.stop();

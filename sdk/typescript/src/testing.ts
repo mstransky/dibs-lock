@@ -1,5 +1,5 @@
 /**
- * A private `dibsd` for your own tests (`import { DibsTestServer } from "dibs-lock/testing"`).
+ * A private `dibsd` for your own tests (`import { DibsTestServer } from "@mstransky/dibs-lock/testing"`).
  *
  *   const server = await DibsTestServer.start();            // a free port, in memory (--dev)
  *   const dibs = await server.connect({ id: "alice", kind: "human" });
