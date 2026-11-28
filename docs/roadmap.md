@@ -54,7 +54,7 @@ Things the agents cannot do: they need an account, a credential, a runner, or a 
   pipeline of the current commit, the Windows job in particular (it is allowed to fail until you have seen it pass).
 
 **Decisions**
-- [ ] **Conformance runs in the SDKs.** The fixtures (`conformance/*.ndjson`) are ops and expected events, but the SDKs
+- [x] **Conformance runs in the SDKs: decided not to (2026-11-28, option a).** The Rust runner checks the server against the fixtures and each SDK has its own tests against a real `dibsd`; a second runner per language would repeat the server check. Revisit when someone outside the project writes an SDK and wants a conformance kit. The options were: The fixtures (`conformance/*.ndjson`) are ops and expected events, but the SDKs
   expose `hold`/`status`/`observe`. Options: (a) leave it: the Rust runner already checks the server and each SDK has its
   own tests against a real `dibsd` (recommended); (b) each SDK gets a small raw-socket runner, which tests the fixtures
   and not the SDK; (c) expose a raw `send(op)` in each SDK for tests only. Say which.
@@ -68,7 +68,7 @@ Things the agents cannot do: they need an account, a credential, a runner, or a 
 - A coverage table (every protocol op has one call in every SDK) in `docs/sdk-spec.md`.
 
 **What is left in the SDKs (approved; agents do these)**
-- All four: publishing (above), conformance (above). The `dibsd` binary now ships inside the test-server packages (`scripts/bundle-dibsd.sh`); CI must run it per platform before packing.
+- All four: publishing (above). The `dibsd` binary now ships inside the test-server packages (`scripts/bundle-dibsd.sh`); CI must run it per platform before packing.
 - Java: (`dibs-testcontainers` is done too; `@Held`, the Boot starters `dibs-spring-boot-starter` and `-test`, the Spring Data JPA
   sample `examples/notes-api-spring` and the WebFlux filter `DibsWebFilter` are done.)
 - Readable docs: `docs/sdks.md` (one task-by-task page for all four languages) is written; still to do is a short
@@ -263,7 +263,7 @@ private `dibsd`; `examples/hello-dibs-dotnet` uses it). **Java, Python and TypeS
 exist** (`sdk/java`, `sdk/python`, `sdk/typescript`: hold with auto-renew, FIFO wait, busy/timeout,
 status, lazy reconnect, one-line guards, `observe` with replay after a reconnect; each has tests
 against a real `dibsd`; no conformance runs, not published). The EF Core interceptor, `DibsTestServer` packages and the web
-middleware are done; SDK conformance runs are the open decision (see "To do for you").
+middleware are done; SDK conformance runs were decided against (see "To do for you").
 
 Spec: [sdk-spec.md](sdk-spec.md). Tests: [testing.md](testing.md). Each SDK
 ships with a testing package (`DibsTestServer`) and a sample CRUD app
@@ -292,7 +292,7 @@ searching each SDK's source, so a "?" means the search found nothing and I did n
   in a real browser. Taking a free key sends observers no event, so `serveLive` reads the owner from `status`.
 - [x] **Fail-closed SDK test** in all four SDKs: the test starts its own `dibsd`, kills it, then expects
   `DibsUnavailable` from a new `hold` and from `status`, and the held lease to report lost after one window.
-- [ ] **Conformance runs** in all four SDKs (`conformance/*.ndjson` against `--manual-clock`). Open question:
+- [x] **Conformance runs** in all four SDKs: not needed (see "To do for you"). It was open because:
   the SDKs only offer `hold`/`status`/`observe`, not raw ops and events, so a runner would need a raw socket
   layer of its own and would test the fixtures, not the SDK (the Rust runner already does that).
 - [x] **Test server helper**: `DibsTestServer` in all four SDKs (.NET `Dibs.Testing`, Java, Python
