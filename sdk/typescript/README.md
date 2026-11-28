@@ -166,3 +166,5 @@ flags go in `{ args: [...] }`; `stop()` then `restart()` forgets state.
 ## Test
 
 `cargo build -p dibsd`, then `npm install && npm test`.
+
+How this SDK works inside: [INSIDE.md](INSIDE.md).

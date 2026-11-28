@@ -151,3 +151,5 @@ client underneath.
 child row changed, so a stale write still fails; see [docs/integrate.md](../../docs/integrate.md) 3c.
 
 Tests: `cargo build -p dibsd`, then `dotnet test Dibs.Client.Tests` (starts a private copy of `target/debug/dibsd`).
+
+How this SDK works inside: [INSIDE.md](INSIDE.md).

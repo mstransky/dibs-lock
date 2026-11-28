@@ -218,3 +218,5 @@ children. Hibernate 5.6 (`javax.persistence`); having the jar on the classpath i
 new DibsExtension("--manual-clock")`, then `d.server().advanceClock(31_000)` ends a 30 s lease with no sleeping.
 
 Not yet: Testcontainers, a Spring Data JPA sample app, a `@Held` method annotation.
+
+How this SDK works inside: [INSIDE.md](INSIDE.md).

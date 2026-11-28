@@ -173,3 +173,5 @@ with DibsTestServer() as server:          # a private in-memory dibsd on a free 
 
 The binary comes from `$DIBSD`, else `target/debug/dibsd` of a Dibs checkout above this file, else the PATH. Extra
 flags are arguments (`DibsTestServer("--auth-file", path)`); `stop()` then `start()` is a restart that forgets state.
+
+How this SDK works inside: [INSIDE.md](INSIDE.md).

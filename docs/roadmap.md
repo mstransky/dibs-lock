@@ -34,7 +34,7 @@ check.
 5. **Operate** (M5): more metrics (cut-in time per key, fail-closed time, cluster snapshot age, version-conflict
    rate), a Grafana dashboard and alert rules, Windows Service mode, systemd unit and Helm chart, aarch64 and Windows
    release builds.
-6. **SDK gaps** (M4, M4.5): a published image and prebuilt binaries, a short "how it works inside" page per SDK, publishing (Testcontainers, the extras, `dibs lint`, compiled snippets and the fresh-clone check are done).
+6. **SDK gaps** (M4, M4.5): a published image and prebuilt binaries, publishing (the "how it works inside" pages, Testcontainers, the extras, `dibs lint`, compiled snippets and the fresh-clone check are done).
 7. **Security left:** an external review; no lockout on guessing a
    secret (accepted risk).
 8. **Before going public:** final registry names, CONTRIBUTING and a code of conduct.
