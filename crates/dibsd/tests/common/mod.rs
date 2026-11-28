@@ -38,6 +38,20 @@ impl Node {
         Some(s.code().unwrap_or(-1))
     }
 
+    /// Drop this node's messages to the nodes with these ids (needs `--features fault-injection`); `&[]` heals.
+    pub fn cut_to(&self, ids: &[usize]) {
+        let text: String = ids
+            .iter()
+            .map(|i| {
+                format!(
+                    "{i}
+"
+                )
+            })
+            .collect();
+        std::fs::write(self.data.join("cut"), text).unwrap();
+    }
+
     pub fn stderr(&self) -> String {
         std::fs::read_to_string(self.data.join("stderr.log")).unwrap_or_default()
     }

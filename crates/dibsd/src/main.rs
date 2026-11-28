@@ -1139,6 +1139,20 @@ async fn fault_watch(log: dibs_raft::LogStore, dir: PathBuf) {
     }
 }
 
+/// Test builds only: a file `cut` in the data directory lists node ids, one per line; this node's messages to those
+/// nodes are dropped until the file is emptied or removed (a partition, one direction at a time).
+#[cfg(feature = "fault-injection")]
+async fn cut_watch(me: NodeId, faults: dibs_raft::LinkFaults, dir: PathBuf) {
+    loop {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let text = std::fs::read_to_string(dir.join("cut")).unwrap_or_default();
+        faults.heal();
+        for id in text.lines().filter_map(|l| l.trim().parse::<NodeId>().ok()) {
+            faults.cut(me, id);
+        }
+    }
+}
+
 /// Start this node's part of a cluster: the Raft node, the peer listener, the
 /// proposal pipe and the leader's ticker. Returns once the node is running.
 async fn start_cluster(hub: &Arc<Mutex<Hub>>, opts: &Opts) {
@@ -1211,10 +1225,17 @@ async fn start_cluster(hub: &Arc<Mutex<Hub>>, opts: &Opts) {
         max_in_snapshot_log_to_keep: opts.snapshot_every.min(1_000),
         ..Default::default()
     };
+    let network = TcpNetwork::new(security.clone());
+    #[cfg(feature = "fault-injection")]
+    let network = {
+        let faults = dibs_raft::LinkFaults::default();
+        tokio::spawn(cut_watch(me, faults.clone(), dir.clone()));
+        network.with_faults(me, faults)
+    };
     let raft = Raft::new(
         me,
         Arc::new(cfg.validate().expect("raft config")),
-        TcpNetwork::new(security.clone()),
+        network,
         log,
         sm.clone(),
     )
