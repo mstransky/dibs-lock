@@ -94,3 +94,8 @@ the disk first, or it will stop again. A single node (`--data` without
 `--peers`) that cannot write its snapshot counts `dibs_snapshot_failures_total`,
 keeps the last good snapshot, retries on the next interval and keeps serving;
 alert on that counter.
+
+Peer connections that go quiet are closed after 60 s, and a peer that stops
+reading its answers is cut off after 2 s. A node that dies without closing its
+connection (power loss, a dropped route) therefore leaves nothing behind on the
+others; when it returns it reconnects.

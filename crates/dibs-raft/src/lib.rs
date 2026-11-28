@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 pub use log_store::{Fault, LogStore};
 pub use network::{NetworkFactory, Router};
 pub use state_machine::{InstallHook, StateMachine};
-pub use tcp::{serve_peers, PeerSecurity, PeerTls, TcpLink, TcpNetwork};
+pub use tcp::{serve_peers, serve_peers_with, PeerSecurity, PeerTls, TcpLink, TcpNetwork};
 
 pub use openraft;
 

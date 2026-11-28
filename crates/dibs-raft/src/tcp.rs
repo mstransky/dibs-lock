@@ -48,6 +48,9 @@ type Conn = Box<dyn Io>;
 const RPC_TIMEOUT: Duration = Duration::from_secs(2);
 /// A snapshot is the whole state in one message, so it gets longer.
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(30);
+/// A peer connection that sends nothing for this long is closed. A peer that is gone without a FIN (power loss, a
+/// dropped route) would otherwise hold a task and a socket for ever; a live peer reconnects on its next call.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Serialize, Deserialize)]
 enum Rpc {
@@ -77,6 +80,16 @@ fn down(why: impl ToString) -> Unreachable<TypeConfig> {
 /// Answer peers' RPCs against `raft` until the listener fails. With a secret in `security`, a peer must send it as its
 /// first line (`{"auth": SECRET}`) or the connection is closed; with TLS it must complete a mutual handshake first.
 pub async fn serve_peers(raft: Raft, listener: TcpListener, security: PeerSecurity) {
+    serve_peers_with(raft, listener, security, IDLE_TIMEOUT).await;
+}
+
+/// `serve_peers` with its own idle limit (a connection that sends nothing for `idle` is closed), for tests.
+pub async fn serve_peers_with(
+    raft: Raft,
+    listener: TcpListener,
+    security: PeerSecurity,
+    idle: Duration,
+) {
     loop {
         let Ok((stream, _)) = listener.accept().await else {
             return;
@@ -104,7 +117,7 @@ pub async fn serve_peers(raft: Raft, listener: TcpListener, security: PeerSecuri
                     return;
                 }
             }
-            while let Ok(Some(line)) = lines.next_line().await {
+            while let Ok(Ok(Some(line))) = tokio::time::timeout(idle, lines.next_line()).await {
                 let resp = match serde_json::from_str::<Rpc>(&line) {
                     Ok(rpc) => handle(&raft, rpc).await,
                     Err(e) => Resp::Err(e.to_string()),
@@ -113,7 +126,11 @@ pub async fn serve_peers(raft: Raft, listener: TcpListener, security: PeerSecuri
                     return;
                 };
                 out.push(b'\n');
-                if w.write_all(&out).await.is_err() {
+                // A peer that stopped reading must not hold this task for ever.
+                if !matches!(
+                    tokio::time::timeout(RPC_TIMEOUT, w.write_all(&out)).await,
+                    Ok(Ok(()))
+                ) {
                     return;
                 }
             }
