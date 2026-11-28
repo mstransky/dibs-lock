@@ -140,6 +140,7 @@ async fn peer_port(idle: Duration) -> std::net::SocketAddr {
         l,
         PeerSecurity::default(),
         idle,
+        1 << 20,
     ));
     addr
 }
@@ -217,4 +218,68 @@ async fn a_peer_that_never_reads_its_answers_is_cut_off() {
         );
     };
     assert_eq!(outcome, "cut");
+}
+
+/// Writes without a newline until the server closes the connection; how many bytes it took, or `None` if it never did.
+async fn endless_line(addr: std::net::SocketAddr, prefix: &[u8], limit: usize) -> Option<usize> {
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    s.write_all(prefix).await.ok();
+    let chunk = vec![b'x'; 64 * 1024];
+    let mut sent = 0;
+    while sent < limit {
+        match tokio::time::timeout(Duration::from_secs(5), s.write_all(&chunk)).await {
+            Ok(Ok(())) => sent += chunk.len(),
+            _ => return Some(sent),
+        }
+    }
+    None
+}
+
+#[tokio::test]
+async fn a_peer_that_sends_a_line_without_end_is_cut_off_at_the_limit() {
+    // serve with a 1 MiB message limit (see `peer_port`).
+    let addr = peer_port(Duration::from_secs(60)).await;
+    let sent = endless_line(addr, b"", 64 << 20).await;
+    assert!(
+        sent.is_some_and(|n| n < 16 << 20),
+        "the server took {sent:?} bytes of one line"
+    );
+}
+
+#[tokio::test]
+async fn a_message_under_the_limit_is_still_answered() {
+    let addr = peer_port(Duration::from_secs(60)).await;
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    let mut line = vec![b'x'; 512 << 10];
+    line.push(b'\n');
+    s.write_all(&line).await.unwrap();
+    let mut r = BufReader::new(s);
+    let mut answer = String::new();
+    let n = tokio::time::timeout(Duration::from_secs(5), r.read_line(&mut answer))
+        .await
+        .expect("an answer")
+        .unwrap();
+    assert!(n > 0, "closed instead of answering a 512 KiB line");
+}
+
+#[tokio::test]
+async fn the_secret_line_is_held_to_a_few_kilobytes() {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    let security = PeerSecurity {
+        secret: Some("s3cret".into()),
+        ..Default::default()
+    };
+    tokio::spawn(serve_peers_with(
+        raft(1).await,
+        l,
+        security,
+        Duration::from_secs(60),
+        1 << 30,
+    ));
+    let sent = endless_line(addr, b"", 64 << 20).await;
+    assert!(
+        sent.is_some_and(|n| n < 1 << 20),
+        "the server took {sent:?} bytes before the secret"
+    );
 }

@@ -17,7 +17,7 @@ use openraft::raft::{
 };
 use openraft::OptionalSend;
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::rustls::pki_types::ServerName;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
@@ -53,6 +53,37 @@ const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(30);
 /// A peer connection that sends nothing for this long is closed. A peer that is gone without a FIN (power loss, a
 /// dropped route) would otherwise hold a task and a socket for ever; a live peer reconnects on its next call.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// The longest message a peer may send: a snapshot is the whole state in one line, so this is generous, but it is a
+/// bound. The shared-secret line is held to `MAX_AUTH_LINE`.
+const MAX_MESSAGE: usize = 256 << 20;
+const MAX_AUTH_LINE: usize = 4096;
+
+/// One line of at most `max` bytes (without the newline), or `None` at end of input. A longer line is an error and
+/// at most `max + 1` bytes are buffered.
+async fn read_capped<R: AsyncBufRead + Unpin>(
+    r: &mut R,
+    max: usize,
+) -> std::io::Result<Option<String>> {
+    let mut buf = Vec::new();
+    let n = (&mut *r)
+        .take(max as u64 + 1)
+        .read_until(b'\n', &mut buf)
+        .await?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if buf.last() == Some(&b'\n') {
+        buf.pop();
+    } else if buf.len() > max {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "message too long",
+        ));
+    }
+    String::from_utf8(buf)
+        .map(Some)
+        .map_err(|_| std::io::ErrorKind::InvalidData.into())
+}
 
 #[derive(Serialize, Deserialize)]
 enum Rpc {
@@ -82,15 +113,17 @@ fn down(why: impl ToString) -> Unreachable<TypeConfig> {
 /// Answer peers' RPCs against `raft` until the listener fails. With a secret in `security`, a peer must send it as its
 /// first line (`{"auth": SECRET}`) or the connection is closed; with TLS it must complete a mutual handshake first.
 pub async fn serve_peers(raft: Raft, listener: TcpListener, security: PeerSecurity) {
-    serve_peers_with(raft, listener, security, IDLE_TIMEOUT).await;
+    serve_peers_with(raft, listener, security, IDLE_TIMEOUT, MAX_MESSAGE).await;
 }
 
-/// `serve_peers` with its own idle limit (a connection that sends nothing for `idle` is closed), for tests.
+/// `serve_peers` with its own limits (a connection that sends nothing for `idle` is closed; a message longer than
+/// `max_message` bytes closes it too), for tests.
 pub async fn serve_peers_with(
     raft: Raft,
     listener: TcpListener,
     security: PeerSecurity,
     idle: Duration,
+    max_message: usize,
 ) {
     loop {
         let Ok((stream, _)) = listener.accept().await else {
@@ -111,15 +144,18 @@ pub async fn serve_peers_with(
                 }
             };
             let (r, mut w) = tokio::io::split(stream);
-            let mut lines = BufReader::new(r).lines();
+            let mut lines = BufReader::new(r);
             if let Some(secret) = secret {
-                let first = tokio::time::timeout(RPC_TIMEOUT, lines.next_line()).await;
+                let first =
+                    tokio::time::timeout(RPC_TIMEOUT, read_capped(&mut lines, MAX_AUTH_LINE)).await;
                 let ok = matches!(&first, Ok(Ok(Some(l))) if secret_matches(l, &secret));
                 if !ok {
                     return;
                 }
             }
-            while let Ok(Ok(Some(line))) = tokio::time::timeout(idle, lines.next_line()).await {
+            while let Ok(Ok(Some(line))) =
+                tokio::time::timeout(idle, read_capped(&mut lines, max_message)).await
+            {
                 let resp = match serde_json::from_str::<Rpc>(&line) {
                     Ok(rpc) => handle(&raft, rpc).await,
                     Err(e) => Resp::Err(e.to_string()),
@@ -319,10 +355,9 @@ impl TcpLink {
         let mut out = serde_json::to_vec(rpc).map_err(std::io::Error::other)?;
         out.push(b'\n');
         conn.get_mut().write_all(&out).await?;
-        let mut line = String::new();
-        if conn.read_line(&mut line).await? == 0 {
+        let Some(line) = read_capped(conn, MAX_MESSAGE).await? else {
             return Err(std::io::ErrorKind::UnexpectedEof.into());
-        }
+        };
         serde_json::from_str(&line).map_err(std::io::Error::other)
     }
 }
