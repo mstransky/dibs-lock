@@ -436,6 +436,10 @@ struct Hub {
     who: HashMap<ConnId, Arc<auth::Identity>>,
     /// Keys each connection follows, for `Limits::max_subscriptions`.
     sub_count: HashMap<ConnId, usize>,
+    /// What each connection is in, so closing it costs what it holds and not a scan of every key (a reconnect storm
+    /// closes thousands at once): the keys it follows, and its claims.
+    conn_keys: HashMap<ConnId, HashSet<String>>,
+    conn_claims: HashMap<ConnId, HashSet<(String, Token)>>,
     engine: Engine,
     cluster: Option<Cluster>,
     /// Start time of this process; tags proposals (see `Origin`).
@@ -496,7 +500,14 @@ impl Hub {
         for e in events {
             if let Event::Ended { key, token, .. } = e {
                 if let Some(m) = self.claims.get_mut(key) {
-                    m.remove(token);
+                    if let Some(conn) = m.remove(token) {
+                        if let Some(set) = self.conn_claims.get_mut(&conn) {
+                            set.remove(&(key.clone(), *token));
+                            if set.is_empty() {
+                                self.conn_claims.remove(&conn);
+                            }
+                        }
+                    }
                     if m.is_empty() {
                         self.claims.remove(key);
                     }
@@ -586,10 +597,22 @@ impl Hub {
             Command::Acquire { key, .. } => {
                 self.subscribe(key, conn);
                 if let Reply::Owner { token, .. } | Reply::Queued { token, .. } = reply {
-                    self.claims
+                    if let Some(old) = self
+                        .claims
                         .entry(key.clone())
                         .or_default()
-                        .insert(*token, conn);
+                        .insert(*token, conn)
+                    {
+                        if old != conn {
+                            if let Some(set) = self.conn_claims.get_mut(&old) {
+                                set.remove(&(key.clone(), *token));
+                            }
+                        }
+                    }
+                    self.conn_claims
+                        .entry(conn)
+                        .or_default()
+                        .insert((key.clone(), *token));
                 }
             }
             Command::Observe { key, fields, .. } => self.subscribe_viewer(key, conn, fields),
@@ -601,6 +624,10 @@ impl Hub {
     fn subscribe(&mut self, key: &str, conn: ConnId) {
         if self.subs.entry(key.to_owned()).or_default().insert(conn) {
             *self.sub_count.entry(conn).or_default() += 1;
+            self.conn_keys
+                .entry(conn)
+                .or_default()
+                .insert(key.to_owned());
         }
         self.viewer_only.remove(&(key.to_owned(), conn));
     }
@@ -612,6 +639,10 @@ impl Hub {
         let entry = (key.to_owned(), conn);
         if fresh {
             *self.sub_count.entry(conn).or_default() += 1;
+            self.conn_keys
+                .entry(conn)
+                .or_default()
+                .insert(key.to_owned());
             self.viewer_only.insert(entry, fields.to_vec());
         } else if let Some(f) = self.viewer_only.get_mut(&entry) {
             if f.is_empty() || fields.is_empty() {
@@ -631,6 +662,9 @@ impl Hub {
         self.viewer_only.remove(&(key.to_owned(), conn));
         if let Some(set) = self.subs.get_mut(key) {
             if set.remove(&conn) {
+                if let Some(k) = self.conn_keys.get_mut(&conn) {
+                    k.remove(key);
+                }
                 if let Some(n) = self.sub_count.get_mut(&conn) {
                     *n = n.saturating_sub(1);
                 }
@@ -647,16 +681,26 @@ impl Hub {
         self.kick.remove(&conn);
         self.sub_count.remove(&conn);
         self.abandoned.retain(|(c, _)| *c != conn);
-        self.viewer_only.retain(|(_, c), _| *c != conn);
-        self.watching.retain(|(_, c)| *c != conn);
-        self.claims.retain(|_, m| {
-            m.retain(|_, c| *c != conn);
-            !m.is_empty()
-        });
-        self.subs.retain(|_, set| {
-            set.remove(&conn);
-            !set.is_empty()
-        });
+        for key in self.conn_keys.remove(&conn).unwrap_or_default() {
+            self.viewer_only.remove(&(key.clone(), conn));
+            self.watching.remove(&(key.clone(), conn));
+            if let Some(set) = self.subs.get_mut(&key) {
+                set.remove(&conn);
+                if set.is_empty() {
+                    self.subs.remove(&key);
+                }
+            }
+        }
+        for (key, token) in self.conn_claims.remove(&conn).unwrap_or_default() {
+            if let Some(m) = self.claims.get_mut(&key) {
+                if m.get(&token) == Some(&conn) {
+                    m.remove(&token);
+                }
+                if m.is_empty() {
+                    self.claims.remove(&key);
+                }
+            }
+        }
     }
 
     /// Would following `key` push `conn` past `max_subscriptions`? A key it already follows is free.
