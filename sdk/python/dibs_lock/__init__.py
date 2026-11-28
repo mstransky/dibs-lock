@@ -683,6 +683,11 @@ class Client:
                 changed[k] = rec
         return Poll(changed, state)
 
+    def ping(self) -> dict:
+        """Ask the server it is talking to: ``now`` (its clock, ms); on a cluster node also ``role`` and ``leader``."""
+        r = self._request({"op": "ping"})
+        return {k: v for k, v in r.items() if k not in ("id", "result")}
+
     def outcome(self, idempotency_key: str) -> Optional[dict]:
         return self._request({"op": "outcome", "idempotency_key": idempotency_key}).get("outcome")
 

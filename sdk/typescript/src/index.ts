@@ -563,6 +563,9 @@ export class Client {
   }
 
   /** The key's record (`owner`, `queue`, `viewers`), or null when nobody holds it. */
+  /** The server's answer to a ping: `now` (its clock, ms); on a cluster node also `role` and `leader`. */
+  async ping(): Promise<Msg> { const { id, result, ...rest } = await this.send({ op: "ping" }); return rest; }
+
   async status(key: string): Promise<Msg | null> { return (await this.send({ op: "status", key })).record ?? null; }
   async statusMany(keys: string[]): Promise<Record<string, Msg>> { return (await this.send({ op: "status_many", keys })).records ?? {}; }
 

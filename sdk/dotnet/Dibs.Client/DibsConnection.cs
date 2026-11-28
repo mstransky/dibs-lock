@@ -251,6 +251,10 @@ public sealed class DibsConnection : IAsyncDisposable
     }
 
     /// <summary>The key's record, or a JSON null element if the key is idle.</summary>
+    /// <summary>The server's answer to a ping: <c>now</c> (its clock, ms); on a cluster node also <c>role</c> and <c>leader</c>.</summary>
+    public async Task<JsonElement> PingAsync(CancellationToken ct = default) =>
+        await RequestAsync(new JsonObject { ["op"] = "ping" }, ct);
+
     public async Task<JsonElement> StatusAsync(string key, CancellationToken ct = default) =>
         (await RequestAsync(new JsonObject { ["op"] = "status", ["key"] = key }, ct)).GetProperty("record");
 

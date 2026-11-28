@@ -175,6 +175,14 @@ public final class Dibs implements AutoCloseable {
         }
     }
 
+    /** The server's answer to a ping: {@code now} (its clock, ms); on a cluster node also {@code role} and {@code leader}. */
+    public Map<String, Object> ping() {
+        Map<String, Object> r = new java.util.LinkedHashMap<>(send(map("op", "ping")));
+        r.remove("id");
+        r.remove("result");
+        return r;
+    }
+
     /** The key's record ({@code owner}, {@code queue}, {@code viewers}), or {@code null} when nobody holds it. */
     @SuppressWarnings("unchecked")
     public Map<String, Object> status(String key) {

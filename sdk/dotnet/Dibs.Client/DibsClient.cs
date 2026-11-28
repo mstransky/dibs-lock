@@ -346,6 +346,10 @@ public sealed class DibsClient : IDibsClient
 
     // ---- reads -----------------------------------------------------------------
 
+    /// <summary>The server's answer to a ping: <c>now</c> (its clock, ms); on a cluster node also <c>role</c> and <c>leader</c>.</summary>
+    public Task<JsonElement> PingAsync(CancellationToken ct = default) =>
+        CallAsync(c => c.PingAsync(ct), _opt.ConnectTimeout, ct);
+
     public Task<JsonElement> StatusAsync(string key, CancellationToken ct = default) =>
         CallAsync(c => c.StatusAsync(key, ct), _opt.ConnectTimeout, ct);
 

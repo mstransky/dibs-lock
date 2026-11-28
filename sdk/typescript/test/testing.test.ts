@@ -36,6 +36,15 @@ const tests: Record<string, () => Promise<void>> = {
       assert.equal(await b.status("clock/1"), null);
     } finally { await server.stop(); }
   },
+  async "ping reports the server clock"() {
+    const server = await DibsTestServer.start({ args: ["--manual-clock"] });
+    try {
+      const a = await server.connect({ id: "alice", kind: "human" });
+      assert.equal((await a.ping()).now, 0);
+      await server.advanceClock(5000);
+      assert.equal((await a.ping()).now, 5000);
+    } finally { await server.stop(); }
+  },
   async "advanceClock needs the flag"() {
     const server = await DibsTestServer.start();
     try { await assert.rejects(server.advanceClock(1000), /manual-clock/); } finally { await server.stop(); }

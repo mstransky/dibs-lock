@@ -41,6 +41,16 @@ public class TestServerTests
     }
 
     [Fact]
+    public async Task Ping_reports_the_server_clock()
+    {
+        using var server = new DibsTestServer("--manual-clock");
+        var a = await server.ConnectAsync("alice");
+        Assert.Equal(0, (await a.PingAsync()).GetProperty("now").GetInt64());
+        await server.AdvanceClockAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(5000, (await a.PingAsync()).GetProperty("now").GetInt64());
+    }
+
+    [Fact]
     public async Task AdvanceClock_needs_the_flag()
     {
         using var server = new DibsTestServer();

@@ -469,6 +469,15 @@ public final class DibsTest {
                 }
             });
 
+            test("ping reports the server clock", () -> {
+                try (DibsTestServer server = DibsTestServer.start("--manual-clock")) {
+                    Dibs a = server.connect("alice", "human");
+                    check(((Number) a.ping().get("now")).longValue() == 0, "starts at 0");
+                    server.advanceClock(5000);
+                    check(((Number) a.ping().get("now")).longValue() == 5000, "moved");
+                }
+            });
+
             test("advanceClock needs the flag", () -> {
                 try (DibsTestServer server = DibsTestServer.start()) {
                     try { server.advanceClock(1000); check(false, "should fail"); }

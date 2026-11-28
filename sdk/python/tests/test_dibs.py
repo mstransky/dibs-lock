@@ -494,6 +494,13 @@ class TestServerTests(unittest.TestCase):
             self.assertIsNone(server.client("bob").status("clock/1"))
             del lease
 
+    def test_ping_reports_the_servers_clock(self):
+        with DibsTestServer("--manual-clock", exe=EXE) as server:
+            c = server.client("alice")
+            self.assertEqual(c.ping()["now"], 0)
+            server.advance_clock(5000)
+            self.assertEqual(c.ping()["now"], 5000)
+
     def test_advance_clock_needs_the_flag(self):
         with DibsTestServer(exe=EXE) as server:
             with self.assertRaises(RuntimeError):
