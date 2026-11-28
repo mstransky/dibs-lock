@@ -68,7 +68,7 @@ Things the agents cannot do: they need an account, a credential, a runner, or a 
 - A coverage table (every protocol op has one call in every SDK) in `docs/sdk-spec.md`.
 
 **What is left in the SDKs (approved; agents do these)**
-- All four: publishing (above). The `dibsd` binary now ships inside the test-server packages (`scripts/bundle-dibsd.sh`); CI must run it per platform before packing.
+- All four: publishing (above). The `dibsd` binary now ships inside the test-server packages (`scripts/bundle-dibsd.sh`); the `bundle-dibsd` CI job runs it for linux-x64 on tags (other platforms and the packing jobs come with publishing).
 - Java: (`dibs-testcontainers` is done too; `@Held`, the Boot starters `dibs-spring-boot-starter` and `-test`, the Spring Data JPA
   sample `examples/notes-api-spring` and the WebFlux filter `DibsWebFilter` are done.)
 - Readable docs: `docs/sdks.md` (one task-by-task page for all four languages) is written; still to do is a short

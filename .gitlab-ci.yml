@@ -209,3 +209,20 @@ release-linux-musl:
     - mkdir -p dist && cp target/release/dibsd target/release/dibs dist/
   artifacts:
     paths: [dist/]
+
+# Put the static dibsd into every SDK package directory, so the packing jobs (publishing, later) ship a test server
+# that runs without Rust. One run per platform; only linux-x64 is built here so far.
+bundle-dibsd:
+  image: alpine:3.20
+  stage: release
+  needs: [release-linux-musl]
+  rules:
+    - if: $CI_COMMIT_TAG
+  script:
+    - sh scripts/bundle-dibsd.sh dist/dibsd linux-x64
+  artifacts:
+    paths:
+      - sdk/typescript/native/
+      - sdk/python/dibs_lock/native/
+      - sdk/java/src/main/resources/dibs-native/
+      - sdk/dotnet/Dibs.Testing/native/
