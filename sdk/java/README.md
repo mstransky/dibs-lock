@@ -64,6 +64,7 @@ hold lasts, renewed for you), `shortWork(true)`, `onQueued(position -> ...)`, `a
 
 ## Watch a record (read presence)
 
+<!-- docs:observe-java -->
 ```java
 try (Observation ob = dibs.observe("note/" + id,
         ObserveOptions.defaults().fields("title").onGap(() -> reloadFromDatabase()),
@@ -78,8 +79,13 @@ connection's reader thread, so keep it short. `close()` leaves.
 
 ## Who is next, and promoting a waiter
 
+<!-- docs:urgency-java -->
 ```java
-dibs.hold("note/1", HoldOptions.defaults().urgency("high"));   // goes ahead of normal waiters (a normal waiter also ages to high)
+Lease lease = dibs.hold("note/1", HoldOptions.defaults().urgency("high"));   // goes ahead of normal waiters (a normal waiter also ages to high)
+```
+
+<!-- docs:queue-java -->
+```java
 List<Map<String, Object>> line = dibs.queue("note/1");         // token, actor, urgency, effective, why (urgent|aged|cut_in|fifo), in promotion order
 dibs.reprioritize("note/1", token, "high");                    // anyone may; only queued claims
 dibs.statusMany(List.of("note/1", "note/2"));                  // records of the keys that are held
@@ -101,6 +107,7 @@ Dibs.retryConflicts(() -> {      // full-jitter backoff, 5 tries by default
 
 ## Tune the order for a group of keys
 
+<!-- docs:policy-java -->
 ```java
 dibs.setPolicy("title/", 5_000L, 60_000L);   // cut-in cap, aging time; null leaves a field at the server value
 dibs.removePolicy("title/");
@@ -114,6 +121,7 @@ A page that checks every second or two does not need a stream. `poll` asks for t
 returns only those whose owner, queue, viewers or version differ from the last look; keep `state` and pass it back.
 Lock the record yourself when the person starts typing (a `hold` with no queue; see the sidecar examples).
 
+<!-- docs:poll-java -->
 ```java
 Dibs.Poll r = dibs.poll(List.of("note/1", "note/2"), last);   // last is null the first time
 last = r.state;
@@ -124,6 +132,7 @@ A record that went idle comes back as null/None. The first call, with no `last`,
 
 ## See who has it
 
+<!-- docs:status-java -->
 ```java
 Map<String, Object> rec = dibs.status("order/42");   // owner, queue, viewers, or null when nobody holds it
 ```

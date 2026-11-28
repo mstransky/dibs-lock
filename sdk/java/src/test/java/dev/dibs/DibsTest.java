@@ -68,6 +68,10 @@ public final class DibsTest {
         throw last;
     }
 
+    static final List<String> shown = new java.util.concurrent.CopyOnWriteArrayList<>();
+    static void show(String key, Object rec) { shown.add(key); }
+    static void reloadFromDatabase() { }
+
     static void sleep(long ms) {
         try { Thread.sleep(ms); } catch (InterruptedException e) { throw new RuntimeException(e); }
     }
@@ -99,6 +103,59 @@ public final class DibsTest {
                 // docs:end
 
                 check(dibs.status("order/42") == null, "released after the block");
+            });
+
+            test("the README's urgency, queue, policy, poll, observe and status snippets", () -> {
+                Dibs dibs = as("alice", "human");
+                Dibs bob = as("bob", "human");
+                long id = 1;
+                Map<String, String> last = null;
+
+                // docs:urgency-java
+                Lease lease = dibs.hold("note/1", HoldOptions.defaults().urgency("high"));   // goes ahead of normal waiters (a normal waiter also ages to high)
+                // docs:end
+                check(dibs.status("note/1") != null, "alice holds note/1");
+                lease.close();
+
+                Lease first = bob.hold("note/1");
+                Thread waiter = new Thread(() -> { try (Lease l = dibs.hold("note/1")) { sleep(50); } });
+                waiter.start();
+                for (int i = 0; i < 100 && dibs.queue("note/1").isEmpty(); i++) sleep(20);
+                long token = ((Number) dibs.queue("note/1").get(0).get("token")).longValue();
+
+                // docs:queue-java
+                List<Map<String, Object>> line = dibs.queue("note/1");         // token, actor, urgency, effective, why (urgent|aged|cut_in|fifo), in promotion order
+                dibs.reprioritize("note/1", token, "high");                    // anyone may; only queued claims
+                dibs.statusMany(List.of("note/1", "note/2"));                  // records of the keys that are held
+                // docs:end
+                check(line.size() == 1 && "high".equals(dibs.queue("note/1").get(0).get("urgency")), "the waiter is high now");
+
+                // docs:policy-java
+                dibs.setPolicy("title/", 5_000L, 60_000L);   // cut-in cap, aging time; null leaves a field at the server value
+                dibs.removePolicy("title/");
+                // docs:end
+
+                // docs:poll-java
+                Dibs.Poll r = dibs.poll(List.of("note/1", "note/2"), last);   // last is null the first time
+                last = r.state;
+                r.changed.forEach((key, rec) -> show(key, rec));              // rec is null when it went idle
+                // docs:end
+                check(shown.contains("note/1") && !shown.contains("note/2"), "only the held record changed");
+
+                // docs:observe-java
+                try (Observation ob = dibs.observe("note/" + id,
+                        ObserveOptions.defaults().fields("title").onGap(() -> reloadFromDatabase()),
+                        e -> System.out.println(e.get("event") + " " + e.get("change")))) {
+                    // changed, granted, ended, queue_changed, viewer_joined, viewer_left arrive as parsed JSON maps
+                }
+                // docs:end
+
+                first.close();
+                try { waiter.join(5000); } catch (InterruptedException e) { throw new RuntimeException(e); }
+                // docs:status-java
+                Map<String, Object> rec = dibs.status("order/42");   // owner, queue, viewers, or null when nobody holds it
+                // docs:end
+                check(rec == null, "nobody holds order/42");
             });
 
             test("hold shows the owner and release frees it", () -> {

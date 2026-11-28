@@ -35,6 +35,85 @@ public class TestServerTests
         Assert.Equal(System.Text.Json.JsonValueKind.Null, (await dibs.StatusAsync("order/42")).ValueKind);
     }
 
+    sealed record Note(long Version);
+
+    [Fact]
+    public async Task The_readme_queue_delegate_retry_and_policy_snippets_run()
+    {
+        using var server = new DibsTestServer();
+        var holder = await server.ConnectAsync("alice");
+        var bobClient = await server.ConnectAsync("bob");
+        var dibs = await server.ConnectAsync("carol");
+        var key = "note/1";
+        var id = 1;
+        Task<Note> LoadAsync(int _) => Task.FromResult(new Note(7));
+        Task<bool> SaveIfVersionAsync(long _) => Task.FromResult(true);
+
+        await using var lease = await holder.HoldAsync(key);
+        var bob = bobClient.HoldAsync(key);
+        long token = 0;
+        for (var i = 0; i < 100 && token == 0; i++)
+        {
+            var q = await dibs.QueueAsync(key);
+            if (q.GetArrayLength() > 0) token = q[0].GetProperty("token").GetInt64();
+            else await Task.Delay(20);
+        }
+        Assert.True(token > 0);
+        // bob hands the key back when he is done, then alice lets go, so the retry below can take it
+        _ = Task.Run(async () => { await using (await bob) await Task.Delay(100); await Task.Delay(100); await lease.DisposeAsync(); });
+
+        // docs:queue-cs
+        var line = await dibs.QueueAsync(key);                       // waiters in promotion order, each with a token and a why
+        await dibs.ReprioritizeAsync(key, token, Urgency.High);      // move a queued waiter up (audited)
+        await lease.DelegateAsync(token);                            // hand the key to that waiter; it comes back to you
+
+        await DibsRetry.RetryConflictsAsync(async () =>              // full-jitter backoff, 5 tries by default
+        {
+            await using var l = await dibs.HoldAsync(key);
+            var note = await LoadAsync(id);                          // read afresh on every try
+            if (!await SaveIfVersionAsync(note.Version)) throw new DibsConflictException("stale");
+            return note;
+        });
+        // docs:end
+        Assert.Equal(1, line.GetArrayLength());
+
+        // docs:policy-cs
+        await dibs.SetPolicyAsync("title/", cutinCap: TimeSpan.FromSeconds(5), ageToHigh: TimeSpan.FromMinutes(1));
+        await dibs.RemovePolicyAsync("title/");
+        // docs:end
+    }
+
+    [Fact]
+    public async Task The_readme_poll_observe_and_status_snippets_run()
+    {
+        using var server = new DibsTestServer();
+        var dibs = await server.ConnectAsync("alice");
+        var other = await server.ConnectAsync("bob");
+        await using var held = await other.HoldAsync("note/1");
+        var shown = new List<string>();
+        void Show(string k, System.Text.Json.JsonElement? _) => shown.Add(k);
+        IReadOnlyDictionary<string, string>? last = null;
+
+        // docs:poll-cs
+        var r = await dibs.PollAsync(["note/1", "note/2"], last);   // last is null the first time
+        last = r.State;
+        foreach (var (key, rec) in r.Changed) Show(key, rec);       // rec is null when it went idle
+        // docs:end
+        Assert.Equal(["note/1"], shown);
+
+        var id = 43;   // not the observed record: a viewer makes it non-idle
+        Task ReloadAsync() => Task.CompletedTask;
+        // docs:observe-cs
+        await using var sub = await dibs.ObserveAsync("order/42", ["title"],
+            async e => Console.WriteLine($"{e.Name} {e.Change?.Version}"), onGap: () => ReloadAsync());
+        // docs:end
+
+        // docs:status-cs
+        var status = await dibs.StatusAsync($"order/{id}");   // JSON null when nobody holds it
+        // docs:end
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, status.ValueKind);
+    }
+
     [Fact]
     public async Task Extra_flags_are_passed_and_a_restart_forgets_state()
     {

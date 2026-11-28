@@ -27,6 +27,7 @@ A page that checks every second or two does not need a stream. `poll` asks for t
 returns only those whose owner, queue, viewers or version differ from the last look; keep `state` and pass it back.
 Lock the record yourself when the person starts typing (a `hold` with no queue; see the sidecar examples).
 
+<!-- docs:poll-cs -->
 ```csharp
 var r = await dibs.PollAsync(["note/1", "note/2"], last);   // last is null the first time
 last = r.State;
@@ -37,8 +38,9 @@ A record that went idle comes back as null/None. The first call, with no `last`,
 
 ## See who has it
 
+<!-- docs:status-cs -->
 ```csharp
-var rec = await dibs.StatusAsync($"order/{id}");   // JSON null when nobody holds it
+var status = await dibs.StatusAsync($"order/{id}");   // JSON null when nobody holds it
 ```
 
 If Dibs cannot be reached, `HoldAsync` throws `DibsUnavailableException`: refuse the write
@@ -46,6 +48,7 @@ If Dibs cannot be reached, `HoldAsync` throws `DibsUnavailableException`: refuse
 
 ## Who is next, let a waiter go first, retry a failed version check
 
+<!-- docs:queue-cs -->
 ```csharp
 var line = await dibs.QueueAsync(key);                       // waiters in promotion order, each with a token and a why
 await dibs.ReprioritizeAsync(key, token, Urgency.High);      // move a queued waiter up (audited)
@@ -62,6 +65,7 @@ await DibsRetry.RetryConflictsAsync(async () =>              // full-jitter back
 
 ## Tune the order for a group of keys
 
+<!-- docs:policy-cs -->
 ```csharp
 await dibs.SetPolicyAsync("title/", cutinCap: TimeSpan.FromSeconds(5), ageToHigh: TimeSpan.FromMinutes(1));
 await dibs.RemovePolicyAsync("title/");
@@ -130,6 +134,7 @@ that can reject an older holder.
 
 **Watch a record.** Read presence and change events; resumes after a reconnect.
 
+<!-- docs:observe-cs -->
 ```csharp
 await using var sub = await dibs.ObserveAsync("order/42", ["title"],
     async e => Console.WriteLine($"{e.Name} {e.Change?.Version}"), onGap: () => ReloadAsync());
