@@ -174,6 +174,156 @@ impl Run {
     }
 }
 
+/// A second, much simpler implementation of the plain-FIFO rules, written from the protocol and not from the engine:
+/// one owner and one line per key, expiry only at a tick. In `fifo` runs it must predict every reply and the owner and
+/// line of every key after every command.
+#[derive(Default)]
+struct Model {
+    next_token: Token,
+    keys: HashMap<String, ModelKey>,
+}
+
+#[derive(Default)]
+struct ModelKey {
+    owner: Option<ModelClaim>,
+    line: Vec<ModelClaim>,
+}
+
+#[derive(Clone)]
+struct ModelClaim {
+    token: Token,
+    actor: String,
+    window: Millis,
+    expires: Millis,
+}
+
+impl Model {
+    fn end(&mut self, key: &str, token: Token, now: Millis) -> bool {
+        let Some(k) = self.keys.get_mut(key) else {
+            return false;
+        };
+        if k.owner.as_ref().is_some_and(|o| o.token == token) {
+            k.owner = None;
+            if !k.line.is_empty() {
+                let mut next = k.line.remove(0);
+                next.expires = now + next.window;
+                k.owner = Some(next);
+            }
+            return true;
+        }
+        if let Some(i) = k.line.iter().position(|c| c.token == token) {
+            k.line.remove(i);
+            return true;
+        }
+        false
+    }
+
+    fn apply(&mut self, cmd: &Command, now: Millis, max_queue: usize) -> Reply {
+        match cmd {
+            Command::Acquire {
+                key,
+                actor,
+                window_ms,
+                ..
+            } => {
+                let k = self.keys.entry(key.clone()).or_default();
+                if let Some(o) = k.owner.as_mut().filter(|o| o.actor == actor.id) {
+                    o.expires = now + o.window;
+                    return Reply::Owner {
+                        token: o.token,
+                        expires_at: o.expires,
+                    };
+                }
+                if let Some(i) = k.line.iter().position(|c| c.actor == actor.id) {
+                    return Reply::Queued {
+                        token: k.line[i].token,
+                        position: i + 1,
+                    };
+                }
+                let claim = |token| ModelClaim {
+                    token,
+                    actor: actor.id.clone(),
+                    window: *window_ms,
+                    expires: now + window_ms,
+                };
+                if k.owner.is_none() {
+                    self.next_token += 1;
+                    let c = claim(self.next_token);
+                    let reply = Reply::Owner {
+                        token: c.token,
+                        expires_at: c.expires,
+                    };
+                    k.owner = Some(c);
+                    return reply;
+                }
+                if k.line.len() >= max_queue {
+                    return Reply::Error {
+                        code: ErrorCode::QueueFull,
+                    };
+                }
+                self.next_token += 1;
+                k.line.push(claim(self.next_token));
+                Reply::Queued {
+                    token: self.next_token,
+                    position: k.line.len(),
+                }
+            }
+            Command::Renew { key, token } => {
+                let unknown = Reply::Error {
+                    code: ErrorCode::UnknownToken,
+                };
+                let Some(k) = self.keys.get_mut(key) else {
+                    return unknown;
+                };
+                if let Some(o) = k.owner.as_mut().filter(|o| o.token == *token) {
+                    o.expires = now + o.window;
+                    return Reply::Owner {
+                        token: *token,
+                        expires_at: o.expires,
+                    };
+                }
+                match k.line.iter().position(|c| c.token == *token) {
+                    Some(i) => Reply::Queued {
+                        token: *token,
+                        position: i + 1,
+                    },
+                    None => unknown,
+                }
+            }
+            Command::Release { key, token, .. } => {
+                self.end(key, *token, now);
+                Reply::Ok
+            }
+            Command::Leave { key, token } => {
+                if self.end(key, *token, now) {
+                    Reply::Ok
+                } else {
+                    Reply::Error {
+                        code: ErrorCode::UnknownToken,
+                    }
+                }
+            }
+            Command::Tick => {
+                let lapsed: Vec<(String, Token)> = self
+                    .keys
+                    .iter()
+                    .filter_map(|(k, v)| {
+                        v.owner
+                            .as_ref()
+                            .filter(|o| o.expires <= now)
+                            .map(|o| (k.clone(), o.token))
+                    })
+                    .collect();
+                for (k, t) in lapsed {
+                    self.end(&k, t, now);
+                }
+                Reply::Ok
+            }
+            other => panic!("the model does not know {other:?}"),
+        }
+    }
+}
+
 fn live_tokens(r: &Record) -> Vec<Token> {
     r.owner
         .iter()
@@ -204,6 +354,7 @@ fn check_seed(seed: u64, fifo: bool, steps: usize) {
     };
     let mut e = Engine::new(config(fifo));
     let mut twin = e.clone();
+    let mut model = Model::default();
     let mut ended: HashSet<Token> = HashSet::new();
     let mut last_seq: HashMap<String, u64> = HashMap::new();
     let mut last_grant: HashMap<String, Token> = HashMap::new();
@@ -221,7 +372,38 @@ fn check_seed(seed: u64, fifo: bool, steps: usize) {
             let json = serde_json::to_string(&twin).unwrap();
             twin = serde_json::from_str(&json).unwrap();
         }
+        let predicted = fifo.then(|| model.apply(&cmd, run.now, e.config.max_queue));
         let (reply, events) = e.apply(cmd.clone(), run.now);
+        if let Some(p) = predicted {
+            assert_eq!(
+                reply,
+                p,
+                "{}",
+                at(&format!(
+                    "the model predicted a different reply for {cmd:?}"
+                ))
+            );
+            for (key, k) in &model.keys {
+                let r = e.status(key);
+                let owner = r.and_then(|r| r.owner.as_ref()).map(|o| o.token);
+                let line: Vec<Token> =
+                    r.map_or(vec![], |r| r.queue.iter().map(|c| c.token).collect());
+                assert_eq!(
+                    owner,
+                    k.owner.as_ref().map(|o| o.token),
+                    "{}",
+                    at(&format!(
+                        "{key}: owner differs from the model after {cmd:?}"
+                    ))
+                );
+                assert_eq!(
+                    line,
+                    k.line.iter().map(|c| c.token).collect::<Vec<_>>(),
+                    "{}",
+                    at(&format!("{key}: line differs from the model after {cmd:?}"))
+                );
+            }
+        }
         let (reply2, events2) = twin.apply(cmd.clone(), run.now);
         assert_eq!(
             reply,

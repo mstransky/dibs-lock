@@ -568,8 +568,11 @@ linearizable reads, simultaneous-owner check in the 20-way test (see M3).
   tokens, no token live after it ended, no waiters without an owner, `seq` rising, queue within `max_queue`, nothing
   past its lease after a tick) and grants in arrival order when cut-in, aging, delegation and reprioritizing are off.
   A twin engine that is reloaded from JSON before every tick must give identical replies, events and final state, which
-  checks the `next_due` bound against a full scan (a planted bug in it fails both tests). *Still open:* a model that
-  predicts the replies, the cut-in cap, and delegation and viewer rules in the invariants.
+  checks the `next_due` bound against a full scan (a planted bug in it fails both tests). *Model ✅:* in the plain-FIFO runs a
+  second, much simpler implementation (`Model` in `random.rs`: one owner and one line per key, expiry at a tick) predicts every
+  reply and the owner and line of every key after every command (a planted bug that stops a retried acquire from
+  extending the lease fails at seed 0). *Still open:* the cut-in cap, and delegation and viewer rules in the model and the
+  invariants.
 
 **Security**
 - Auth on connect (the v1 item in protocol.md): token or mTLS, per-actor
