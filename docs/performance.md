@@ -40,6 +40,18 @@ What this says:
   `queue_changed` carries the whole promotion-order queue. With N waiters that is O(N) events of O(N) size per
   hand-off (the bench counts about 79 events received per cycle at 20 clients and about 410-650 at 200).
 
+## Queue events only inside the cut (hot key, ADR 0010)
+
+`queue_changed` now goes only to the waiters inside the first 20 (default `--event-queue-max`), plus those that just
+left it. Release build, same laptop:
+
+| clients | cycles/s before | cycles/s after | events per cycle before | after |
+|---:|---:|---:|---:|---:|
+| 20 | 1,313 | 1,669 | 40.9 | 40.9 |
+| 200 | 79 | 1,395 | 264 to 410 | 41.9 |
+
+The table below is the earlier cap-only measurement.
+
 ## `--event-queue-max` (hot key, 200 clients)
 
 | cap | cycles/s | release p99 (µs) | events per cycle |

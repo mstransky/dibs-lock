@@ -459,7 +459,10 @@ struct Hub {
     /// message to the new owner instead of one to every waiter.
     watching: HashSet<(String, ConnId)>,
     /// Which connection holds or waits with each token.
-    claims: HashMap<(String, Token), ConnId>,
+    claims: HashMap<String, HashMap<Token, ConnId>>,
+    /// Per key whose queue is longer than `--event-queue-max`: the tokens that were inside the cut at the last
+    /// `queue_changed`. A waiter hears the event while it is inside, and once more when it falls out.
+    inside_cut: HashMap<String, HashSet<Token>>,
     /// Cluster: writes answered `unavailable` after their deadline, as
     /// `(conn, request id)`. If one commits later its reply is not sent.
     abandoned: HashSet<(ConnId, String)>,
@@ -492,14 +495,20 @@ impl Hub {
         // A claim that ended has no more events to deliver.
         for e in events {
             if let Event::Ended { key, token, .. } = e {
-                self.claims.remove(&(key.clone(), *token));
+                if let Some(m) = self.claims.get_mut(key) {
+                    m.remove(token);
+                    if m.is_empty() {
+                        self.claims.remove(key);
+                    }
+                }
             }
         }
     }
 
-    fn publish_to_subscribers(&self, events: &[Event]) {
+    fn publish_to_subscribers(&mut self, events: &[Event]) {
         for e in events {
             self.metrics.observe(e);
+            let cut = self.cut_audience(e);
             let Some(ids) = self.subs.get(e.key()) else {
                 continue;
             };
@@ -507,10 +516,21 @@ impl Hub {
             let own = match e {
                 Event::Granted { key, token, .. }
                 | Event::Reverted { key, token, .. }
-                | Event::Ended { key, token, .. } => Some(self.claims.get(&(key.clone(), *token))),
+                | Event::Ended { key, token, .. } => {
+                    Some(self.claims.get(key).and_then(|m| m.get(token)))
+                }
                 _ => None,
             };
             for id in ids {
+                if let Some((hear, waiting)) = &cut {
+                    // A waiter outside the cut asks `status`; watchers and viewers still hear it.
+                    if waiting.contains(id)
+                        && !hear.contains(id)
+                        && !self.watching.contains(&(e.key().to_owned(), *id))
+                    {
+                        continue;
+                    }
+                }
                 if let Some(owner) = own {
                     if owner != Some(id) && !self.watching.contains(&(e.key().to_owned(), *id)) {
                         continue;
@@ -530,6 +550,34 @@ impl Hub {
         }
     }
 
+    /// For a `queue_changed` whose `queue` was cut (`depth` is more than it lists): the connections that should hear it
+    /// (waiters inside the cut, and those that were inside at the last event and are not now) and every connection
+    /// that waits or holds on the key. `None` when
+    /// everyone hears it (the queue was not cut, or this is another event).
+    fn cut_audience(&mut self, e: &Event) -> Option<(HashSet<ConnId>, HashSet<ConnId>)> {
+        let Event::QueueChanged {
+            key, depth, queue, ..
+        } = e
+        else {
+            return None;
+        };
+        if *depth <= queue.len() {
+            self.inside_cut.remove(key);
+            return None;
+        }
+        let now: HashSet<Token> = queue.iter().map(|q| q.token).collect();
+        let before = self.inside_cut.insert(key.clone(), now.clone());
+        let mut tokens = now;
+        tokens.extend(before.unwrap_or_default());
+        let claims = self.claims.get(key);
+        let hear = tokens
+            .into_iter()
+            .filter_map(|t| claims.and_then(|m| m.get(&t)).copied())
+            .collect();
+        let waiting = claims.map_or_else(HashSet::new, |m| m.values().copied().collect());
+        Some((hear, waiting))
+    }
+
     /// Holding, waiting or observing is itself a subscription. In a cluster
     /// this runs when the command is applied, so a follower that only refuses
     /// the command never subscribes the connection.
@@ -538,7 +586,10 @@ impl Hub {
             Command::Acquire { key, .. } => {
                 self.subscribe(key, conn);
                 if let Reply::Owner { token, .. } | Reply::Queued { token, .. } = reply {
-                    self.claims.insert((key.clone(), *token), conn);
+                    self.claims
+                        .entry(key.clone())
+                        .or_default()
+                        .insert(*token, conn);
                 }
             }
             Command::Observe { key, fields, .. } => self.subscribe_viewer(key, conn, fields),
@@ -598,7 +649,10 @@ impl Hub {
         self.abandoned.retain(|(c, _)| *c != conn);
         self.viewer_only.retain(|(_, c), _| *c != conn);
         self.watching.retain(|(_, c)| *c != conn);
-        self.claims.retain(|_, c| *c != conn);
+        self.claims.retain(|_, m| {
+            m.retain(|_, c| *c != conn);
+            !m.is_empty()
+        });
         self.subs.retain(|_, set| {
             set.remove(&conn);
             !set.is_empty()

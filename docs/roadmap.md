@@ -58,8 +58,9 @@ Things the agents cannot do: they need an account, a credential, a runner, or a 
 - [x] **Hot-key fan-out: decided 2026-11-28.** Cut the queue list, and push position changes only to waiters inside the cut
   (default 20). A waiter outside it is told once when it enters the cut and otherwise asks `status`; it shows "20+ ahead".
   Priority needs no special case: the cut is on the *effective* order (urgency, aging, cut-in), so a waiter that jumps
-  forward into the cut gets its event, and one pushed out of it gets one "you left the top 20". To build in M6 with an ADR,
-  a protocol change in `docs/protocol.md`, the SDK callbacks, and `dibs-bench` before and after.
+  forward into the cut gets its event, and one pushed out of it gets one "you left the top 20". **Done** in `dibsd`
+  ([ADR 0010](decisions/0010-queue-event-cut.md), `docs/protocol.md`, test `crates/dibsd/tests/fanout.rs`): hot key with 200
+  clients 79 to about 1,395 cycles/s. SDKs need no change (they wait on `granted`); a "20+ ahead" display is app code over `status`.
 - [x] Licence: Apache-2.0 (`LICENSE`, the package manifests, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, drafted 2026-11-28; edit as you like).
 - [ ] An external security review before a public release.
 

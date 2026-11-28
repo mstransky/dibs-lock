@@ -269,7 +269,7 @@ impl Default for Config {
             change_log_len: 64,
             change_log_ttl_ms: 10 * 60_000,
             age_to_high_ms: 5 * 60_000,
-            event_queue_max: 100,
+            event_queue_max: 20,
             max_window_ms: 24 * 3_600_000,
         }
     }
