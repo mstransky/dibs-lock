@@ -270,21 +270,32 @@ fn twenty_way_load_across_a_leader_kill() {
     // (key, token, granted after the kill)
     let grants = Arc::new(Mutex::new(Vec::<(String, u64, bool)>::new()));
     let lost = Arc::new(Mutex::new(Vec::<String>::new()));
+    // Who holds each key right now (1-based worker, 0 = nobody). A worker clears it before it releases, so a grant
+    // that finds it set means two workers own a key at once.
+    let holder: Arc<Vec<std::sync::atomic::AtomicUsize>> = Arc::new(
+        (0..4)
+            .map(|_| std::sync::atomic::AtomicUsize::new(0))
+            .collect(),
+    );
+    let doubled = Arc::new(Mutex::new(Vec::<String>::new()));
     let workers: Vec<_> = (0..20)
         .map(|w| {
-            let (addrs, stop, killed, grants, lost) = (
+            let (addrs, stop, killed, grants, lost, holder, doubled) = (
                 addrs.clone(),
                 stop.clone(),
                 killed.clone(),
                 grants.clone(),
                 lost.clone(),
+                holder.clone(),
+                doubled.clone(),
             );
             std::thread::spawn(move || {
                 let me = format!("w{w}");
                 let mut n = 0u64;
                 while !stop.load(Ordering::Relaxed) {
                     n += 1;
-                    let key = format!("k{}", (w + n as usize) % 4);
+                    let slot = (w + n as usize) % 4;
+                    let key = format!("k{slot}");
                     let (r, _) = send(
                         &addrs,
                         &json!({"id":n,"op":"acquire","key":key,"actor":{"id":me,"kind":"code"},
@@ -301,6 +312,15 @@ fn twenty_way_load_across_a_leader_kill() {
                                 token,
                                 killed.load(Ordering::SeqCst),
                             ));
+                            let prev = holder[slot].swap(w + 1, Ordering::SeqCst);
+                            if prev != 0 {
+                                doubled.lock().unwrap().push(format!(
+                                    "{key}: w{w} granted token {token} while w{} holds it",
+                                    prev - 1
+                                ));
+                            }
+                            std::thread::sleep(Duration::from_millis(2)); // hold it, so an overlap shows
+                            holder[slot].store(0, Ordering::SeqCst);
                             let (rel, uncertain) = send(
                                 &addrs,
                                 &json!({"id":n,"op":"release","key":key,"token":token}),
@@ -349,6 +369,8 @@ fn twenty_way_load_across_a_leader_kill() {
     }
     let lost = lost.lock().unwrap();
     assert!(lost.is_empty(), "acknowledged grants lost: {lost:?}");
+    let doubled = doubled.lock().unwrap();
+    assert!(doubled.is_empty(), "two owners at once: {doubled:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

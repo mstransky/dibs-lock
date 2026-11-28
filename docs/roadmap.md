@@ -254,7 +254,8 @@ connection hears nothing while the leader changes the key.
 - Jepsen with snapshots on (the checker aligns histories by log position, which
   needs the applied index in the hook), linearizable reads in the history, a
   stricter owner check, and the no-op-write check.
-- The 20-way load test does not check for simultaneous owners.
+- ~~The 20-way load test does not check for simultaneous owners.~~ Done: each worker marks the key it holds (2 ms hold)
+  and the test fails if a grant finds it marked.
 
 ## M4 — SDKs (.NET and Java first, then TypeScript, Python)
 
