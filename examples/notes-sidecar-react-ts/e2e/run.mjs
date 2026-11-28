@@ -2,6 +2,7 @@
 //
 //   cd e2e && npm install
 //   BACKEND=ts|python|java node run.mjs        # CHROME=<path to chrome/chromium> if it is not found
+//   RECORD=out node run.mjs                     # also writes out/<backend>/*.png (one per check) and run.mp4 (needs ffmpeg)
 //
 // Needs: target/debug/dibsd (or $DIBSD), `npm run build` in ../server (ts), python on the path (python), a JDK (java).
 // What it checks, as the page "alice" with two agents and a job calling the API over HTTP:
@@ -23,6 +24,7 @@ const backend = process.env.BACKEND ?? "ts";
 const exe = process.env.DIBSD ?? path.join(root, "target", "debug", os.platform() === "win32" ? "dibsd.exe" : "dibsd");
 const procs = [];
 let failed = 0;
+let shot = async () => {};                       // replaced by a screenshot-taker when RECORD is set
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const log = (m) => console.log(m);
@@ -74,6 +76,7 @@ function findChrome() {
 
 async function check(name, fn) {
   try { await fn(); log(`ok    ${name}`); } catch (e) { failed++; log(`FAIL  ${name}: ${e.message}`); }
+  await shot(name);
 }
 
 async function main() {
@@ -96,9 +99,30 @@ async function main() {
   start("node", [path.join(web, "node_modules/vite/bin/vite.js"), "--port", "5173", "--strictPort", "--host", "127.0.0.1"], { cwd: web });
   await waitPort(5173, "vite");
 
-  const browser = await puppeteer.launch({ executablePath: findChrome(), headless: "new", args: ["--no-sandbox"] });
+  const browser = await puppeteer.launch({ executablePath: findChrome(), headless: "new", args: ["--no-sandbox", "--disable-gpu", "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--disable-background-timer-throttling"] });
+  let stopFrames = async () => {};
   try {
     const page = await browser.newPage();
+    await page.setViewport({ width: 900, height: 700 });
+    await page.bringToFront();
+    if (process.env.RECORD) {
+      const dir = path.resolve(process.env.RECORD, backend);
+      const frames = path.join(dir, "frames");
+      fs.rmSync(dir, { recursive: true, force: true });
+      fs.mkdirSync(frames, { recursive: true });
+      let n = 0, steps = 0, running = true, queue = Promise.resolve();
+      const snap = (file) => (queue = queue.then(() => page.screenshot({ path: file, captureBeyondViewport: false }).catch(() => {})));   // one at a time
+      const loop = (async () => {                  // about 5 frames a second, to make the video
+        while (running) { if (page.url().includes("5173")) await snap(path.join(frames, `f${String(n++).padStart(5, "0")}.png`)); await sleep(200); }
+      })();
+      shot = (name) => snap(path.join(dir, `${String(++steps).padStart(2, "0")}-${name.replace(/[^a-z0-9]+/gi, "-").toLowerCase().slice(0, 50)}.png`));
+      stopFrames = async () => {
+        running = false; await loop;
+        const r = spawnSync("ffmpeg", ["-y", "-loglevel", "error", "-framerate", "5", "-i", path.join(frames, "f%05d.png"), "-pix_fmt", "yuv420p", "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", path.join(dir, "run.mp4")], { encoding: "utf8" });
+        log(r.status === 0 ? `recorded ${path.join(dir, "run.mp4")}` : `no video (ffmpeg: ${r.error?.message ?? r.stderr}); the PNGs are in ${dir}`);
+        fs.rmSync(frames, { recursive: true, force: true });
+      };
+    }
     page.on("pageerror", (e) => { failed++; log(`FAIL  page error: ${e.message}`); });
     await page.goto("http://127.0.0.1:5173/#advanced");
     const text = () => page.evaluate(() => document.body.innerText);
@@ -169,6 +193,7 @@ async function main() {
       await until("still has an owner", () => document.body.innerText.includes("Editing now: nobody") && document.body.innerText.includes("Nobody is waiting"));
     });
   } finally {
+    await stopFrames();
     await browser.close();
   }
 }

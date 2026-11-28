@@ -110,7 +110,12 @@ e2e-browser:
     - (cd server && npm ci && npm run build)
     - (cd web && npm ci)
     - cd e2e && npm ci
-    - for b in ts python java; do BACKEND=$b node run.mjs; done
+    - apt-get install -y -qq ffmpeg
+    - for b in ts python java; do RECORD=out BACKEND=$b node run.mjs; done
+  artifacts:
+    when: always
+    paths: [examples/notes-sidecar-react-ts/e2e/out/]   # a screenshot per check and a video per backend
+    expire_in: 14 days
 
 # Scheduled (CI/CD > Schedules): the benchmark and the dependency audit. Shared runners are too noisy to gate on, so
 # the bench only records its numbers; once a baseline taken on a fixed runner is committed, add
