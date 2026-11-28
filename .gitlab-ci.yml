@@ -1,7 +1,7 @@
 # Not yet run on a real runner: the first pipeline will tell. Checked locally: the YAML parses, the pinned Rust version
 # (1.88, what openraft needs) passes `cargo check --locked`, `clippy -D warnings` and `fmt --check`. Every SDK job needs
 # the built dibsd from the `rust` job.
-stages: [build, test, release]
+stages: [build, test, release, publish]
 
 workflow:
   rules:
@@ -226,3 +226,53 @@ bundle-dibsd:
       - sdk/python/dibs_lock/native/
       - sdk/java/src/main/resources/dibs-native/
       - sdk/dotnet/Dibs.Testing/native/
+
+# Publishing to this project's GitLab Package Registry. Manual, on tags, with the job token: a person starts each one
+# after the tag's pipeline is green. Each needs the bundled dibsd from bundle-dibsd. The version in each package file
+# must match the tag. Not run yet: the first tag is the first test.
+.publish:
+  stage: publish
+  needs: [bundle-dibsd]
+  when: manual
+  rules:
+    - if: $CI_COMMIT_TAG
+      when: manual
+
+publish-npm:
+  extends: .publish
+  image: node:20
+  script:
+    - cd sdk/typescript
+    - npm ci && npm run build
+    - echo "//${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/packages/npm/:_authToken=${CI_JOB_TOKEN}" > .npmrc
+    - npm publish --registry "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/npm/"
+
+publish-pypi:
+  extends: .publish
+  image: python:3.12
+  script:
+    - cd sdk/python
+    - pip install build twine
+    - python -m build
+    - TWINE_USERNAME=gitlab-ci-token TWINE_PASSWORD=$CI_JOB_TOKEN twine upload --repository-url "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/pypi" dist/*
+
+publish-maven:
+  extends: .publish
+  image: maven:3.9-eclipse-temurin-17
+  script:
+    - cd sdk/java
+    - |
+      cat > settings.xml <<EOF
+      <settings><servers><server><id>gitlab</id><configuration><httpHeaders><property>
+      <name>Job-Token</name><value>${CI_JOB_TOKEN}</value></property></httpHeaders></configuration></server></servers></settings>
+      EOF
+    - mvn -B -s settings.xml deploy -DskipTests -DaltDeploymentRepository="gitlab::${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/maven"
+
+publish-nuget:
+  extends: .publish
+  image: mcr.microsoft.com/dotnet/sdk:9.0
+  script:
+    - cd sdk/dotnet
+    - dotnet pack Dibs.sln -c Release -o nupkg
+    - dotnet nuget add source "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/nuget/index.json" --name gitlab --username gitlab-ci-token --password "$CI_JOB_TOKEN" --store-password-in-clear-text
+    - dotnet nuget push "nupkg/*.nupkg" --source gitlab
