@@ -98,6 +98,20 @@ dotnet-sdk:
   script:
     - cd sdk/dotnet && dotnet test Dibs.sln
 
+# The advanced React screen in a real browser (Chromium) against dibsd and each of the three sidecar backends.
+e2e-browser:
+  extends: .sdk
+  image: node:20
+  script:
+    - apt-get update -qq && apt-get install -y -qq chromium python3 python-is-python3 default-jdk-headless
+    - export CHROME=/usr/bin/chromium
+    - (cd sdk/typescript && npm ci && npm run build)
+    - cd examples/notes-sidecar-react-ts
+    - (cd server && npm ci && npm run build)
+    - (cd web && npm ci)
+    - cd e2e && npm ci
+    - for b in ts python java; do BACKEND=$b node run.mjs; done
+
 # Scheduled (CI/CD > Schedules): the benchmark and the dependency audit. Shared runners are too noisy to gate on, so
 # the bench only records its numbers; once a baseline taken on a fixed runner is committed, add
 # `--check bench/baseline.json` to fail on a regression of more than 20%.

@@ -31,5 +31,4 @@ The `advanced` routes of the TypeScript example are here too: `GET /api/notes/:i
 events through the SDK's `DibsApi`), `GET .../queue` (promotion order with reasons), `POST .../promote` (a person moves
 a waiting agent up) and the headers `X-Urgency: high` and `X-Work: short` on a `PUT`. The tests run all of it over HTTP.
 Not ported: leaving the line when the caller hangs up (the JDK HTTP server does not tell a handler that the client
-went away; use a servlet container or `HoldOptions.cancelIf`). The screen has not been driven in a browser against this
-server.
+went away; use a servlet container or `HoldOptions.cancelIf`). The screen is driven in a real browser against this server by `../notes-sidecar-react-ts/e2e` (`BACKEND=java`).

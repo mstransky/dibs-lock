@@ -19,7 +19,7 @@ Everything else (edit sessions for people, the version check, fail closed) is un
 
 The files are in [examples/notes-sidecar-react-ts](../examples/notes-sidecar-react-ts/): `server/src/advanced.ts`,
 `server/src/scenario.ts` and `web/src/advanced/`. The server and the scripted run were run against a real `dibsd`
-(output below). The web part type-checks and builds with Vite; I have not driven it in a browser.
+(output below). The web part type-checks and builds with Vite; `examples/notes-sidecar-react-ts/e2e` drives it in a real browser against the TypeScript, Python and Java backends.
 
 ## How the order is decided
 

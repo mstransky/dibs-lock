@@ -20,7 +20,7 @@ cd examples/notes-sidecar-react-ts/web && npm install && npm run dev      # the 
 plays the cases above against the running server, over HTTP. The `advanced` routes of the TypeScript example are here too: `GET /api/notes/:id/events` (live view, server-sent
 events through the SDK's `DibsApi`), `GET .../queue` (promotion order with reasons), `POST .../promote` (a person moves
 a waiting agent up), the headers `X-Urgency: high` and `X-Work: short` on a `PUT`, and a caller that hangs up leaves the
-line. The tests run all of it over HTTP. The screen has not been driven in a browser against this server.
+line. The tests run all of it over HTTP. The screen is driven in a real browser against this server by `../notes-sidecar-react-ts/e2e` (`BACKEND=python`).
 
 For a framework app, `dibs_lock.web` does the "agent holds for one write" part as middleware:
 `app = DibsASGI(app, [("PUT", "/api/notes/{id}", "note/{id}")])`.

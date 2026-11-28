@@ -20,6 +20,7 @@ import threading
 import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "sdk", "python"))
 import dibs_lock as dibs
@@ -41,7 +42,10 @@ class Api(BaseHTTPRequestHandler):
 
     # Stand-in for your real authentication. Take the actor from the session, never from a header you do not trust.
     def actor(self):
-        return dibs.Actor(self.headers.get("x-user", "anonymous"), self.headers.get("x-user-kind", "human"))
+        # (the live stream cannot send headers, so it passes ?user= and ?kind=)
+        q = parse_qs(urlparse(self.path).query)
+        return dibs.Actor(self.headers.get("x-user") or q.get("user", ["anonymous"])[0],
+                          self.headers.get("x-user-kind") or q.get("kind", ["human"])[0])
 
     def reply(self, status, body, headers=None):
         data = json.dumps(body).encode()

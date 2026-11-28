@@ -3,7 +3,7 @@
 The full frontend of [the sidecar example](example-react-sidecar.md): a plain React screen, and one wrapper that
 adds everything Dibs. The files are in
 [examples/notes-sidecar-react-ts/web/src](../examples/notes-sidecar-react-ts/web/src/) and the code below is
-those files. They were type-checked and built with Vite; they have not been driven in a browser. The backend
+those files. They were type-checked and built with Vite; the advanced screen is driven in a real browser by `e2e/`. The backend
 they talk to is [example-react-sidecar-backend.md](example-react-sidecar-backend.md). For the live panel (queue,
 presence, "Go first") see [example-react-sidecar-advanced.md](example-react-sidecar-advanced.md).
 

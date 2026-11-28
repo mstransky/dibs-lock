@@ -1,5 +1,5 @@
 // web/src/api.ts
-const who = { "x-user": "alice", "x-user-kind": "human" }; // replace with your real session; the backend must not trust these
+export const who = { "x-user": "alice", "x-user-kind": "human" }; // replace with your real session; the backend must not trust these
 
 export async function call(method: string, path: string, body?: unknown, headers: Record<string, string> = {}) {
   const r = await fetch(path, {

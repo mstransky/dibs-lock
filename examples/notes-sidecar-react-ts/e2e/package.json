@@ -1,0 +1,13 @@
+{
+  "name": "notes-sidecar-e2e",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Drives the advanced React screen in a real browser against a real dibsd and the ts, python or java backend.",
+  "scripts": {
+    "test": "node run.mjs"
+  },
+  "devDependencies": {
+    "puppeteer-core": "^19.11.1"
+  }
+}

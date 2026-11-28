@@ -1,5 +1,6 @@
 // web/src/advanced/useLive.ts: the live view of one note. One Server-Sent Events stream per open page.
 import { useEffect, useState } from "react";
+import { who } from "../api";
 
 export type Waiter = { token: number; actor: string; class: string; urgency: string; effective: string; why: string };
 export type Live = {
@@ -16,7 +17,9 @@ export function useLive(id: string, onChanged: () => void): Live {
   const [live, setLive] = useState<Live>({ connected: false, queue: [], viewers: [], owner: null, version: null });
 
   useEffect(() => {
-    const es = new EventSource(`/api/notes/${id}/events`);   // the browser reconnects by itself; the server replays what was missed
+    // An EventSource cannot send headers, so the stand-in identity goes in the query. The browser reconnects by itself;
+    // the server replays what was missed.
+    const es = new EventSource(`/api/notes/${id}/events?user=${encodeURIComponent(who["x-user"])}&kind=${who["x-user-kind"]}`);
     const merge = (p: Partial<Live>) => setLive((l) => ({ ...l, ...p }));
     const json = (e: Event) => JSON.parse((e as MessageEvent).data);
 

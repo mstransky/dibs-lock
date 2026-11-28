@@ -93,7 +93,8 @@ public final class NotesServer {
             Actor actor;
             // Stand-in for your real authentication. Take the actor from the session, never from a header you do not trust.
             try {
-                actor = new Actor(header(x, "x-user", "anonymous"), header(x, "x-user-kind", "human"));
+                // (the live stream cannot send headers, so it passes ?user= and ?kind=)
+                actor = new Actor(header(x, "x-user", param(x, "user", "anonymous")), header(x, "x-user-kind", param(x, "kind", "human")));
             } catch (IllegalArgumentException e) {
                 reply(x, 400, "{\"error\":\"bad_actor_kind\",\"hint\":" + quote(e.getMessage()) + "}");
                 return;
@@ -234,6 +235,16 @@ public final class NotesServer {
     }
 
     // ---- the little JSON this API needs ----
+
+    private static String param(HttpExchange x, String name, String fallback) {
+        String q = x.getRequestURI().getQuery();
+        if (q == null) return fallback;
+        for (String kv : q.split("&")) {
+            String[] p = kv.split("=", 2);
+            if (p.length == 2 && p[0].equals(name)) return java.net.URLDecoder.decode(p[1], StandardCharsets.UTF_8);
+        }
+        return fallback;
+    }
 
     private static String header(HttpExchange x, String name, String fallback) {
         String v = x.getRequestHeaders().getFirst(name);

@@ -17,8 +17,9 @@ app.use(express.json());
 
 // Stand-in for your real authentication. Take the actor from the session, never from a header you do not trust.
 app.use((req: Request, _res: Response, next: NextFunction) => {
-  const id = String(req.header("x-user") ?? "anonymous");
-  const kind = String(req.header("x-user-kind") ?? "human") as ActorKind;
+  // (the live stream cannot send headers, so it passes ?user= and ?kind=)
+  const id = String(req.header("x-user") ?? req.query.user ?? "anonymous");
+  const kind = String(req.header("x-user-kind") ?? req.query.kind ?? "human") as ActorKind;
   (req as any).actor = { id, kind } as Actor;
   next();
 });

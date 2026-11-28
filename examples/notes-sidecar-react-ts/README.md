@@ -36,7 +36,7 @@ npm install && npm run dev        # http://localhost:5173 (basic) and http://loc
 ```
 
 Node 18 or newer is what Express 5 asks for (it ran here on Node 16 with a warning). The screens were
-type-checked and built with Vite; they have not been driven in a browser.
+type-checked and built with Vite, and the advanced screen is driven in a real browser by `e2e/`.
 
 ## What the advanced server adds
 
@@ -79,4 +79,6 @@ write correct; it only makes sure they take turns.
 
 - No authentication. The actor comes from `X-User` headers; take it from your session.
 - `dibsd` is a single node (a sidecar gives no Dibs high availability). See [docs/deploy.md](../../docs/deploy.md).
-- The advanced screen is not covered by a browser test.
+- The advanced screen is driven in a real browser by `e2e/` (`cd e2e && npm install && BACKEND=ts node run.mjs`, also
+  `python` or `java`; it starts `dibsd`, the backend and Vite, and needs Chrome, Chromium or Edge). It checks the live panel,
+  the queue order and reasons, "Go first", and that the person's save wins while the waiting writes are refused as stale.
