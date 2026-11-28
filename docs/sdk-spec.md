@@ -88,6 +88,29 @@ errors the caller raises as `DibsConflict` (their own version check failed), wit
 retries `DibsUnavailable` on its own. After a lost ack the caller asks `outcome(lease.idempotencyKey)` first,
 because the write may have applied. An automatic `outcome()` check inside the helper is not built yet.
 
+## Coverage: every protocol op in every SDK
+
+Each op in [protocol.md](protocol.md) has one call per SDK, so nothing needs a raw socket. `renew`, `leave`, `watch`,
+`unwatch` and `auth` are not calls of their own: the SDK sends them for you (lease renewal, ending a viewer claim,
+resuming an observation, the secret on every connection).
+
+| Protocol op | TypeScript | Python | Java | .NET |
+|---|---|---|---|---|
+| `acquire` + `renew` + `release` | `hold` / `Lease` | `hold` / `Lease` | `hold` / `Lease` | `HoldAsync` / `Lease` |
+| `observe` + `watch` + `leave` | `observe` | `observe` | `observe` | `ObserveAsync` |
+| `status` | `status` | `status` | `status` | `StatusAsync` |
+| `status` (queue in promotion order) | `queue` | `queue` | `queue` | `QueueAsync` |
+| `status_many` | `statusMany` | `status_many` | `statusMany` | `StatusManyAsync` |
+| `status_many` + fingerprint | `poll` | `poll` | `poll` | `PollAsync` |
+| `reprioritize` | `reprioritize` | `reprioritize` | `reprioritize` | `ReprioritizeAsync` |
+| `set_policy` | `setPolicy` | `set_policy` | `setPolicy` | `SetPolicyAsync` |
+| `delegate` | `lease.delegate` | `lease.delegate` | `lease.delegate` | `lease.DelegateAsync` |
+| `outcome` | `outcome` | `outcome` | `outcome` | `OutcomeAsync` |
+| `ping` | `ping` | `ping` | `ping` | `PingAsync` |
+| `advance` (test server only) | `advanceClock` | `advance_clock` | `advanceClock` | `AdvanceClockAsync` |
+
+The exposed API below is the same set over HTTP, in all four SDKs.
+
 ## Exposed API (optional, off by default)
 
 A web adapter can serve the whole client over HTTP, so a page, an agent or a script talks to your backend and never to

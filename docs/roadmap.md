@@ -45,15 +45,12 @@ check.
 Things the agents cannot do: they need an account, a credential, a runner, or a decision. Tick them off here.
 
 **Accounts and credentials**
-- [ ] Choose the final package names (`dibs` is taken on crates.io, npm and PyPI). Everything below waits on this.
-- [ ] **Publish the four SDKs.** Each needs a registry account and a token kept in CI variables, never in the repo:
-  - NuGet (`Dibs.Client`, `Dibs.AspNetCore`, `Dibs.EntityFrameworkCore`, `Dibs.Testing`): account and API key.
-  - npm (`sdk/typescript`): account and an automation token; claim the name or scope first.
-  - PyPI (`sdk/python`): account and a project-scoped token (trusted publishing works too).
-  - Maven Central (`sdk/java`, `spring`, `junit`, `jpa`): a Sonatype Central account, a verified namespace (the `groupId`,
-    now `dev.dibs`, must be one you own) and a GPG key to sign. The poms also need `<url>`, `<licenses>`, `<scm>` and
-    `<developers>`, and the source and javadoc jars; ask for that when you are ready.
-- [ ] A container registry for the `dibs` image and a release page for the prebuilt binaries (Linux musl now; aarch64 and Windows builds are not in CI yet).
+- [x] Name: `dibs` stays (decided). It is taken on crates.io, npm and PyPI, so the public registries need a scope or another name later.
+- [ ] **Publish to GitLab (private for now), after the SDKs, tests, full function set and the readable docs are done.**
+  Plan: the GitLab Package Registry (NuGet, npm, PyPI, Maven), a tag-triggered CI job that publishes with `CI_JOB_TOKEN`,
+  and a read-only deploy token for anyone who installs. Needs from you: the GitLab host and the group path (the npm
+  scope and the Maven `groupId` follow from it). Public registries (NuGet, npm, PyPI, Maven Central) wait until people use it.
+- [ ] A container registry for the `dibs` image and a release page for the prebuilt binaries (Linux musl now; aarch64 and Windows builds are not in CI yet). GitLab has both.
 - [ ] Pipeline schedules in GitLab for the `bench`, `audit` and `fuzz` jobs; they have never run. Look at the first
   pipeline of the current commit, the Windows job in particular (it is allowed to fail until you have seen it pass).
 
@@ -66,7 +63,12 @@ Things the agents cannot do: they need an account, a credential, a runner, or a 
 - [ ] Licence, `CONTRIBUTING.md` and a code of conduct (text that speaks for the project).
 - [ ] An external security review before a public release.
 
-**What is left in the SDKs (agents can do these when you say so)**
+**Done in the SDKs**
+- The optional exposed HTTP API (`expose = off | read | all`, same routes, errors and server-sent events) in Java/Spring,
+  ASP.NET, Python (ASGI/WSGI) and TypeScript (Express-style), each tested over real HTTP against a real `dibsd`.
+- A coverage table (every protocol op has one call in every SDK) in `docs/sdk-spec.md`.
+
+**What is left in the SDKs (approved; agents do these)**
 - All four: publishing (above), shipping the `dibsd` binary inside the test-server package, conformance (above).
 - Java: Testcontainers module, a Spring Data JPA sample app, a `@Held` annotation and a Boot starter that bundles
   filter, JPA and JUnit, a WebFlux variant of the filter.
