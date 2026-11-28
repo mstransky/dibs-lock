@@ -1,5 +1,5 @@
 """Run against a real dibsd: python -m unittest discover -s tests  (needs target/debug/dibsd)."""
-import asyncio, os, pathlib, random, shutil, subprocess, sys, threading, time, unittest
+import asyncio, json, os, pathlib, random, shutil, subprocess, sys, threading, time, unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import dibs_lock as dibs
@@ -483,6 +483,137 @@ class WebTests(Dibsd):
             self.assertEqual(len(self.client("probe").queue("note/a4")), 0)
         finally:
             owner.release()
+
+
+class ExposedApiTests(Dibsd):
+    """The exposed HTTP API over real HTTP (wsgiref, threaded) against a real dibsd."""
+
+    def serve(self, mode, **kw):
+        import http.client, socketserver
+        from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
+        from dibs_lock.web import DibsWSGI
+
+        class Threaded(socketserver.ThreadingMixIn, WSGIServer):
+            daemon_threads = True
+
+        class Quiet(WSGIRequestHandler):
+            def log_message(self, *a):
+                pass
+
+        mw = DibsWSGI(lambda e, s: (s("200 OK", []), [b"mine"])[1], [], self.client("api-app"), expose=mode, **kw)
+        srv = make_server("127.0.0.1", 0, mw, server_class=Threaded, handler_class=Quiet)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (srv.shutdown(), srv.server_close(), mw._api and mw._api.close()))
+        port = srv.server_address[1]
+
+        def call(method, path, actor="alice", body=None, kind=None):
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+            h = {"X-Dibs-Actor": actor}
+            if kind:
+                h["X-Dibs-Actor-Kind"] = kind
+            c.request(method, path, body=body, headers=h)
+            r = c.getresponse()
+            data = r.read()
+            c.close()
+            return r.status, (json.loads(data) if data[:1] == b"{" else data), dict(r.getheaders())
+        call.port = port
+        return call
+
+    def test_ping_status_and_read_mode_refusals(self):
+        call = self.serve("read")
+        s, b, _ = call("GET", "/dibs/ping")
+        self.assertEqual(s, 200)
+        self.assertIn("now", b)
+        with self.client("bob").hold("api/1"):
+            s, b, _ = call("GET", "/dibs/status?key=api%2F1")
+            self.assertIn("bob", json.dumps(b))
+        self.assertIsNone(call("GET", "/dibs/status?key=api%2F1")[1]["record"])
+        self.assertEqual(call("POST", "/dibs/hold", body='{"key":"api/2"}')[0], 403)
+        self.assertEqual(call("GET", "/dibs/status")[0], 400)
+        self.assertEqual(call("GET", "/other")[1], b"mine")
+        self.assertEqual(call("GET", "/dibs/ping", kind="wizard")[0], 400)
+
+    def test_hold_heartbeat_release_and_busy(self):
+        call = self.serve("all")
+        s, h, _ = call("POST", "/dibs/hold", body='{"key":"api/3"}')
+        self.assertEqual(s, 200)
+        lid, w = h["lease"], self.client("watcher")
+        self.assertIn("alice", json.dumps(w.status("api/3")))
+        self.assertEqual(call("POST", f"/dibs/leases/{lid}/heartbeat", "mallory", "{}")[0], 403)
+        self.assertTrue(call("POST", f"/dibs/leases/{lid}/heartbeat", body="{}")[1]["ok"])
+        s, b, hd = call("POST", "/dibs/hold", "carol", '{"key":"api/3"}')
+        self.assertEqual((s, b["owner"]["id"]), (423, "alice"))
+        self.assertIn("Retry-After", hd)
+        self.assertEqual(call("DELETE", f"/dibs/leases/{lid}")[0], 200)
+        self.assertIsNone(w.status("api/3"))
+        self.assertEqual(call("POST", f"/dibs/leases/{lid}/heartbeat", body="{}")[0], 404)
+
+    def test_a_lease_nobody_heartbeats_is_released(self):
+        call = self.serve("all", lease_ttl=0.4)
+        self.assertEqual(call("POST", "/dibs/hold", body='{"key":"api/5"}')[0], 200)
+        w, until = self.client("watcher"), time.monotonic() + 5
+        while w.status("api/5") and time.monotonic() < until:
+            time.sleep(0.05)
+        self.assertIsNone(w.status("api/5"))
+
+    def test_poll_reports_what_changed(self):
+        call = self.serve("read")
+        with self.client("bob").hold("api/6"):
+            s, b, _ = call("POST", "/dibs/poll", body='{"keys":["api/6"],"last":{}}')
+            self.assertIn("api/6", b["changed"])
+
+    def test_observe_streams_hello_owner_queue_presence_and_changed(self):
+        import http.client
+        call = self.serve("read")
+        conn = http.client.HTTPConnection("127.0.0.1", call.port, timeout=20)
+        conn.request("GET", "/dibs/observe?key=api%2F8", headers={"X-Dibs-Actor": "alice"})
+        r = conn.getresponse()
+        self.assertEqual(r.getheader("Content-Type"), "text/event-stream")
+        text, lock = [], threading.Lock()
+
+        def pump():
+            try:
+                while True:
+                    line = r.fp.readline()
+                    if not line:
+                        return
+                    with lock:
+                        text.append(line.decode())
+            except OSError:
+                pass
+        threading.Thread(target=pump, daemon=True).start()
+
+        def snap():
+            with lock:
+                return "".join(text)
+
+        def wait_for(needle):
+            until = time.monotonic() + 8
+            while time.monotonic() < until:
+                if needle in snap():
+                    return True
+                time.sleep(0.05)
+            self.fail(f"no {needle!r} in:\n{snap()}")
+
+        wait_for("event: hello")
+        self.assertTrue(snap().startswith("event: hello"), snap())
+        bob, carol, dave = self.client("bob"), self.client("carol"), self.client("dave")
+        lease = bob.hold("api/8")
+        wait_for("event: owner")
+        self.assertIn('"owner": "bob"', snap())
+        waiting = []
+        threading.Thread(target=lambda: waiting.append(carol.hold("api/8")), daemon=True).start()
+        wait_for("event: queue")
+        with dave.observe("api/8", lambda e: None):
+            wait_for("event: presence")
+        lease.report("v2", ["title"])
+        lease.release()
+        wait_for("event: changed")
+        until = time.monotonic() + 5
+        while not waiting and time.monotonic() < until:
+            time.sleep(0.05)
+        waiting and waiting[0].release()
+        conn.close()
 
 
 class TestServerTests(unittest.TestCase):
