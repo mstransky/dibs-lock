@@ -88,6 +88,42 @@ errors the caller raises as `DibsConflict` (their own version check failed), wit
 retries `DibsUnavailable` on its own. After a lost ack the caller asks `outcome(lease.idempotencyKey)` first,
 because the write may have applied. An automatic `outcome()` check inside the helper is not built yet.
 
+## Exposed API (optional, off by default)
+
+A web adapter can serve the whole client over HTTP, so a page, an agent or a script talks to your backend and never to
+Dibs. Setting `dibs.expose` (or the SDK's equivalent) to `off` (default), `read` or `all`, and `dibs.path` (default
+`/dibs`). Your own authentication sits in front; the actor is the authenticated user or `X-Dibs-Actor`, and
+`X-Dibs-Actor-Kind` (default `human`) says what it is. Anything not listed below passes through to your app.
+
+| Mode | Route | Does |
+|---|---|---|
+| read | `GET /ping` | `ping()` |
+| read | `GET /status?key=` | `{record}` |
+| read | `GET /status-many?key=&key=` | `{records}` |
+| read | `GET /queue?key=` | `{queue}` |
+| read | `GET /outcome?idempotency_key=` | `{outcome}` |
+| read | `POST /poll` `{keys, last}` | `{changed, state}` |
+| read | `GET /observe?key=&fields=` | the subscription, as server-sent events (below) |
+| all | `POST /hold` `{key, queue?, window_ms?, wait_timeout_ms?, urgency?, short_work?, intent?}` | `{lease, token, idempotency_key}` |
+| all | `POST /leases/{id}/heartbeat` | `{ok, lost, reason}` |
+| all | `POST /leases/{id}/report` `{version, fields}` | sent with the release |
+| all | `POST /leases/{id}/delegate` `{to}` | |
+| all | `DELETE /leases/{id}` | release |
+| all | `POST /reprioritize` `{key, token, urgency}` | |
+| all | `PUT /policy` `{prefix, cutin_cap_ms?, age_to_high_ms?}`, `DELETE /policy?prefix=` | |
+
+A lease taken over HTTP lives in the adapter; the adapter renews it with Dibs, and releases it when the caller stops
+sending heartbeats for `leaseTtl` (default 30 s) or the lease is lost. Only the actor that took it may use it. The
+caller's version check stays mandatory: a lease is a place in line, never a proof.
+
+Errors: `423 locked` (with `owner`, `expires_in_ms`, `queue_depth`, `Retry-After`) · `423 wait_timeout` ·
+`503 dibs_unavailable` (fail closed) · `400 bad_request` or `bad_actor_kind` · `403 not_exposed` (a write in `read`
+mode) or `not_your_lease` · `404 unknown_lease` · `409 <server code>`.
+
+`observe` events (same names as the TypeScript `serveLive`): `hello` (`{record, queue}`, once), `queue`, `presence`,
+`owner` (`{owner: id | null}`, only when it changes; read from `status` after each event and every 2 s, because taking
+a free key sends observers no event), `changed`, `reload` (changes were missed: re-read).
+
 ## Errors
 
 `DibsUnavailableException` (fail closed) · `DibsWaitTimeoutException` ·

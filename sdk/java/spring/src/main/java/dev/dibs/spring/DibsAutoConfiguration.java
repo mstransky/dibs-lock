@@ -2,9 +2,11 @@ package dev.dibs.spring;
 
 import dev.dibs.Actor;
 import dev.dibs.Dibs;
+import dev.dibs.DibsApi;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.ConfigurationProperties;
@@ -23,6 +25,8 @@ import org.springframework.context.annotation.Configuration;
  * dibs.window=30s
  * dibs.rules[0]=PUT /notes/{id} note/{id}
  * dibs.rules[1]=DELETE /notes/{id} note/{id}
+ * dibs.expose=off               # read: serve status/queue/observe...; all: also hold, reprioritize, policy
+ * dibs.path=/dibs               # where the exposed API lives
  * </pre>
  */
 @Configuration(proxyBeanMethods = false)
@@ -39,6 +43,9 @@ public class DibsAutoConfiguration {
         private Duration window;
         private Duration waitTimeout;
         private List<String> rules = new ArrayList<>();
+        private String expose = "off";
+        private String path = "/dibs";
+        private Duration leaseTtl = Duration.ofSeconds(30);
 
         public String getEndpoint() { return endpoint; }
         public void setEndpoint(String v) { endpoint = v; }
@@ -54,6 +61,12 @@ public class DibsAutoConfiguration {
         public void setWaitTimeout(Duration v) { waitTimeout = v; }
         public List<String> getRules() { return rules; }
         public void setRules(List<String> v) { rules = v; }
+        public String getExpose() { return expose; }
+        public void setExpose(String v) { expose = v; }
+        public String getPath() { return path; }
+        public void setPath(String v) { path = v; }
+        public Duration getLeaseTtl() { return leaseTtl; }
+        public void setLeaseTtl(Duration v) { leaseTtl = v; }
     }
 
     @Bean(destroyMethod = "close")
@@ -69,6 +82,28 @@ public class DibsAutoConfiguration {
         if (p.getWindow() != null) f.window(p.getWindow());
         if (p.getWaitTimeout() != null) f.waitTimeout(p.getWaitTimeout());
         FilterRegistrationBean<DibsFilter> reg = new FilterRegistrationBean<>(f);
+        reg.addUrlPatterns("/*");
+        return reg;
+    }
+
+    @Bean(destroyMethod = "close")
+    @ConditionalOnProperty(name = "dibs.expose", havingValue = "read")
+    @ConditionalOnMissingBean
+    public DibsApi dibsApiRead(Dibs dibs, Properties p) {
+        return new DibsApi(dibs, DibsApi.Mode.READ, p.getLeaseTtl());
+    }
+
+    @Bean(destroyMethod = "close")
+    @ConditionalOnProperty(name = "dibs.expose", havingValue = "all")
+    @ConditionalOnMissingBean
+    public DibsApi dibsApiAll(Dibs dibs, Properties p) {
+        return new DibsApi(dibs, DibsApi.Mode.ALL, p.getLeaseTtl());
+    }
+
+    @Bean
+    @ConditionalOnBean(DibsApi.class)
+    public FilterRegistrationBean<DibsApiFilter> dibsApiFilter(DibsApi api, Properties p) {
+        FilterRegistrationBean<DibsApiFilter> reg = new FilterRegistrationBean<>(new DibsApiFilter(api, p.getPath()));
         reg.addUrlPatterns("/*");
         return reg;
     }

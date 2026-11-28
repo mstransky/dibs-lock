@@ -6,14 +6,14 @@ import java.util.List;
 import java.util.Map;
 
 /** Just enough JSON for the Dibs wire protocol, so the client has no dependencies. */
-final class Json {
+public final class Json {
     private final String s;
     private int i;
 
     private Json(String s) { this.s = s; }
 
     @SuppressWarnings("unchecked")
-    static Map<String, Object> parseObject(String text) {
+    public static Map<String, Object> parseObject(String text) {
         Object o = new Json(text).value();
         if (!(o instanceof Map)) throw new IllegalArgumentException("not an object");
         return (Map<String, Object>) o;
@@ -80,7 +80,7 @@ final class Json {
         }
     }
 
-    static String write(Object o) {
+    public static String write(Object o) {
         StringBuilder b = new StringBuilder();
         write(b, o);
         return b.toString();
