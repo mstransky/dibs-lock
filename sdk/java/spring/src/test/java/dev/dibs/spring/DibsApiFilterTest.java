@@ -182,4 +182,86 @@ class DibsApiFilterTest {
         t.join(5000);
         assertTrue(!t.isAlive(), "closing the sink ends the stream");
     }
+
+    /** A response whose writer starts failing once the "browser" has gone, like a closed tab. */
+    static final class Wire extends javax.servlet.http.HttpServletResponseWrapper {
+        final StringBuffer text = new StringBuffer();
+        volatile boolean gone;
+        private final java.io.PrintWriter writer = new java.io.PrintWriter(new java.io.Writer() {
+            public void write(char[] c, int o, int n) throws java.io.IOException {
+                if (gone) throw new java.io.IOException("closed");
+                text.append(c, o, n);
+            }
+            public void flush() throws java.io.IOException { if (gone) throw new java.io.IOException("closed"); }
+            public void close() { }
+        });
+        Wire() { super(new MockHttpServletResponse()); }
+        @Override public java.io.PrintWriter getWriter() { return writer; }
+    }
+
+    private static boolean waitFor(Wire w, String needle) throws InterruptedException {
+        long until = System.currentTimeMillis() + 8000;
+        while (System.currentTimeMillis() < until) {
+            if (w.text.indexOf(needle) >= 0) return true;
+            Thread.sleep(50);
+        }
+        return false;
+    }
+
+    @Test
+    void the_filter_streams_events_to_the_browser_and_stops_when_it_leaves() throws Exception {
+        MockHttpServletRequest r = new MockHttpServletRequest("GET", "/dibs/observe");
+        r.setParameter("key", "api/8");
+        r.addHeader("X-Dibs-Actor", "alice");
+        Wire w = new Wire();
+        Thread t = new Thread(() -> {
+            try { read.doFilter(r, w, new MockFilterChain()); } catch (Exception e) { throw new RuntimeException(e); }
+        });
+        t.setDaemon(true);
+        t.start();
+        assertTrue(waitFor(w, "event: hello"), w.text.toString());
+        assertTrue(w.text.toString().startsWith("event: hello"), "hello comes first: " + w.text);
+        assertEquals("text/event-stream", ((MockHttpServletResponse) w.getResponse()).getContentType().split(";")[0]);
+
+        try (Dibs bob = server.connect("bob", "human"); Lease l = bob.hold("api/8")) {
+            assertTrue(waitFor(w, "event: owner"), "the new owner is announced: " + w.text);
+            assertTrue(w.text.indexOf("\"owner\":\"bob\"") >= 0, w.text.toString());
+            l.report("v2", "title");
+        }
+        assertTrue(waitFor(w, "event: changed"), "a reported change is announced: " + w.text);
+        assertTrue(waitFor(w, "\"owner\":null"), "and the release: " + w.text);
+        w.gone = true;
+        t.join(8000);
+        assertTrue(!t.isAlive(), "the stream ends when the browser is gone");
+    }
+
+    @Test
+    void queue_and_presence_events_reach_the_browser() throws Exception {
+        MockHttpServletRequest r = new MockHttpServletRequest("GET", "/dibs/observe");
+        r.setParameter("key", "api/9");
+        r.addHeader("X-Dibs-Actor", "alice");
+        Wire w = new Wire();
+        Thread t = new Thread(() -> {
+            try { read.doFilter(r, w, new MockFilterChain()); } catch (Exception e) { throw new RuntimeException(e); }
+        });
+        t.setDaemon(true);
+        t.start();
+        assertTrue(waitFor(w, "event: hello"), w.text.toString());
+        try (Dibs bob = server.connect("bob", "human"); Lease l = bob.hold("api/9");
+             Dibs carol = server.connect("carol", "human");
+             Dibs dave = server.connect("dave", "human")) {
+            java.util.concurrent.CompletableFuture<Lease> waiting = java.util.concurrent.CompletableFuture.supplyAsync(
+                    () -> carol.hold("api/9", dev.dibs.HoldOptions.defaults().queue(true)));
+            assertTrue(waitFor(w, "event: queue"), "a waiter joining is announced: " + w.text);
+            assertTrue(w.text.indexOf("carol") >= 0, w.text.toString());
+            dev.dibs.Observation v = dave.observe("api/9", e -> { });
+            assertTrue(waitFor(w, "event: presence"), "a second viewer is announced: " + w.text);
+            v.close();
+            l.close();
+            waiting.get(10, java.util.concurrent.TimeUnit.SECONDS).close();
+        }
+        w.gone = true;
+        t.join(8000);
+        assertTrue(!t.isAlive());
+    }
 }

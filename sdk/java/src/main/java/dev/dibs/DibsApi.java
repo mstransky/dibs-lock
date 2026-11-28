@@ -244,6 +244,7 @@ public final class DibsApi implements AutoCloseable {
         for (String f : all(q, "fields")) for (String x : f.split(",")) if (!x.isBlank()) fields.add(x.trim());
         return new Reply(200, null, sink -> {
             String[] last = {null};
+            java.util.concurrent.CountDownLatch hello = new java.util.concurrent.CountDownLatch(1); // events wait until hello is out
             boolean[] first = {true};
             // a free key that is taken sends observers no event, so the owner is read from status after each event and every 2 s
             Runnable owner = () -> {
@@ -267,6 +268,7 @@ public final class DibsApi implements AutoCloseable {
                         owner.run();
                     });
             Observation ob = dibs.observe(key, o, e -> {
+                try { hello.await(5, TimeUnit.SECONDS); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); return; }
                 Object ev = e.get("event");
                 if ("queue_changed".equals(ev)) sink.emit("queue", Dibs.map("depth", e.get("depth"), "queue", e.get("queue"), "bypassed_by", e.get("bypassed_by")));
                 else if ("changed".equals(ev)) {
@@ -288,12 +290,14 @@ public final class DibsApi implements AutoCloseable {
                     last[0] = ownerOf(rec);
                 }
                 sink.emit("hello", Dibs.map("record", rec, "queue", dibs.queue(key)));
+                hello.countDown();
                 int tick = 0;
                 while (sink.isOpen()) {
                     try { Thread.sleep(1000); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
                     if (++tick % 2 == 0) owner.run();
                 }
             } finally {
+                hello.countDown();
                 ob.close();
             }
         });
