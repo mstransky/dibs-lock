@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # usage: run.sh ARM [--reference] [--keep] [--scenario mixed|vanish]
-#   ARM: baseline | dibs | lock-column | version-check
+#   ARM: baseline | dibs | kit | lock-column | version-check
+#   kit = dibs, but the agent gets no Dibs docs: only what `dibs init` wrote and `dibs scan` / `dibs lint` print
 #   --reference  overlay the checked-in reference solution instead of asking an agent
 # Starts two instances of the app on one SQLite file.
 # Needs: dotnet, python, and for ARM=dibs a built dibsd (cargo build -p dibsd).
@@ -29,8 +30,14 @@ if [ "$ARM" != baseline ]; then
     cp "$HERE/reference/$RARM"/* "$WORK/app/"
   else
     prompt="$(cat "$HERE/prompts/${PFX}common.md" "$HERE/prompts/${PFX}$ARM.md" | sed "s#__DIBS_PORT__#$DIBS_PORT#g;s#__DIBS_SDK__#$DIBS_SDK#g;s#__DIBS_DOCS__#$DIBS_DOCS#g")"
-    [ "$ARM" = dibs ] && { "$ROOT/target/debug/dibsd" --dev --listen "127.0.0.1:$DIBS_PORT" >/dev/null 2>&1 & PIDS+=($!); sleep 1; }
-    (cd "$WORK" && claude -p "$prompt" --permission-mode acceptEdits --allowedTools "Bash(dotnet:*)" --add-dir "$DIBS_SDK" --add-dir "$DIBS_DOCS" --output-format json --max-turns 40 > "$WORK/agent.json" 2>"$WORK/agent.err") || true
+    ADD=(--add-dir "$DIBS_SDK" --add-dir "$DIBS_DOCS"); TOOLS="Bash(dotnet:*)"
+    if [ "$ARM" = kit ]; then
+      cp "$ROOT/target/debug/dibs.exe" "$WORK/dibs.exe" 2>/dev/null || cp "$ROOT/target/debug/dibs" "$WORK/dibs"
+      (cd "$WORK/app" && "$WORK"/dibs init >/dev/null)
+      ADD=(--add-dir "$DIBS_SDK"); TOOLS="Bash(dotnet:*),Bash(../dibs:*),Bash(../dibs.exe:*)"
+    fi
+    [ "$ARM" = dibs ] || [ "$ARM" = kit ] && { "$ROOT/target/debug/dibsd" --dev --listen "127.0.0.1:$DIBS_PORT" >/dev/null 2>&1 & PIDS+=($!); sleep 1; }
+    (cd "$WORK/app" && claude -p "$prompt" --permission-mode acceptEdits --allowedTools "$TOOLS" "${ADD[@]}" --output-format json --max-turns 40 > "$WORK/agent.json" 2>"$WORK/agent.err") || true
     AJ="$(cygpath -w "$WORK/agent.json" 2>/dev/null || echo "$WORK/agent.json")"
     steps=$(python -c "import json,sys;print(json.load(open(sys.argv[1])).get('num_turns',0))" "$AJ" 2>/dev/null || echo 0)
     cost=$(python -c "import json,sys;print(round(json.load(open(sys.argv[1])).get('total_cost_usd',0),3))" "$AJ" 2>/dev/null || echo 0)
