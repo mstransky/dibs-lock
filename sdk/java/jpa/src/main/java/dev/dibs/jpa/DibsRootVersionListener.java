@@ -26,9 +26,13 @@ final class DibsRootVersionListener implements FlushEntityEventListener {
         if (type.isAnnotationPresent(DibsScope.class) || type.isAnnotationPresent(DibsExempt.class)) return;
         Field rootField = DibsKeys.fieldWith(type, DibsRoot.class);
         if (rootField == null || !changed(event, rootField)) return;
+        raiseRoot(event.getSession(), entity, type);
+    }
+
+    /** Locks the root of {@code entity} so its version goes up once in this transaction. */
+    static void raiseRoot(EventSource session, Object entity, Class<?> type) {
         Object root = DibsKeys.rootOf(entity);
         if (root == null) return;
-        EventSource session = event.getSession();
         if (!session.contains(root)) {
             throw new IllegalStateException(type.getSimpleName() + " has a root that is not loaded in this session; "
                     + "load the root so its version can be checked.");
@@ -51,6 +55,7 @@ final class DibsRootVersionListener implements FlushEntityEventListener {
         EntityEntry entry = event.getEntityEntry();
         if (entry.getStatus() == Status.DELETED) return true;
         if (entry.getLoadedState() == null) return true;                  // new row
+        if (!entry.isExistsInDatabase()) return true;                     // persisted in this session, insert still queued
         if (event.getDirtyProperties() == null || event.getDirtyProperties().length == 0) return false;
         EntityPersister persister = entry.getPersister();
         String[] names = persister.getPropertyNames();

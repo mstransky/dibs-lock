@@ -5,7 +5,7 @@
   <groupId>dev.dibs</groupId>
   <artifactId>dibs-spring-boot-starter</artifactId>
   <version>0.1.0</version>
-  <packaging>pom</packaging>
+  <packaging>jar</packaging>
   <name>Dibs Spring Boot starter</name>
   <description>One dependency for a Spring Boot app: the client, the filter, the @Held annotation, the optional exposed API and the JPA root-version listener.</description>
   <dependencies>

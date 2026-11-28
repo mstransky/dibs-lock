@@ -70,8 +70,8 @@ Things the agents cannot do: they need an account, a credential, a runner, or a 
 
 **What is left in the SDKs (approved; agents do these)**
 - All four: publishing (above), conformance (above). The `dibsd` binary now ships inside the test-server packages (`scripts/bundle-dibsd.sh`); CI must run it per platform before packing.
-- Java: Testcontainers module, a Spring Data JPA sample app, a WebFlux variant of the filter. (`@Held` and the Boot
-  starters `dibs-spring-boot-starter` and `-test` are done.)
+- Java: Testcontainers module, a WebFlux variant of the filter. (`@Held`, the Boot starters `dibs-spring-boot-starter`
+  and `-test`, and the Spring Data JPA sample `examples/notes-api-spring` are done.)
 - Sidecar examples: the `advanced` parts (live panel, urgency, promotion) in the Python and Java servers; driving the
   React screen in a real browser.
 - ESLint rule and `dibs lint`, compiled snippets in CI, the fresh-clone agent check (M4.5).
@@ -302,8 +302,9 @@ searching each SDK's source, so a "?" means the search found nothing and I did n
 - [x] **Java**: `dibs-jpa` (`sdk/java/jpa`: `@DibsScope`, `@DibsRoot`, `@DibsExempt`, `DibsKeys.keyOf`, and a Hibernate
   flush listener that applies `OPTIMISTIC_FORCE_INCREMENT` to the root when a child is added, changed or removed, once
   per transaction); tested on H2 (child-only edit, two edits, removal, stale writer refused, exempt field, root and
-  child together). `mvn package` works: the client, `spring`, `junit` and `jpa` are four separate poms (Java 11). Not
-  done: a Spring Data JPA sample app and a `dibs-spring-boot-starter` that also adds a `@Held` annotation.
+  child together). `mvn package` works: the client, `spring`, `junit` and `jpa` are four separate poms (Java 11). A
+  child added on its own (sequence or `IDENTITY` ids) raises the root too. The Spring Data JPA sample is
+  `examples/notes-api-spring`; `@Held` and the Boot starters are in `sdk/java/spring`, `starter` and `starter-test`.
 - [ ] **Publishing**: none of the four packages is published.
 - [ ] **Examples**: the sidecar example (`examples/notes-sidecar-react-ts`) now has Python
   (`examples/notes-sidecar-python`, standard library) and Java (`examples/notes-sidecar-java`, JDK HTTP server)

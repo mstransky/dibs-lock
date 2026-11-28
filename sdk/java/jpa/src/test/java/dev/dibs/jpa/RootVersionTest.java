@@ -39,6 +39,19 @@ class RootVersionTest {
         @DibsExempt String lastViewedBy;
     }
 
+    @Entity(name = "Folder")
+    @DibsScope("folder")
+    static class Folder {
+        @Id @GeneratedValue(strategy = javax.persistence.GenerationType.IDENTITY) Long id;
+        @Version long version;
+    }
+
+    @Entity(name = "Doc")
+    static class Doc {
+        @Id @GeneratedValue(strategy = javax.persistence.GenerationType.IDENTITY) Long id;
+        @ManyToOne @DibsRoot Folder folder;
+    }
+
     static SessionFactory sf;
 
     @BeforeAll
@@ -49,6 +62,7 @@ class RootVersionTest {
                 .setProperty("hibernate.dialect", "org.hibernate.dialect.H2Dialect")
                 .setProperty("hibernate.hbm2ddl.auto", "create-drop")
                 .addAnnotatedClass(Purchase.class).addAnnotatedClass(Line.class)
+                .addAnnotatedClass(Folder.class).addAnnotatedClass(Doc.class)
                 .buildSessionFactory();
     }
 
@@ -110,6 +124,41 @@ class RootVersionTest {
             s.getTransaction().commit();
         }
         assertEquals(before + 1, version(id));
+    }
+
+    @Test
+    void adding_only_a_new_child_raises_the_root_version() {
+        long id = newOrder();
+        long before = version(id);
+        try (Session s = sf.openSession()) {
+            s.beginTransaction();
+            Line extra = new Line();
+            extra.purchase = s.get(Purchase.class, id);
+            extra.qty = 2;
+            s.persist(extra);
+            s.getTransaction().commit();
+        }
+        assertEquals(before + 1, version(id));
+    }
+
+    @Test
+    void adding_a_child_with_identity_ids_raises_the_root_version() {
+        long id;
+        try (Session s = sf.openSession()) {
+            s.beginTransaction();
+            Folder f = new Folder();
+            s.persist(f);
+            s.getTransaction().commit();
+            id = f.id;
+        }
+        try (Session s = sf.openSession()) {
+            s.beginTransaction();
+            Doc d = new Doc();
+            d.folder = s.get(Folder.class, id);
+            s.persist(d);
+            s.getTransaction().commit();
+        }
+        try (Session s = sf.openSession()) { assertEquals(1, s.get(Folder.class, id).version); }
     }
 
     @Test

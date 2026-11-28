@@ -14,6 +14,8 @@ public final class DibsIntegrator implements Integrator {
                           SessionFactoryServiceRegistry registry) {
         registry.getService(EventListenerRegistry.class)
                 .appendListeners(EventType.FLUSH_ENTITY, new DibsRootVersionListener());
+        registry.getService(EventListenerRegistry.class)
+                .appendListeners(EventType.PERSIST, new DibsRootPersistListener());
     }
 
     @Override
