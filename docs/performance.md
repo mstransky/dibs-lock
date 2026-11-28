@@ -11,6 +11,8 @@ key) and `hot-key` (all clients cycle on one key; a queued client waits for `gra
 
 ## Baseline: single node, loopback, release build, Windows laptop (latencies in microseconds)
 
+Machine: Intel Core i7-1185G7 (4 cores, 8 threads, 3.0 GHz), 32 GB RAM, 1 TB Samsung NVMe SSD (NTFS), Windows 11 Pro. Server and load generator share it.
+
 | scenario | clients | op | ops/s | p50 | p99 | p999 |
 |---|---:|---|---:|---:|---:|---:|
 | ping | 1 | ping | 15,295 | 58 | 214 | 384 |
