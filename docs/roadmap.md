@@ -5,28 +5,25 @@ check.
 
 ## Where we are
 
-*Updated 2026-11-23. The detail for each item is in its milestone below.*
+*Updated 2026-11-28. The detail for each item is in its milestone below.*
 
 **Working on now**
-- Nothing in progress. Next candidate: check the first GitLab pipeline (item 1 below).
+- The first tag pipeline (`v0.1.0`): the musl release build and `bundle-dibsd` run for the first time.
 
-**Done recently** (all pushed)
-- SDK and CLI send the secret and speak TLS; server `--auth-file` and `--tls-*`; peer secret and mutual TLS.
-- Connection cap and request rate limit on the server, and the matching waits and backoff in all four SDKs and the CLI.
-- Tokens bound to the caller's name; three `cargo fuzz` targets (`fuzz/`); certificate reload without a restart
-  (committed, not pushed).
+**Done recently**
+- CI is green on a self-hosted Docker runner (pipeline for `587f128`): `rust`, the four SDK jobs, `e2e-browser` and the
+  eslint-plugin step. Two things only Linux CI showed were fixed: a clippy error on Rust 1.88 in the soak tool, and a
+  socket-buffer assumption in one test. `rust-windows` is manual (it needs GitLab's paid Windows runner).
+- `dibs lint`, the agent kit and its fresh-clone check, 29 compiled doc snippets, a "how it works inside" page per SDK,
+  Java Testcontainers, the manual publish jobs (never run).
+- SDKs and CLI send the secret and speak TLS; connection cap and rate limit; tokens bound to the caller's name; fuzz
+  targets; certificate reload.
 
 **Missing or open, roughly by how much it matters before a public release**
-1. **CI is running; the second pipeline is unchecked.** The first one (`3785d15`) passed format, clippy and the build, and
-   failed one CLI test (it ran `dibs` from the PATH). Then the whole suite was run in the CI image (`rust:1.88`) here:
-   everything passed except cluster tests that timed out when run side by side. Fixed. The four SDK jobs and `cargo audit` (both lockfiles) pass when run here in their CI images (checked 2026-11-24;
-   the .NET tests expect `dibsd` at `target/debug/dibsd`, where the `rust` job's artifact puts it). The Windows job's tests pass here
-   on Rust 1.88 and 1.98; its setup (installing Rust on the shared runner) was fixed after reading it (`cargo` was on
-   the wrong PATH) but has not run. Not yet seen in GitLab: the Windows job, and the scheduled `bench`, `audit` and `fuzz` jobs (they need a pipeline schedule),
-   and the musl release build (tag only). The `Dockerfile` builds and runs locally (checked 2026-11-23).
+1. **Not yet seen in CI:** the Windows job, the scheduled `bench`, `audit`, `soak` and `fuzz` jobs (they need a pipeline
+   schedule), the musl release build and `bundle-dibsd` (the `v0.1.0` tag is the first run) and every `publish-*` job.
 2. **Cluster tests took turns** (done): the cluster tests in `dibs-conformance` and the TLS cluster tests in `dibsd` now
-   run one cluster at a time, and some waits poll instead of sleeping. Before, 3 of 5 runs in the CI image failed in some
-   test; after, 6 of 6 passed. `dibs-raft` was 4 of 4 and was left alone.
+   run one cluster at a time, and some waits poll instead of sleeping.
 3. **Performance work not done:** the hot-key fan-out decision (it changes the protocol), a real-network and 2000-client
    bench, snapshot pauses, the baseline from a fixed runner (M6).
 4. **Stress and chaos** (M6): soak with kills and slow disks, fault injection (disk full, torn writes, far-behind
@@ -34,7 +31,7 @@ check.
 5. **Operate** (M5): more metrics (cut-in time per key, fail-closed time, cluster snapshot age, version-conflict
    rate), a Grafana dashboard and alert rules, Windows Service mode, systemd unit and Helm chart, aarch64 and Windows
    release builds.
-6. **SDK gaps** (M4, M4.5): a published image and prebuilt binaries, publishing (the "how it works inside" pages, Testcontainers, the extras, `dibs lint`, compiled snippets and the fresh-clone check are done).
+6. **SDK gaps** (M4, M4.5): a published image and prebuilt binaries (linux-x64 only so far), and publishing (written, never run).
 7. **Security left:** an external review; no lockout on guessing a
    secret (accepted risk).
 8. **Before going public:** final registry names, CONTRIBUTING and a code of conduct.
