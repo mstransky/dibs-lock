@@ -1,0 +1,35 @@
+# Install: copy dibsd to /usr/local/bin, this file to /etc/systemd/system/, then
+#   systemctl daemon-reload && systemctl enable --now dibsd
+# Add --auth-file / --tls-* here before listening on anything but a private network (docs/security.md).
+[Unit]
+Description=Dibs ownership and queue service
+Documentation=https://gitlab.com/mstransky/dibs-lock
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/dibsd --listen 0.0.0.0:7878 --data /var/lib/dibs --admin-listen 127.0.0.1:9090
+DynamicUser=yes
+StateDirectory=dibs
+Restart=always
+RestartSec=1
+
+# A static binary that needs a port, a data directory and nothing else.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+CapabilityBoundingSet=
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

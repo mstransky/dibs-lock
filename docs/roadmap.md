@@ -485,8 +485,8 @@ Items 9-12 are the agent-specific work; 1-8 also count towards it.
   `/readyz` is 503 on a node with no leader). Tick lag and snapshot
   age/duration (single node) are done. JSON audit log: `--audit-log`, see
   protocol.md "Audit log" (tests in `admin.rs` and `cluster.rs`). *Still open:*
-  cut-in time per key, fail-closed time, cluster snapshot age, version-conflict
-  rate from SDKs, Grafana dashboard and alert rules. Original
+  cut-in time per key, fail-closed time, cluster snapshot age and version-conflict
+  rate from SDKs. Done (2026-11-28): the Grafana dashboard and alert rules in `deploy/`, a systemd unit and a single-node Helm chart. Original
   scope: an HTTP listener (`--admin-listen`, off by default,
   separate from the client port) with:
   - `/metrics` (Prometheus): cut-in time per key, queue depth, grants,

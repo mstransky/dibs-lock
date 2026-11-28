@@ -1,0 +1,19 @@
+image:
+  repository: registry.gitlab.com/mstransky/dibs-lock   # published on tags once the image job exists (roadmap M5)
+  tag: ""            # defaults to the chart's appVersion
+  pullPolicy: IfNotPresent
+# Extra dibsd flags, for example ["--max-queue", "50", "--audit-log", "-"]. The listen, data and admin flags are set by the chart.
+extraArgs: []
+persistence:
+  size: 1Gi
+  storageClassName: ""
+service:
+  port: 7878
+admin:
+  port: 9090
+# Creates a ServiceMonitor for the Prometheus Operator.
+serviceMonitor:
+  enabled: false
+resources:
+  requests: { cpu: 50m, memory: 32Mi }
+  limits: { memory: 256Mi }

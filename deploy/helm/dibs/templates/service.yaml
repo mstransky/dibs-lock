@@ -1,0 +1,21 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}
+  labels: { app.kubernetes.io/name: dibs, app.kubernetes.io/instance: {{ .Release.Name }} }
+spec:
+  selector: { app.kubernetes.io/name: dibs, app.kubernetes.io/instance: {{ .Release.Name }} }
+  ports:
+    - { name: client, port: {{ .Values.service.port }}, targetPort: client }
+    - { name: admin, port: {{ .Values.admin.port }}, targetPort: admin }
+{{- if .Values.serviceMonitor.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ .Release.Name }}
+spec:
+  selector:
+    matchLabels: { app.kubernetes.io/name: dibs, app.kubernetes.io/instance: {{ .Release.Name }} }
+  endpoints: [{ port: admin, path: /metrics }]
+{{- end }}

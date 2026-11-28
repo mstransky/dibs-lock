@@ -40,20 +40,18 @@ Port 7878 is open unless you pass `--auth-file` and the `--tls-*` flags; see [se
 
 ## Linux: systemd
 
-```ini
-[Unit]
-Description=Dibs coordination service
-After=network-online.target
+The unit is `deploy/systemd/dibsd.service` (sandboxed, `DynamicUser`, the admin port on localhost):
 
-[Service]
-ExecStart=/usr/local/bin/dibsd --listen 0.0.0.0:7878 --data /var/lib/dibs
-DynamicUser=yes
-StateDirectory=dibs
-Restart=always
-
-[Install]
-WantedBy=multi-user.target
+```sh
+sudo cp deploy/systemd/dibsd.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now dibsd
 ```
+
+## Monitoring and Kubernetes
+
+- `deploy/prometheus/dibs-alerts.yml`: alert rules (down, no leader, follower behind, deep queue, expiries, late ticks, snapshots, refused clients, auth failures, TLS reload). Tune the thresholds.
+- `deploy/grafana/dibs-dashboard.json`: a 16-panel dashboard over `/metrics`. Import it and pick your Prometheus.
+- `deploy/helm/dibs`: a single-node StatefulSet with a volume, probes on `/healthz` and `/readyz`, and an optional ServiceMonitor (`helm install dibs deploy/helm/dibs`). A three-node chart needs a distinct `--node-id` per pod, which the shell-less image cannot derive yet, so use the Compose or systemd layouts for HA for now. The image tag it names is published once the container job exists.
 
 ## Windows Server: Windows Service
 

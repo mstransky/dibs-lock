@@ -1,0 +1,43 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ .Release.Name }}
+  labels: { app.kubernetes.io/name: dibs, app.kubernetes.io/instance: {{ .Release.Name }} }
+spec:
+  # One node. A three-node cluster needs a distinct --node-id per pod, which the shell-less image cannot derive.
+  replicas: 1
+  serviceName: {{ .Release.Name }}
+  selector:
+    matchLabels: { app.kubernetes.io/name: dibs, app.kubernetes.io/instance: {{ .Release.Name }} }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: dibs, app.kubernetes.io/instance: {{ .Release.Name }} }
+    spec:
+      securityContext: { runAsNonRoot: true, runAsUser: 65532, fsGroup: 65532 }
+      containers:
+        - name: dibsd
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - --listen=0.0.0.0:{{ .Values.service.port }}
+            - --data=/data
+            - --admin-listen=0.0.0.0:{{ .Values.admin.port }}
+            {{- range .Values.extraArgs }}
+            - {{ . | quote }}
+            {{- end }}
+          ports:
+            - { name: client, containerPort: {{ .Values.service.port }} }
+            - { name: admin, containerPort: {{ .Values.admin.port }} }
+          livenessProbe: { httpGet: { path: /healthz, port: admin }, periodSeconds: 10 }
+          readinessProbe: { httpGet: { path: /readyz, port: admin }, periodSeconds: 5 }
+          securityContext: { readOnlyRootFilesystem: true, allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+          resources: {{ toYaml .Values.resources | nindent 12 }}
+          volumeMounts: [{ name: data, mountPath: /data }]
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- if .Values.persistence.storageClassName }}
+        storageClassName: {{ .Values.persistence.storageClassName }}
+        {{- end }}
+        resources: { requests: { storage: {{ .Values.persistence.size }} } }

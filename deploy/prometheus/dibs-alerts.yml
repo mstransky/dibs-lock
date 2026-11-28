@@ -1,0 +1,75 @@
+# Load with rule_files in prometheus.yml. Thresholds are starting points; tune them to your traffic.
+groups:
+  - name: dibs
+    rules:
+      - alert: DibsDown
+        expr: up{job="dibs"} == 0
+        for: 1m
+        labels: { severity: page }
+        annotations:
+          summary: "dibsd {{ $labels.instance }} is not answering its metrics port"
+          description: "Governed writes fail closed (503) while Dibs is unreachable; reads keep working."
+      - alert: DibsNoLeader
+        expr: dibs_raft_has_leader == 0
+        for: 10s
+        labels: { severity: page }
+        annotations:
+          summary: "{{ $labels.instance }} knows no Raft leader"
+          description: "The cluster cannot grant. Check that a majority of nodes is up and can reach each other."
+      - alert: DibsNoLeaderInCluster
+        expr: count(dibs_raft_is_leader == 1) == 0 and count(dibs_raft_has_leader) > 1
+        for: 10s
+        labels: { severity: page }
+        annotations:
+          summary: "No node is leading the Dibs cluster"
+      - alert: DibsFollowerBehind
+        expr: dibs_raft_apply_lag > 1000
+        for: 2m
+        labels: { severity: warn }
+        annotations:
+          summary: "{{ $labels.instance }} is {{ $value }} log entries behind"
+      - alert: DibsQueueDeep
+        expr: dibs_queue_depth_max > 50
+        for: 5m
+        labels: { severity: warn }
+        annotations:
+          summary: "A key has {{ $value }} waiters on {{ $labels.instance }}"
+          description: "One record is a bottleneck. Look at /debug/keys for the key."
+      - alert: DibsExpiriesHigh
+        expr: sum by (instance) (rate(dibs_claims_ended_total{reason=~"expired|not_acked"}[5m])) > 0.5
+        for: 10m
+        labels: { severity: warn }
+        annotations:
+          summary: "Claims are expiring on {{ $labels.instance }}: actors are going away without releasing"
+      - alert: DibsTickLate
+        expr: dibs_tick_lag_ms > 500
+        for: 2m
+        labels: { severity: warn }
+        annotations:
+          summary: "Expiry ticks on {{ $labels.instance }} run {{ $value }} ms late; the host is starved"
+      - alert: DibsSnapshotStale
+        expr: dibs_snapshot_age_seconds > 3600
+        for: 5m
+        labels: { severity: warn }
+        annotations:
+          summary: "No snapshot on {{ $labels.instance }} for {{ $value | humanizeDuration }}"
+      - alert: DibsSnapshotFailing
+        expr: increase(dibs_snapshot_failures_total[15m]) > 0
+        labels: { severity: warn }
+        annotations:
+          summary: "Snapshot writes fail on {{ $labels.instance }} (disk full or read-only?)"
+      - alert: DibsRefusingClients
+        expr: increase(dibs_connections_refused_total[5m]) > 0 or increase(dibs_rate_limited_total[5m]) > 0
+        labels: { severity: info }
+        annotations:
+          summary: "{{ $labels.instance }} is refusing connections or requests over its limits"
+      - alert: DibsAuthFailures
+        expr: increase(dibs_auth_failures_total[5m]) > 10
+        labels: { severity: warn }
+        annotations:
+          summary: "{{ $value }} failed auth attempts on {{ $labels.instance }} in 5 minutes"
+      - alert: DibsTlsReloadFailing
+        expr: increase(dibs_tls_reload_failures_total[1h]) > 0
+        labels: { severity: warn }
+        annotations:
+          summary: "{{ $labels.instance }} could not load a changed certificate; the old one is still in use"
