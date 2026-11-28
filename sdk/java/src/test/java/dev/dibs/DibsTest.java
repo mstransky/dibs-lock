@@ -83,6 +83,24 @@ public final class DibsTest {
                 try { as("probe", "human").close(); break; } catch (DibsException e) { sleep(100); }
             }
 
+            test("the guide's guard-a-write snippet (docs/sdks.md)", () -> {
+                Dibs dibs = as("alice", "human");
+                long id = 42;
+                Object order = "order";
+                long expectedVersion = 1;
+                class Repo { long save(Object o, long v) { return v + 1; } }
+                Repo repo = new Repo();
+
+                // docs:guard-java
+                try (Lease lease = dibs.hold("order/" + id)) {
+                    long version = repo.save(order, expectedVersion);
+                    lease.report(version);
+                }
+                // docs:end
+
+                check(dibs.status("order/42") == null, "released after the block");
+            });
+
             test("hold shows the owner and release frees it", () -> {
                 Dibs a = as("alice", "human");
                 try (Lease l = a.hold("t/1")) {

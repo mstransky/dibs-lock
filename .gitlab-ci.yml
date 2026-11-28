@@ -63,6 +63,7 @@ python-sdk:
   extends: .sdk
   image: python:3.12
   script:
+    - python scripts/check-snippets.py   # doc code equals the tested code
     - cd sdk/python && python -m unittest discover -s tests
     - cd ../../examples/notes-sidecar-python && python -m unittest test_server
 

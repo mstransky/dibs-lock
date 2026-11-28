@@ -95,6 +95,13 @@ snapshots, and prints the bound address first on stdout. `--manual-clock`
 (only with `--dev`) starts time at 0, disables the ticker and moves time only
 through `{"op":"advance","to":N}`.
 
+## Doc snippets
+
+Code that the docs show is run, so it cannot rot. Put `<!-- docs:NAME -->` before a fenced block in a doc, and wrap the
+same code in a test between `// docs:NAME` and `// docs:end` (`#` in Python). `python scripts/check-snippets.py` fails
+CI when a block and its tested twin differ, when a block has no twin, or when a twin is used nowhere. Today
+`docs/sdks.md` "Guard a write" is covered in all four languages; add more the same way.
+
 ## Server safety under faults (Jepsen-style)
 
 `cargo test -p dibs-raft --test jepsen` runs a three-node cluster under random

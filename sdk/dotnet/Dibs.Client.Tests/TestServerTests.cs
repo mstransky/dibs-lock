@@ -15,6 +15,27 @@ public class TestServerTests
     }
 
     [Fact]
+    public async Task The_guide_guard_a_write_snippet_runs()
+    {
+        using var server = new DibsTestServer();
+        var dibs = await server.ConnectAsync("alice");
+        var id = 42;
+        var order = new { Total = 10 };
+        var expectedVersion = 1;
+        Task<int> SaveAsync(object o, int v) => Task.FromResult(v + 1);
+
+        // docs:guard-cs
+        await using (var lease = await dibs.HoldAsync($"order/{id}"))
+        {
+            var version = await SaveAsync(order, expectedVersion);
+            lease.Report(version.ToString());
+        }
+        // docs:end
+
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, (await dibs.StatusAsync("order/42")).ValueKind);
+    }
+
+    [Fact]
     public async Task Extra_flags_are_passed_and_a_restart_forgets_state()
     {
         using var server = new DibsTestServer("--max-connections", "50");

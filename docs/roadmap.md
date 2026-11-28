@@ -73,10 +73,10 @@ Things the agents cannot do: they need an account, a credential, a runner, or a 
 - Java: (`dibs-testcontainers` is done too; `@Held`, the Boot starters `dibs-spring-boot-starter` and `-test`, the Spring Data JPA
   sample `examples/notes-api-spring` and the WebFlux filter `DibsWebFilter` are done.)
 - Readable docs: `docs/sdks.md` (one task-by-task page for all four languages) is written; still to do is a short
-  "how it works inside" page per SDK, and compiled snippets so the examples cannot rot.
+  "how it works inside" page per SDK, and more compiled snippets ("guard a write" is done in all four languages, see `docs/testing.md`).
 - Sidecar examples: the `advanced` parts (live panel, urgency, promotion) in the Python and Java servers; driving the
   React screen in a real browser.
-- ESLint rule and `dibs lint`, compiled snippets in CI, the fresh-clone agent check (M4.5).
+- ESLint rule and `dibs lint`, compiled snippets for the rest of the docs, the fresh-clone agent check (M4.5).
 
 ## M1 — core + single node ✅
 

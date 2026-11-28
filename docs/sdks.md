@@ -37,6 +37,7 @@ job) with the actor: `human`, `assisted` (an AI drafting for a present person), 
 
 Hold the record while you save it, then let go. Your version check stays inside.
 
+<!-- docs:guard-ts -->
 ```ts
 // TypeScript
 await dibs.hold(`order/${id}`, async (lease) => {
@@ -45,6 +46,7 @@ await dibs.hold(`order/${id}`, async (lease) => {
 });
 ```
 
+<!-- docs:guard-py -->
 ```python
 # Python
 with dibs.hold(f"order/{order_id}") as lease:
@@ -52,6 +54,7 @@ with dibs.hold(f"order/{order_id}") as lease:
     lease.report(version)
 ```
 
+<!-- docs:guard-java -->
 ```java
 // Java
 try (Lease lease = dibs.hold("order/" + id)) {
@@ -60,6 +63,7 @@ try (Lease lease = dibs.hold("order/" + id)) {
 }
 ```
 
+<!-- docs:guard-cs -->
 ```csharp
 // C#
 await using (var lease = await dibs.HoldAsync($"order/{id}"))
