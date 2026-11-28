@@ -100,7 +100,9 @@ through `{"op":"advance","to":N}`.
 Code that the docs show is run, so it cannot rot. Put `<!-- docs:NAME -->` before a fenced block in a doc, and wrap the
 same code in a test between `// docs:NAME` and `// docs:end` (`#` in Python). `python scripts/check-snippets.py` fails
 CI when a block and its tested twin differ, when a block has no twin, or when a twin is used nowhere. Today
-`docs/sdks.md` "Guard a write" is covered in all four languages; add more the same way.
+"Guard a write" in `docs/sdks.md` and the status, queue, urgency, delegate, retry, policy, poll and observe blocks in the four SDK
+READMEs are covered (29 snippets), each run against a real `dibsd`; add more the same way. The script also checks that every
+error and one-line-guard name in the `docs/sdks.md` tables exists in an SDK source file.
 
 ## Server safety under faults (Jepsen-style)
 

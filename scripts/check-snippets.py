@@ -50,9 +50,32 @@ def doc_blocks():
             yield d, m.group(1), norm("\n".join(body))
 
 
+def sdk_source() -> str:
+    parts = []
+    for p in (ROOT / "sdk").rglob("*"):
+        if p.suffix in SOURCE_EXT and not SKIP & set(p.parts) and "test" not in p.name.lower():
+            parts.append(p.read_text(encoding="utf-8", errors="replace"))
+    return "\n".join(parts)
+
+
+def table_names() -> int:
+    """The Dibs names in the docs/sdks.md tables (errors, one-line guards) must exist in the SDK sources."""
+    src = sdk_source()
+    bad = 0
+    for line in (ROOT / "docs" / "sdks.md").read_text(encoding="utf-8").splitlines():
+        if not line.startswith("|"):
+            continue
+        for code in re.findall(r"`([^`]+)`", line):
+            for ident in re.findall(r"DibsException\.\w+|Dibs[A-Z]\w*|WithDibs|Held\b", code):
+                if ident.split(".")[-1] not in src:
+                    print(f"docs/sdks.md: `{ident}` is in a table but not in any SDK source")
+                    bad += 1
+    return bad
+
+
 def main() -> int:
     regions = source_regions()
-    bad = 0
+    bad = table_names()
     seen = set()
     for doc, name, body in doc_blocks():
         seen.add(name)
