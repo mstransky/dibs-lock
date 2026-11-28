@@ -134,3 +134,112 @@ fn scan_rejects_a_missing_directory() {
         .unwrap();
     assert_eq!(o.status.code(), Some(2));
 }
+
+const SAFE: &str = r#"
+app.MapPut("/notes/{id}", (string id, HttpContext http) =>
+{
+    var sent = http.Request.Headers.IfMatch.ToString();
+    if (sent != have) return Results.Conflict();
+    return Results.Ok();
+}).WithDibs("note/{id}");
+"#;
+
+#[test]
+fn lint_fails_on_a_route_without_a_hold_and_names_the_fix() {
+    let d = repo("lint-bad");
+    put(&d, "src/Orders.cs", UNSAFE);
+    put(&d, "src/Notes.cs", CHECKED);
+    let (code, out) = run(&d, &["lint"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("src/Orders.cs:2: warning: `PUT /orders/{id}` is a write route with no Dibs hold and no version check"),
+        "{out}"
+    );
+    assert!(out.contains("[dibs-lint/no-hold]"), "{out}");
+    // the checked route still has no hold
+    assert!(
+        out.contains(
+            "src/Notes.cs:2: warning: `PUT /notes/{id}` is a write route with no Dibs hold:"
+        ),
+        "{out}"
+    );
+    // the DELETE has a hold but no version check of its own
+    assert!(
+        out.contains("`DELETE /notes/{id}` takes a Dibs hold but no version check"),
+        "{out}"
+    );
+}
+
+#[test]
+fn lint_passes_when_every_route_has_a_hold_and_a_version_check() {
+    let d = repo("lint-good");
+    put(&d, "src/Notes.cs", SAFE);
+    put(
+        &d,
+        "src/Jobs.cs",
+        "public class Sweep : BackgroundService { }\n",
+    );
+    let (code, out) = run(&d, &["lint"]);
+    assert_eq!(
+        (code, out.as_str()),
+        (0, ""),
+        "jobs are for `dibs scan`, not a failure"
+    );
+}
+
+#[test]
+fn lint_flags_a_hold_without_a_version_check() {
+    let d = repo("lint-hold");
+    put(
+        &d,
+        "src/A.cs",
+        "app.MapPut(\"/a/{id}\", (string id) => Results.Ok()).WithDibs(\"a/{id}\");\n",
+    );
+    let (code, out) = run(&d, &["lint"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("takes a Dibs hold but no version check was found")
+            && out.contains("[dibs-lint/version-check]"),
+        "{out}"
+    );
+}
+
+#[test]
+fn lint_ignore_comment_exempts_a_route_and_warn_only_does_not_fail() {
+    let d = repo("lint-ignore");
+    // the comment must be on the route's line or the one above it
+    let text = "// dibs-lint-ignore: appends to a log, no governed record\napp.MapPost(\"/log/{id}\", () => Results.Ok());\n";
+    put(&d, "src/Orders.cs", text);
+    let (code, out) = run(&d, &["lint"]);
+    assert_eq!((code, out.as_str()), (0, ""));
+
+    let d = repo("lint-warn");
+    put(&d, "src/Orders.cs", UNSAFE);
+    let (code, out) = run(&d, &["lint", "--warn-only"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("[dibs-lint/no-hold]"), "{out}");
+}
+
+#[test]
+fn lint_json_has_file_line_rule_and_message() {
+    let d = repo("lint-json");
+    put(&d, "src/Orders.cs", UNSAFE);
+    let o = Command::new(DIBS)
+        .args(["--json", "lint"])
+        .arg(&d)
+        .output()
+        .unwrap();
+    let rows: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(rows[0]["file"], "src/Orders.cs");
+    assert_eq!(rows[0]["line"], 2);
+    assert_eq!(rows[0]["rule"], "no-hold");
+    assert!(rows[0]["message"].as_str().unwrap().contains("order/{id}"));
+}
+
+#[test]
+fn the_shipped_examples_lint_clean() {
+    // every exemption in examples/ says why; a new unguarded route there fails this test
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let (code, out) = run(&examples, &["lint"]);
+    assert_eq!((code, out.as_str()), (0, ""), "{out}");
+}

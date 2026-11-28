@@ -12,17 +12,20 @@ class NotesController {
 
     NotesController(Notes notes) { this.notes = notes; }
 
+    // dibs-lint-ignore: a new note has no key to hold yet
     @PostMapping("/notes")
     Map<String, Object> create(@RequestBody Map<String, String> body) { return view(notes.create(body.get("text"))); }
 
     @GetMapping("/notes/{id}")
     Map<String, Object> get(@PathVariable long id) { return view(notes.get(id)); }
 
+    // dibs-lint-ignore: the hold is @Held on Notes.edit (the service), the version check is the If-Match below
     @PutMapping("/notes/{id}")
     Map<String, Object> put(@PathVariable long id, @RequestHeader("If-Match") long version, @RequestBody Map<String, String> body) {
         return view(notes.edit(id, version, body.get("text")));
     }
 
+    // dibs-lint-ignore: the hold is @Held on Notes.comment (the service)
     @PostMapping("/notes/{id}/comments")
     void comment(@PathVariable long id, @RequestBody Map<String, String> body) { notes.comment(id, body.get("text")); }
 

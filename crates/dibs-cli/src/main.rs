@@ -10,6 +10,7 @@
 //! channel, so every loop here can wait with a timeout.
 
 mod init;
+mod lint;
 mod scan;
 mod secure;
 
@@ -61,6 +62,7 @@ dibs [--addr HOST:PORT[,HOST:PORT...]] [--json] <command> [args]
   ping
   dev [--manual-clock]               run a throwaway dibsd --dev
   scan [DIR] [--out FILE]            list write paths and propose a key map (heuristic)
+  lint [DIR] [--warn-only]           fail when a write route has no hold or no version check (CI, any editor)
   init [DIR]                         write the Dibs rules into AGENTS.md and a skill
 
 Environment: DIBS_ADDR, DIBS_ACTOR, DIBS_ACTOR_KIND, DIBSD_BIN (for `dev`).
@@ -86,6 +88,7 @@ fn usage_err(msg: impl AsRef<str>) -> ! {
 
 const BOOL_FLAGS: &[&str] = &[
     "json",
+    "warn-only",
     "wait",
     "no-wait",
     "hold",
@@ -913,6 +916,30 @@ fn cmd_scan(a: &Args, json_out: bool) -> i32 {
     0
 }
 
+fn cmd_lint(a: &Args, json_out: bool) -> i32 {
+    let findings = lint::lint(&scan::scan(&dir_arg(a)));
+    if json_out {
+        println!("{}", lint::render_json(&findings));
+    } else {
+        print!("{}", lint::render_text(&findings));
+    }
+    if findings.is_empty() {
+        eprintln!("dibs lint: no findings");
+        0
+    } else {
+        eprintln!(
+            "dibs lint: {} finding(s). Fix them, or write `{}: why` on the route to exempt it.",
+            findings.len(),
+            scan::IGNORE
+        );
+        if a.has("warn-only") {
+            0
+        } else {
+            EXIT_ERROR
+        }
+    }
+}
+
 fn cmd_init(a: &Args) -> i32 {
     match init::init(&dir_arg(a)) {
         Ok(lines) => {
@@ -1040,6 +1067,7 @@ fn main() {
         "ping" => one_shot(&addr, out, "", json!({"op": "ping"})),
         "dev" => cmd_dev(&a),
         "scan" => cmd_scan(&a, json_out),
+        "lint" => cmd_lint(&a, json_out),
         "init" => cmd_init(&a),
         other => usage_err(format!("unknown command {other:?}")),
     };

@@ -447,7 +447,7 @@ Items 9-12 are the agent-specific work; 1-8 also count towards it.
    *Done when:* in a fresh clone of the sample app, an agent that runs only
    `dibs init` and `dibs scan` and reads their output can add locking correctly
    without opening any other Dibs doc.
-10. **Feedback inside the agent's own loop** (✅ Roslyn analyzer `DIBS001`-`003` shipped inside `dibs-lock-aspnetcore`, 9 tests, and the sample API fails `dotnet build` without `WithDibs` or its version check; the ESLint plugin `eslint-plugin-dibs-lock` shipped too, with the same three rules and a test on the sample servers; an IDE-neutral `dibs lint` is still open). A Roslyn analyzer (and, later, an
+10. **Feedback inside the agent's own loop** (✅ Roslyn analyzer `DIBS001`-`003` shipped inside `dibs-lock-aspnetcore`, 9 tests, and the sample API fails `dotnet build` without `WithDibs` or its version check; the ESLint plugin `eslint-plugin-dibs-lock` shipped too, with the same three rules and a test on the sample servers; `dibs lint` shipped too: the same checks for any language and editor, one `file:line: warning` per route, and the tests lint every app under `examples/`). A Roslyn analyzer (and, later, an
     ESLint rule and an IDE-neutral `dibs lint`) that fails the build when a
     governed write endpoint has no `hold` or `WithDibs`, or writes without a
     version check, or ignores `lease.Lost`. Messages name the fix and link the

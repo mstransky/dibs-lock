@@ -10,5 +10,6 @@ jobs do not overwrite each other's edits. Rules for any change you make:
   paths may use `WithDibsRead`.
 - If Dibs is unreachable, refuse governed writes (HTTP 503). Reads keep working.
 - Stop writing when the lease is lost (`lease.Lost`).
-- Run `dibs scan` to list write paths and `dibs-keys.md` for the key map.
+- Run `dibs scan` to list write paths and `dibs-keys.md` for the key map, and `dibs lint` before you finish: it
+  names every write route that has no hold or no version check.
   Details: `.claude/skills/dibs-integrate/SKILL.md`.

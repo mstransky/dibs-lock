@@ -24,6 +24,12 @@ pub struct Hit {
     pub what: String,
     pub key: String,
     pub state: State,
+    /// Evidence of a version check on the endpoint or its entity, whether or not a hold is there.
+    pub versioned: bool,
+    /// Releases, reprioritizes or delegates a hold rather than writing a record.
+    pub manages: bool,
+    /// `dibs-lint-ignore` on this line or the one above.
+    pub ignored: bool,
 }
 
 const SKIP_DIRS: &[&str] = &[
@@ -44,8 +50,19 @@ const SKIP_DIRS: &[&str] = &[
 ];
 const EXTS: &[&str] = &["cs", "java", "kt", "ts", "js", "py", "go"];
 const WINDOW: usize = 40;
+/// Written in a comment on a write path's line, or the line above, to exempt it from `dibs lint`.
+pub const IGNORE: &str = "dibs-lint-ignore";
 
-const GOVERNED: &[&str] = &["withdibs(", "holdasync", "dibs.hold", "dibsclient", "@dibs"];
+const GOVERNED: &[&str] = &[
+    "withdibs(",
+    "holdasync",
+    "dibs.hold",
+    "dibs.guard(",
+    "dibsclient",
+    "@dibs",
+];
+/// A route that gives a hold back or reorders the line manages a lock; it does not write a governed record.
+const MANAGES: &[&str] = &[".release(", "reprioritize(", ".delegate("];
 /// Evidence on the endpoint itself.
 const CHECK: &[&str] = &[
     "if-match",
@@ -191,10 +208,14 @@ fn lower_contains(lines: &[String], pats: &[&str]) -> bool {
     })
 }
 
+fn versioned(window: &[String], file_text_lc: &str) -> bool {
+    lower_contains(window, CHECK) || CHECK_FILE.iter().any(|p| file_text_lc.contains(p))
+}
+
 fn state_for(window: &[String], file_text_lc: &str) -> State {
     if lower_contains(window, GOVERNED) {
         State::Governed
-    } else if lower_contains(window, CHECK) || CHECK_FILE.iter().any(|p| file_text_lc.contains(p)) {
+    } else if versioned(window, file_text_lc) {
         State::VersionChecked
     } else {
         State::NoVersionCheck
@@ -251,6 +272,11 @@ pub fn scan(root: &Path) -> Vec<Hit> {
                     "(many or none)".into()
                 },
                 state: state_for(&all, &text_lc),
+                versioned: versioned(&all, &text_lc),
+                manages: lower_contains(&all, MANAGES),
+                ignored: lines[i.saturating_sub(1)..=*i]
+                    .iter()
+                    .any(|l| l.contains(IGNORE)),
             });
         }
         for (i, l) in lines.iter().enumerate() {
@@ -262,6 +288,11 @@ pub fn scan(root: &Path) -> Vec<Hit> {
                     what: l.trim().to_string(),
                     key: "?/{id}".into(),
                     state: state_for(&[], &text_lc),
+                    versioned: versioned(&[], &text_lc),
+                    manages: false,
+                    ignored: lines[i.saturating_sub(1)..=i]
+                        .iter()
+                        .any(|l| l.contains(IGNORE)),
                 });
             }
         }

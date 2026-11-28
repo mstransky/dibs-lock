@@ -14,6 +14,7 @@ app.UseWebSockets();
 app.MapGet("/api/note", (NoteStore s) => s.Get());
 
 // Mandatory version check (If-Match). Dibs is never consulted here.
+// dibs-lint-ignore: the demo shows that the version check alone keeps the note correct; Dibs only adds a place in line
 app.MapPut("/api/note", (HttpRequest req, NotePatch patch, NoteStore s) =>
 {
     var h = req.Headers.IfMatch.ToString().Trim('"', ' ', 'W', '/');
@@ -24,6 +25,7 @@ app.MapPut("/api/note", (HttpRequest req, NotePatch patch, NoteStore s) =>
     return Results.Json(new { note = current, fields = patch.Fields });
 });
 
+// dibs-lint-ignore: starts a demo bot, no governed record
 app.MapPost("/api/bots/{kind}", (string kind, string? actor, Bots bots) =>
 {
     if (kind == "rogue") return Results.Json(new { note = bots.Rogue() });

@@ -108,7 +108,8 @@ Let the CLI draft it. In your repo, run `dibs init` once (it adds the rules to
 `dibs scan --out dibs-keys.md`. `scan` is a heuristic over C#, Java/Kotlin,
 TypeScript/JavaScript, Python and Go: it lists HTTP write handlers, saves and
 job entry points, proposes `type/id` keys from the routes, and marks paths with
-no version check. Treat every row as a guess and fix it by hand.
+no version check. Treat every row as a guess and fix it by hand. Later, `dibs lint` (3g) fails a build when a write
+route has no hold or no version check.
 
 Check: every write path in the codebase is a row in this table, and none
 needs two keys at once.
@@ -332,6 +333,38 @@ Make them fail the build with `"error"` instead of `"warn"`. A route that really
 exempted with `// eslint-disable-next-line dibs-lock/write-needs-hold -- why`. The sample server does this for its
 `claim` route, which takes the edit session while the `PUT` does the write. A test lints the sample servers and fails if
 they stop being clean, or stay clean after the version check or the hold is removed.
+
+<a id="lint"></a>
+
+### 3g. Check it from the command line (`dibs lint`)
+
+`dibs lint [DIR]` reads the same write routes as `dibs scan` (C#, Java/Kotlin, TypeScript/JavaScript, Python, Go) and
+prints one line per route that is not safe yet, in the shape every editor and CI log can show:
+
+```text
+src/Orders.cs:2: warning: `PUT /orders/{id}` is a write route with no Dibs hold and no version check: add the version check first, then wrap it in a hold (key `order/{id}` ...) [dibs-lint/no-hold]
+```
+
+| Rule | Fires when |
+|---|---|
+| `dibs-lint/no-hold` | a write route (`MapPut`, `[HttpPut]`, `@PutMapping`, `app.put(...)`, `@router.post(...)`) has no hold near it (`WithDibs`, `HoldAsync`, `dibs.hold`, `dibs.guard`, `@Dibs...`) |
+| `dibs-lint/version-check` | a route has a hold but no version check near it (`If-Match`, `ETag`, a row version, `expectedVersion`, an entity `@Version`) |
+
+It exits 1 when there is a finding, so it fails a CI step; `--warn-only` prints but exits 0, and `--json` prints
+`[{file, line, rule, message}]`. Routes that only release, reprioritize or delegate a hold are not writes. Jobs and bare
+saves are left to `dibs scan`, because a guess there is too often wrong to fail a build on.
+
+It is a text heuristic over one file, so it cannot see a hold taken somewhere else (a service class, a filter set up in
+configuration). Exempt such a route with `dibs-lint-ignore: why` in a comment on its line or the one above, and say where
+the hold is:
+
+```java
+// dibs-lint-ignore: the hold is @Held on Notes.edit (the service); the version check is the If-Match below
+@PutMapping("/notes/{id}")
+```
+
+The tests lint every app under `examples/` and fail if one gets an unguarded route. Where a typed check exists, prefer
+it: the analyzer (3e) and the ESLint rules (3f) see the code, not just the text.
 
 ## 4. Show presence on edit screens
 
