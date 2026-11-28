@@ -74,8 +74,8 @@ Things the agents cannot do: they need an account, a credential, a runner, or a 
   sample `examples/notes-api-spring` and the WebFlux filter `DibsWebFilter` are done.)
 - Readable docs: `docs/sdks.md` (one task-by-task page for all four languages) is written; still to do is a short
   "how it works inside" page per SDK, and more compiled snippets ("guard a write" is done in all four languages, see `docs/testing.md`).
-- Sidecar examples: the `advanced` parts (live panel, urgency, promotion) in the Python and Java servers; driving the
-  React screen in a real browser.
+- Sidecar examples: driving the React screen in a real browser against any of the three servers. (The `advanced` routes
+  are in the Python and Java servers now, tested over HTTP; Java does not drop a caller that hangs up.)
 - ESLint rule and `dibs lint`, compiled snippets for the rest of the docs, the fresh-clone agent check (M4.5).
 
 ## M1 — core + single node ✅
@@ -310,8 +310,9 @@ searching each SDK's source, so a "?" means the search found nothing and I did n
 - [ ] **Publishing**: none of the four packages is published.
 - [ ] **Examples**: the sidecar example (`examples/notes-sidecar-react-ts`) now has Python
   (`examples/notes-sidecar-python`, standard library) and Java (`examples/notes-sidecar-java`, JDK HTTP server)
-  servers with the same API, each with a test that runs it against a real `dibsd` (and in the CI SDK jobs). Left: the
-  `advanced` parts (live panel, urgency, promotion) in both, and driving the React screen in a browser against any of them.
+  servers with the same API, each with a test that runs it against a real `dibsd` (and in the CI SDK jobs). The
+  `advanced` parts (live view, urgency, promotion, queue) are in both too. Left: driving the React screen in a browser
+  against any of them.
 
 - **Java** — client (Java 11+, `AutoCloseable` `hold`), `dibs-jpa`
   (scope annotations, key resolver, `OPTIMISTIC_FORCE_INCREMENT` listener),

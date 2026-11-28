@@ -17,8 +17,10 @@ cd examples/notes-sidecar-react-ts/web && npm install && npm run dev      # the 
 ```
 
 `python -m unittest test_server` (in this directory) starts its own `dibsd` with `dibs_lock.testing.DibsTestServer` and
-plays the cases above against the running server, over HTTP. The screen has not been driven in a browser against this
-server; the TypeScript example's `advanced` parts (live panel, urgency, promotion) are not ported.
+plays the cases above against the running server, over HTTP. The `advanced` routes of the TypeScript example are here too: `GET /api/notes/:id/events` (live view, server-sent
+events through the SDK's `DibsApi`), `GET .../queue` (promotion order with reasons), `POST .../promote` (a person moves
+a waiting agent up), the headers `X-Urgency: high` and `X-Work: short` on a `PUT`, and a caller that hangs up leaves the
+line. The tests run all of it over HTTP. The screen has not been driven in a browser against this server.
 
 For a framework app, `dibs_lock.web` does the "agent holds for one write" part as middleware:
 `app = DibsASGI(app, [("PUT", "/api/notes/{id}", "note/{id}")])`.

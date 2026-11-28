@@ -27,5 +27,9 @@ javac -d out ../../sdk/java/src/main/java/dev/dibs/*.java NotesServer.java Notes
 java -cp out NotesServerTest
 ```
 
-The screen has not been driven in a browser against this server; the TypeScript example's `advanced` parts (live
-panel, urgency, promotion) are not ported.
+The `advanced` routes of the TypeScript example are here too: `GET /api/notes/:id/events` (live view, server-sent
+events through the SDK's `DibsApi`), `GET .../queue` (promotion order with reasons), `POST .../promote` (a person moves
+a waiting agent up) and the headers `X-Urgency: high` and `X-Work: short` on a `PUT`. The tests run all of it over HTTP.
+Not ported: leaving the line when the caller hangs up (the JDK HTTP server does not tell a handler that the client
+went away; use a servlet container or `HoldOptions.cancelIf`). The screen has not been driven in a browser against this
+server.

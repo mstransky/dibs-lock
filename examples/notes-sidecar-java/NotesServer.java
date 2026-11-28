@@ -2,6 +2,8 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import dev.dibs.Actor;
 import dev.dibs.Dibs;
+import dev.dibs.DibsApi;
+import dev.dibs.Json;
 import dev.dibs.DibsException;
 import dev.dibs.HoldOptions;
 import dev.dibs.Lease;
@@ -10,6 +12,7 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
@@ -24,6 +27,10 @@ import java.util.regex.Pattern;
  * The same API as examples/notes-sidecar-react-ts/server/src/index.ts, so the React screen in
  * ../notes-sidecar-react-ts/web works against it unchanged. People edit through a session (one Dibs hold per person and
  * note, kept alive by the tab's pings); agents and jobs hold the note for one write and wait in line.
+ *
+ * On top of that, what you add when humans, agents and jobs all edit at once (the "advanced" part of the TypeScript
+ * example): a live view per open page (/events, server-sent events), urgency (X-Urgency: high), short work cutting in
+ * (X-Work: short), promotion by a person (/promote) and the order with reasons (/queue).
  */
 public final class NotesServer {
     static final class Note {
@@ -38,11 +45,12 @@ public final class NotesServer {
         Session(Lease lease) { this.lease = lease; }
     }
 
-    static final Pattern ROUTE = Pattern.compile("^/api/notes/([^/]+)(?:/(claim|release))?$");
+    static final Pattern ROUTE = Pattern.compile("^/api/notes/([^/]+)(?:/(claim|release|queue|promote|events))?$");
     static final Pattern TEXT = Pattern.compile("\"text\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
     static final long SESSION_IDLE_MS = 30_000;
 
     private final Dibs dibs;
+    private final DibsApi api;
     private final Map<String, Note> notes = new ConcurrentHashMap<>();       // stand-in for your database
     private final Map<String, Session> sessions = new ConcurrentHashMap<>(); // "actor|note" -> the person's edit session
     private final HttpServer http;
@@ -54,6 +62,7 @@ public final class NotesServer {
 
     public NotesServer(Dibs dibs, int port) throws IOException {
         this.dibs = dibs;
+        this.api = new DibsApi(dibs, DibsApi.Mode.READ);
         http = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 0);
         http.setExecutor(Executors.newFixedThreadPool(32));   // an agent's write may wait in line, so not one thread
         http.createContext("/api/notes/", this::handle);
@@ -62,7 +71,7 @@ public final class NotesServer {
 
     public int port() { return http.getAddress().getPort(); }
     public void start() { http.start(); }
-    public void stop() { http.stop(0); reaper.shutdownNow(); }
+    public void stop() { http.stop(0); reaper.shutdownNow(); api.close(); }
 
     private Note note(String id) { return notes.getOrDefault(id, new Note("", 0)); }
 
@@ -95,6 +104,9 @@ public final class NotesServer {
                 else if (method.equals("POST") && "claim".equals(sub)) claim(x, id, actor);
                 else if (method.equals("POST") && "release".equals(sub)) release(x, id, actor);
                 else if (method.equals("PUT") && sub == null) write(x, id, actor);
+                else if (method.equals("GET") && "queue".equals(sub)) reply(x, 200, "{\"queue\":" + Json.write(dibs.queue("note/" + id)) + "}");
+                else if (method.equals("POST") && "promote".equals(sub)) promote(x, id, actor);
+                else if (method.equals("GET") && "events".equals(sub)) events(x, id, actor);
                 else reply(x, 405, "{\"error\":\"method_not_allowed\"}");
             } catch (DibsException.Busy e) {
                 String owner = e.owner == null ? "null" : "{\"id\":" + quote(e.owner.id) + ",\"kind\":" + quote(e.owner.kind) + "}";
@@ -145,6 +157,45 @@ public final class NotesServer {
         reply(x, 200, "{\"ok\":true}");
     }
 
+    /** A person moves a waiting agent or job up; Dibs audits it and every open page sees the new order at once. */
+    private void promote(HttpExchange x, String id, Actor actor) throws IOException {
+        String key = "note/" + id;
+        String who = Json.parseObject(new String(x.getRequestBody().readAllBytes(), StandardCharsets.UTF_8)).getOrDefault("actor", "").toString();
+        Map<String, Object> waiter = dibs.queue(key).stream().filter(w -> who.equals(w.get("actor"))).findFirst().orElse(null);
+        if (waiter == null) { reply(x, 404, "{\"error\":\"not waiting\"}"); return; }
+        dibs.reprioritize(key, ((Number) waiter.get("token")).longValue(), "high", actor);
+        reply(x, 200, "{\"ok\":true,\"queue\":" + Json.write(dibs.queue(key)) + "}");
+    }
+
+    /**
+     * The live view: one stream per open page, fed by a Dibs observer (read presence). The SDK's DibsApi already speaks
+     * the stream; your own code only decides who may open it and writes its events as server-sent events.
+     */
+    private void events(HttpExchange x, String id, Actor actor) throws IOException {
+        DibsApi.Reply r = api.handle("GET", "/observe", Map.of("key", List.of("note/" + id)), null, actor);
+        if (r.stream == null) { reply(x, r.status, Json.write(r.body)); return; }
+        x.getResponseHeaders().set("Content-Type", "text/event-stream");
+        x.getResponseHeaders().set("Cache-Control", "no-cache");
+        x.sendResponseHeaders(200, 0);                      // 0: chunked, until the page goes away
+        java.io.OutputStream out = x.getResponseBody();
+        r.stream.accept(new DibsApi.Sink() {
+            private volatile boolean open = true;
+
+            public boolean emit(String event, Object data) {
+                try {
+                    out.write(("event: " + event + "\ndata: " + Json.write(data) + "\n\n").getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                    return true;
+                } catch (IOException e) {
+                    open = false;                           // the page went away
+                    return false;
+                }
+            }
+
+            public boolean isOpen() { return open; }
+        });
+    }
+
     /** Write. Your version check stays: Dibs orders writers, it does not make a write correct. */
     private void write(HttpExchange x, String id, Actor actor) throws IOException {
         long sent;
@@ -162,9 +213,12 @@ public final class NotesServer {
             save(x, id, sent, text, null);
             return;
         }
-        // an agent or a job: hold it for this one write, wait up to 10 s in line
+        // an agent or a job: hold it for this one write, wait up to 10 s in line. `X-Urgency: high` goes ahead of normal
+        // waiters; `X-Work: short` (a one-field patch) may cut in under a cap.
         try (Lease lease = dibs.hold("note/" + id, HoldOptions.defaults().window(Duration.ofSeconds(10))
-                .waitTimeout(Duration.ofSeconds(10)).actor(actor))) {
+                .waitTimeout(Duration.ofSeconds(10)).actor(actor).intent(List.of("text"))
+                .urgency("high".equals(header(x, "x-urgency", "")) ? "high" : "normal")
+                .shortWork("short".equals(header(x, "x-work", ""))))) {
             if (lease.isLost()) { reply(x, 409, "{\"error\":\"hold ended; retry\"}"); return; }
             save(x, id, sent, text, lease);
         }

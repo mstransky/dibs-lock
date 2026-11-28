@@ -1,11 +1,15 @@
 import dev.dibs.Dibs;
 import dev.dibs.DibsTestServer;
 
+import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /** Runs the example against a real dibsd (target/debug/dibsd or $DIBSD); exits 1 on a failure. */
 public final class NotesServerTest {
@@ -30,6 +34,43 @@ public final class NotesServerTest {
     }
 
     static Reply call(String method, String path, String who) throws Exception { return call(method, path, who, "human", null, null); }
+
+    /** Wait until n callers stand in line for the note; returns the queue as the API shows it. */
+    static String waiting(String id, int n) throws Exception {
+        String q = "";
+        for (int i = 0; i < 100; i++) {
+            q = call("GET", "/api/notes/" + id + "/queue", "alice").body;
+            if (q.split("\"actor\"", -1).length - 1 >= n) return q;
+            Thread.sleep(50);
+        }
+        throw new AssertionError("expected " + n + " waiting, saw " + q);
+    }
+
+    /** An agent's write in its own thread; urgentHeader is "x-urgency" to ask for high urgency. */
+    static Thread putInBackground(String id, String who, Map<String, Integer> results, String urgentHeader) {
+        Thread t = new Thread(() -> {
+            try {
+                HttpRequest.Builder b = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/notes/" + id)).timeout(Duration.ofSeconds(20))
+                        .header("x-user", who).header("x-user-kind", "autonomous").header("if-match", "\"0\"");
+                if (urgentHeader != null) b.header(urgentHeader, "high");
+                b.PUT(HttpRequest.BodyPublishers.ofString("{\"text\":\"" + who + "\"}"));
+                results.put(who, HTTP.send(b.build(), HttpResponse.BodyHandlers.ofString()).statusCode());
+            } catch (Exception e) {
+                results.put(who, -1);
+            }
+        });
+        t.start();
+        return t;
+    }
+
+    static void readUntil(Socket s, StringBuilder seen, String text) throws Exception {
+        byte[] buf = new byte[4096];
+        while (!seen.toString().contains(text)) {
+            int n = s.getInputStream().read(buf);
+            check(n > 0, "stream ended before " + text + "; saw " + seen);
+            seen.append(new String(buf, 0, n, StandardCharsets.UTF_8));
+        }
+    }
 
     static void check(boolean ok, String what) { if (!ok) throw new AssertionError(what); }
 
@@ -83,6 +124,51 @@ public final class NotesServerTest {
                 test("a bad actor kind is a 400 that names the kinds", () -> {
                     Reply r = call("POST", "/api/notes/n4/claim", "x", "robot", null, null);
                     check(r.status == 400 && r.body.contains("autonomous"), r.status + " " + r.body);
+                });
+
+                test("an urgent job that arrives last goes first, and the queue says why", () -> {
+                    call("POST", "/api/notes/u1/claim", "alice");
+                    Map<String, Integer> results = new ConcurrentHashMap<>();
+                    Thread a = putInBackground("u1", "summarizer", results, null);
+                    waiting("u1", 1);
+                    Thread b = putInBackground("u1", "nightly", results, "x-urgency");
+                    String q = waiting("u1", 2);
+                    check(q.indexOf("nightly") >= 0 && q.indexOf("nightly") < q.indexOf("summarizer"), q);
+                    check(q.contains("\"why\":\"urgent\"") && q.contains("\"why\":\"fifo\""), q);
+                    call("POST", "/api/notes/u1/release", "alice");
+                    a.join();
+                    b.join();
+                    check(results.get("nightly") == 200 && results.get("summarizer") == 409, results.toString());   // the other's version was stale
+                });
+
+                test("a person promotes a waiting agent", () -> {
+                    call("POST", "/api/notes/p1/claim", "alice");
+                    Map<String, Integer> results = new ConcurrentHashMap<>();
+                    Thread a = putInBackground("p1", "summarizer", results, null);
+                    waiting("p1", 1);
+                    Thread b = putInBackground("p1", "linter", results, null);
+                    waiting("p1", 2);
+                    Reply r = call("POST", "/api/notes/p1/promote", "alice", "human", "{\"actor\":\"linter\"}", null);
+                    check(r.status == 200 && r.body.indexOf("linter") < r.body.indexOf("summarizer"), r.status + " " + r.body);
+                    check(call("POST", "/api/notes/p1/promote", "alice", "human", "{\"actor\":\"nobody\"}", null).status == 404, "nobody");
+                    call("POST", "/api/notes/p1/release", "alice");
+                    a.join();
+                    b.join();
+                    check(results.get("linter") == 200 && results.get("summarizer") == 409, results.toString());
+                });
+
+                test("the live view streams who has the note", () -> {
+                    try (Socket s = new Socket("127.0.0.1", port)) {
+                        s.setSoTimeout(10_000);
+                        s.getOutputStream().write(("GET /api/notes/l1/events HTTP/1.1\r\nHost: x\r\nx-user: carol\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+                        StringBuilder seen = new StringBuilder();
+                        readUntil(s, seen, "event: hello");
+                        check(seen.toString().contains("text/event-stream"), seen.toString());
+                        call("POST", "/api/notes/l1/claim", "bob");
+                        readUntil(s, seen, "event: owner");
+                        readUntil(s, seen, "\"bob\"");
+                        call("POST", "/api/notes/l1/release", "bob");
+                    }
                 });
 
                 test("Dibs down refuses writes but reads still work", () -> {
