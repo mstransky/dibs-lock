@@ -363,7 +363,13 @@ publish-maven:
       <settings><servers><server><id>gitlab</id><configuration><httpHeaders><property>
       <name>Job-Token</name><value>${CI_JOB_TOKEN}</value></property></httpHeaders></configuration></server></servers></settings>
       EOF
-    - mvn -B -s settings.xml deploy -DskipTests -DaltDeploymentRepository="gitlab::${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/maven"
+    # Each module is its own project (no aggregator). The client goes first and is installed locally, since the others
+    # depend on it; then the modules in the order of their own dependencies (starter needs client, spring and jpa,
+    # starter-test needs junit).
+    - |
+      for m in . jpa spring junit testcontainers starter starter-test; do
+        (cd "$m" && mvn -B -s "$CI_PROJECT_DIR/sdk/java/settings.xml" install deploy -DskipTests -DaltDeploymentRepository="gitlab::${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/maven") || exit 1
+      done
 
 publish-nuget:
   extends: .publish
