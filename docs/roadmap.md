@@ -255,7 +255,9 @@ connection hears nothing while the leader changes the key.
   holds the whole snapshot in memory; writing chunks straight to disk is not done.
 - ~~Jepsen with snapshots on.~~ Done: the hook gets the log index, the checker merges histories by index, nodes keep
   snapshots on disk (`LogsSinceLast(25)`, 5 entries of tail), and the run reports `snapshot installs` (1-4 per seed).
-  Still open: linearizable reads in the history, a stricter owner check, and the no-op-write check.
+  Linearizable reads in the history, a stricter owner check (no owner appears or vanishes without a grant or an end) and
+  the no-op-write check (an error reply changes nothing) are done too; a reader that skips the ReadIndex barrier makes
+  the run fail.
 - ~~The 20-way load test does not check for simultaneous owners.~~ Done: each worker marks the key it holds (2 ms hold)
   and the test fails if a grant finds it marked.
 

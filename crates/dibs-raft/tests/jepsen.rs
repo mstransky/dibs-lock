@@ -7,7 +7,10 @@
 //! - an acknowledged operation is in the log exactly as acknowledged, once;
 //! - a token names one (key, actor), and new tokens only increase;
 //! - at every committed index each key has at most one owner, and the owner
-//!   the events imply is the owner the engine reports;
+//!   the events imply is the owner the engine reports; an owner appears only through a grant (or the reply that
+//!   made it the owner), and leaves only through an end, a delegation or a revert;
+//! - a failed command (an error reply) changes nothing and sends no events;
+//! - a consistent read (Raft ReadIndex) sees every write acknowledged before it began, and nothing the log never held;
 //! - after healing, all nodes hold the same state.
 //!
 //! Runs with a fixed list of seeds and `DIBS_JEPSEN_SECS` (default 3) seconds
@@ -15,7 +18,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -24,6 +27,7 @@ use dibs_raft::{
     LogStore, NetworkFactory, Node as Member, NodeId, Origin, Raft, Request, Response, Router,
     StateMachine,
 };
+use openraft::ReadPolicy;
 use serde_json::json;
 
 /// What one incarnation of a node applied: (log index, request, response). A node that installed a snapshot has a
@@ -50,6 +54,13 @@ struct Ack {
     resp: Response,
 }
 
+/// A consistent read of one key's owner, and the highest write index acknowledged before the read began.
+struct Read {
+    key: String,
+    owner: Option<u64>,
+    lo: u64,
+}
+
 struct World {
     router: Router,
     dir: PathBuf,
@@ -60,6 +71,10 @@ struct World {
     skew_ms: Mutex<BTreeMap<NodeId, i64>>,
     started: Instant,
     acked: Mutex<Vec<Ack>>,
+    /// The highest log index any write was acknowledged at so far.
+    max_acked: AtomicU64,
+    /// Consistent reads that were answered.
+    reads: Mutex<Vec<Read>>,
     stats: Mutex<BTreeMap<&'static str, u64>>,
 }
 
@@ -188,6 +203,7 @@ async fn propose(w: &World, rng: &mut Rng, mut req: Request, tag: u64) -> Option
     });
     match tokio::time::timeout(Duration::from_millis(1500), pick.1.client_write(req)).await {
         Ok(Ok(r)) => {
+            w.max_acked.fetch_max(r.log_id.index, Ordering::SeqCst);
             w.acked.lock().unwrap().push(Ack {
                 tag,
                 resp: r.data.clone(),
@@ -259,6 +275,41 @@ async fn worker(w: Arc<World>, id: u64, seed: u64, stop: Arc<AtomicBool>) {
         }
         w.count("acked");
         tokio::time::sleep(Duration::from_millis(rng.below(15))).await;
+    }
+}
+
+/// Consistent reads against whichever node answers: ReadIndex, then the owner in that node's engine. A node that is
+/// not the leader, or cannot reach a quorum, refuses, and the read is not counted.
+async fn reader(w: Arc<World>, seed: u64, stop: Arc<AtomicBool>) {
+    let mut rng = Rng(seed ^ 0x7777_1234);
+    while !stop.load(Ordering::Relaxed) {
+        tokio::time::sleep(Duration::from_millis(5 + rng.below(20))).await;
+        let alive = w.alive();
+        if alive.is_empty() {
+            continue;
+        }
+        let (id, raft) = alive[rng.below(alive.len() as u64) as usize].clone();
+        let lo = w.max_acked.load(Ordering::SeqCst);
+        let key = format!("k{}", rng.below(3));
+        let barrier = tokio::time::timeout(
+            Duration::from_millis(1000),
+            raft.ensure_linearizable(ReadPolicy::ReadIndex),
+        )
+        .await;
+        if !matches!(barrier, Ok(Ok(_))) {
+            w.count("reads refused");
+            continue;
+        }
+        let Some(sm) = w.sms.lock().unwrap().get(&id).cloned() else {
+            continue;
+        };
+        let owner = sm.with_engine(|e| {
+            e.status(&key)
+                .and_then(|r| r.owner.as_ref())
+                .map(|c| c.token)
+        });
+        w.reads.lock().unwrap().push(Read { key, owner, lo });
+        w.count("reads");
     }
 }
 
@@ -406,6 +457,7 @@ fn check(w: &World) -> Result<(), String> {
             }
         }
     }
+    let indexes: Vec<u64> = merged.keys().copied().collect();
     let canonical: Vec<(Request, Response)> = merged.into_values().collect();
 
     // 2. Replay with a fresh engine; check the per-entry invariants.
@@ -416,6 +468,8 @@ fn check(w: &World) -> Result<(), String> {
     let mut owners: HashMap<String, u64> = HashMap::new();
     let mut keys: std::collections::BTreeSet<String> = Default::default();
     let mut at: HashMap<u64, usize> = HashMap::new();
+    // Per key: (log index, owner after it), each time the owner changed. Starts free at index 0.
+    let mut timeline: HashMap<String, Vec<(u64, Option<u64>)>> = HashMap::new();
     for (i, (req, resp)) in canonical.iter().enumerate() {
         if let Some(Origin { id, .. }) = &req.origin {
             let tag = id.as_u64().unwrap();
@@ -428,7 +482,16 @@ fn check(w: &World) -> Result<(), String> {
             return Err(format!("time went backwards at entry {i}"));
         }
         last_now = now;
+        let before = serde_json::to_value(&engine).unwrap();
         let (reply, events) = engine.apply(req.cmd.clone(), now);
+        if matches!(reply, Reply::Error { .. })
+            && (!events.is_empty() || serde_json::to_value(&engine).unwrap() != before)
+        {
+            return Err(format!(
+                "entry {i}: a command that failed ({}) still changed the state or sent events",
+                js(&reply)
+            ));
+        }
         if js(&reply) != js(&resp.reply) || js(&events) != js(&resp.events) {
             return Err(format!("entry {i}: replay differs from what nodes applied"));
         }
@@ -461,7 +524,9 @@ fn check(w: &World) -> Result<(), String> {
         // An owner only changes hands through an end of the old claim (or a
         // delegation and its revert); never two owners at once.
         if let Command::Acquire { key, .. } = &req.cmd {
-            keys.insert(key.clone());
+            if keys.insert(key.clone()) {
+                timeline.insert(key.clone(), vec![(0, None)]);
+            }
         }
         for key in &keys {
             let after = engine
@@ -469,19 +534,54 @@ fn check(w: &World) -> Result<(), String> {
                 .and_then(|r| r.owner.as_ref())
                 .map(|c| c.token);
             let before = owners.get(key).copied();
-            if let (Some(old), Some(new)) = (before, after) {
-                let handed_over = events.iter().any(|ev| match ev {
-                    Event::Ended { key: k, token, .. } => k == key && *token == old,
+            let granted = |new: u64| {
+                events.iter().any(|ev| match ev {
                     Event::Granted {
-                        key: k, why: None, ..
-                    } => k == key,
-                    Event::Reverted { key: k, .. } => k == key,
+                        key: k, token: t, ..
+                    }
+                    | Event::Reverted {
+                        key: k, token: t, ..
+                    } => k == key && *t == new,
                     _ => false,
-                });
-                if old != new && !handed_over {
+                })
+            };
+            let ended = |old: u64| {
+                events.iter().any(|ev| {
+                    matches!(ev, Event::Ended { key: k, token, .. } if k == key && *token == old)
+                })
+            };
+            match (before, after) {
+                (Some(old), Some(new)) if old != new => {
+                    // The new owner was granted (or the delegator came back), and the old one ended, unless it
+                    // delegated (a delegation's grant has no `why`) or was reverted to the delegator.
+                    let delegation = events.iter().any(|ev| {
+                        matches!(ev, Event::Granted { key: k, token, why: None, .. } if k == key && *token == new)
+                    });
+                    let reverted = events.iter().any(|ev| {
+                        matches!(ev, Event::Reverted { key: k, token, .. } if k == key && *token == new)
+                    });
+                    if !(granted(new) && (ended(old) || delegation || reverted)) {
+                        return Err(format!(
+                            "entry {i}: {key} moved from {old} to {new} with no end or delegation"
+                        ));
+                    }
+                }
+                (Some(old), None) if !ended(old) => {
+                    return Err(format!("entry {i}: {key} lost its owner {old} with no end"));
+                }
+                (None, Some(new))
+                    if !(granted(new)
+                        || matches!(&reply, Reply::Owner { token, .. } if *token == new)) =>
+                {
                     return Err(format!(
-                        "entry {i}: {key} moved from {old} to {new} with no end or delegation"
+                        "entry {i}: {key} got owner {new} with no grant or owner reply"
                     ));
+                }
+                _ => {}
+            }
+            if before != after {
+                if let Some(t) = timeline.get_mut(key) {
+                    t.push((indexes[i], after));
                 }
             }
             if let Some(new) = after {
@@ -493,6 +593,23 @@ fn check(w: &World) -> Result<(), String> {
                 Some(t) => owners.insert(key.clone(), t),
                 None => owners.remove(key),
             };
+        }
+    }
+
+    // 3a. Every consistent read saw a state the log had at or after the last write acknowledged before the read.
+    for r in w.reads.lock().unwrap().iter() {
+        let seen = match timeline.get(&r.key) {
+            None => r.owner.is_none(),
+            Some(t) => {
+                let from = t.iter().rposition(|(index, _)| *index <= r.lo).unwrap_or(0);
+                t[from..].iter().any(|(_, owner)| *owner == r.owner)
+            }
+        };
+        if !seen {
+            return Err(format!(
+                "a consistent read of {} saw owner {:?}, which the log did not hold at or after index {}",
+                r.key, r.owner, r.lo
+            ));
         }
     }
 
@@ -548,6 +665,8 @@ async fn run(seed: u64, secs: u64) -> Result<String, String> {
         skew_ms: Mutex::new((1..=3).map(|n| (n, 0)).collect()),
         started: Instant::now(),
         acked: Default::default(),
+        max_acked: AtomicU64::new(0),
+        reads: Default::default(),
         stats: Default::default(),
     });
     for id in 1..=3 {
@@ -558,6 +677,9 @@ async fn run(seed: u64, secs: u64) -> Result<String, String> {
     let mut tasks = Vec::new();
     for id in 0..6 {
         tasks.push(tokio::spawn(worker(w.clone(), id, seed, stop.clone())));
+    }
+    for id in 0..2 {
+        tasks.push(tokio::spawn(reader(w.clone(), seed + id, stop.clone())));
     }
     tasks.push(tokio::spawn(ticker(w.clone(), seed, stop.clone())));
     tasks.push(tokio::spawn(nemesis(w.clone(), seed, stop.clone())));

@@ -110,7 +110,9 @@ error and one-line-guard name in the `docs/sdks.md` tables exists in an SDK sour
 partitions, node crashes and restarts, and clock skew, then checks the
 histories (same entries and results on every node, a fresh engine replaying the
 log reproduces them, acknowledged ops are never lost or applied twice, tokens
-unique and increasing, one owner per key at every index, equal final state).
+unique and increasing, one owner per key at every index and no owner appearing or vanishing without a grant or an
+end, a failed command changing nothing, consistent reads seeing every write acknowledged before them, equal final
+state). Two reader tasks do Raft ReadIndex reads; a mutation check (reads without the barrier) fails the run.
 It runs three seeds of three seconds. For a longer hunt:
 `DIBS_JEPSEN_SECS=30 DIBS_JEPSEN_SEED=42 cargo test -p dibs-raft --test jepsen -- --nocapture`.
 A failure names its seed. This is for server developers, not for apps.
