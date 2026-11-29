@@ -56,20 +56,28 @@ sudo systemctl daemon-reload && sudo systemctl enable --now dibsd
 
 ## Windows Server: Windows Service
 
-A plain console binary can't answer the Service Control Manager, so
-`dibsd` needs service mode (roadmap M5, using the `windows-service` crate):
+A plain console program can't answer the Service Control Manager, and `dibsd` forbids the unsafe code a service
+entry point needs. So the release carries a small wrapper, `dibsd-service.exe` (about 300 KB), which goes in the same
+folder as `dibsd.exe`. Open PowerShell as Administrator:
 
 ```powershell
-dibsd.exe service install --listen 0.0.0.0:7878 --data C:\ProgramData\Dibs
+.\dibsd-service.exe install --name dibsd -- --listen 0.0.0.0:7878 --data C:\ProgramData\Dibs
 Start-Service dibsd
 ```
 
-- Runs as `NT SERVICE\dibsd` (virtual account), with write access only to
-  the data directory.
-- Logs to the Windows Event Log in service mode, and to stdout otherwise.
+- Everything after `--` is passed to `dibsd.exe` unchanged. Relative file paths (`--data`, `--tls-cert`,
+  `--auth-file` and the other file flags) are made absolute at install, because a service starts in `System32`.
+- It starts at boot and restarts after a crash or a non-zero exit (after 5 s, 5 s, then 30 s; the count resets after
+  a day). It runs `dibsd.exe` as a child process, so a stop is a hard kill, like a crash: a single node can lose up to
+  one `--snapshot-ms` of changes, a cluster node catches up from the others.
+- It runs as LocalSystem. To use another account, `sc.exe config dibsd obj= "NT AUTHORITY\LocalService"` and give it
+  write access to the data directory.
+- What `dibsd` prints goes to `%ProgramData%\dibs\dibsd.log` (change it with `--log FILE` before the `--`). It does not
+  write to the Windows Event Log.
+- Remove it with `.\dibsd-service.exe uninstall --name dibsd`.
 - Firewall: open TCP 7878 for the backend hosts only.
-
-Until service mode lands, run it under any service wrapper.
+- `scripts\windows-service-smoke.ps1` (as Administrator) installs a throwaway service and checks start, a claim kept
+  across stop and start, restart after the process is killed, and removal.
 
 ## Network and security
 

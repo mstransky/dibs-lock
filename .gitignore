@@ -22,3 +22,6 @@ sdk/python/dibs_lock/native/
 sdk/java/src/main/resources/dibs-native/
 sdk/dotnet/Dibs.Testing/native/
 examples/notes-api-spring/target/
+
+# The Windows service wrapper is source, not build output
+!crates/dibsd/src/bin/

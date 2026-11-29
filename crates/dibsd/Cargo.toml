@@ -19,3 +19,7 @@ fault-injection = []
 
 [dev-dependencies]
 rcgen = { version = "0.14.10", default-features = false, features = ["ring", "pem"] }
+
+# Windows only: the service wrapper (`src/bin/dibsd-service.rs`). It needs FFI, which `dibsd` itself forbids.
+[target.'cfg(windows)'.dependencies]
+windows-service = "0.8"

@@ -513,8 +513,10 @@ Items 9-12 are the agent-specific work; 1-8 also count towards it.
   3-node, loopback and LAN.
 - Release builds for linux-musl (x86_64, aarch64) and windows-msvc; CI runs
   the conformance suite on Linux and Windows. See [deploy.md](deploy.md).
-- Windows Service mode (`dibsd service install`, `windows-service` crate,
-  Event Log). *Done when:* installs, starts, survives reboot on Windows Server.
+- Windows Service mode (`dibsd-service install`, `windows-service` crate). *Written (2026-11-29):* a wrapper binary
+  (`crates/dibsd/src/bin/dibsd-service.rs`, since `dibsd` forbids unsafe) runs `dibsd.exe` as a child, logs to a file
+  (no Event Log), restarts it on failure; `scripts/windows-service-smoke.ps1` is the check. *Done when:* the smoke test
+  has passed as Administrator, and a reboot brings it back on Windows Server (not run yet).
 - Container image (`FROM scratch`), systemd unit, Helm chart.
 
 ## M6 — hardening: performance, stress, security
