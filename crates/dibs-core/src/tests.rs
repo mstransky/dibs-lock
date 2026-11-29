@@ -1661,3 +1661,33 @@ fn actor_of_names_who_a_token_was_issued_to_on_that_key() {
     release(&mut e, a, 3);
     assert_eq!(e.status(K).unwrap().actor_of(a), None, "an ended token");
 }
+
+#[test]
+fn a_clone_taken_for_a_snapshot_does_not_see_later_writes() {
+    let mut e = engine();
+    let a = token(&acquire(
+        &mut e,
+        "alice",
+        ActorKind::Human,
+        WorkClass::Long,
+        30_000,
+        0,
+    ));
+    acquire(&mut e, "bob", ActorKind::Code, WorkClass::Long, 30_000, 1);
+    let frozen = e.clone();
+    let before = serde_json::to_value(&frozen).unwrap();
+
+    // Every kind of write to the record the clone shares.
+    release(&mut e, a, 10);
+    acquire(
+        &mut e,
+        "carol",
+        ActorKind::Code,
+        WorkClass::Long,
+        30_000,
+        11,
+    );
+    assert_ne!(serde_json::to_value(&e).unwrap(), before);
+    assert_eq!(serde_json::to_value(&frozen).unwrap(), before);
+    assert_eq!(owner(&frozen), Some(a));
+}

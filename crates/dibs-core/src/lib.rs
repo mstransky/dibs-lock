@@ -21,6 +21,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
 
 pub type Token = u64;
 pub type Millis = u64;
@@ -538,7 +539,9 @@ struct Stream {
 pub struct Engine {
     pub config: Config,
     next_token: Token,
-    records: BTreeMap<String, Record>,
+    /// Shared with a snapshot while it is being written: a write copies only the record it changes, so taking the
+    /// snapshot costs a copy of the pointers, not of the state.
+    records: BTreeMap<String, Arc<Record>>,
     outcomes: BTreeMap<String, Outcome>,
     #[serde(default)]
     streams: BTreeMap<String, Stream>,
@@ -574,7 +577,7 @@ impl Engine {
     }
 
     pub fn status(&self, key: &str) -> Option<&Record> {
-        self.records.get(key)
+        self.records.get(key).map(|r| &**r)
     }
 
     /// The waiters of `key` in projected promotion order, each with its
@@ -615,7 +618,7 @@ impl Engine {
         I: IntoIterator<Item = &'a str>,
     {
         keys.into_iter()
-            .filter_map(|k| self.records.get(k).map(|r| (k.to_owned(), r)))
+            .filter_map(|k| self.records.get(k).map(|r| (k.to_owned(), &**r)))
             .collect()
     }
 
@@ -647,7 +650,7 @@ impl Engine {
     /// Every key that is not idle, with its record, in key order (read-only,
     /// for monitoring).
     pub fn records(&self) -> impl Iterator<Item = (&String, &Record)> {
-        self.records.iter()
+        self.records.iter().map(|(k, r)| (k, &**r))
     }
 
     /// Skip `by` tokens. A server that restores a snapshot calls this, because
@@ -823,7 +826,7 @@ impl Engine {
             };
         }
         let l = self.limits(&key);
-        let rec = self.records.entry(key.clone()).or_default();
+        let rec = Arc::make_mut(self.records.entry(key.clone()).or_default());
 
         // Retried acquire by an actor already holding or waiting: same answer.
         if let Some(o) = rec.owner.as_mut().filter(|o| o.actor.id == actor.id) {
@@ -903,7 +906,7 @@ impl Engine {
         ev: &mut Vec<Event>,
     ) -> Reply {
         let l = self.limits(&key);
-        let Some(rec) = self.records.get_mut(&key) else {
+        let Some(rec) = self.records.get_mut(&key).map(Arc::make_mut) else {
             return Reply::Error {
                 code: ErrorCode::NotQueued,
             };
@@ -958,7 +961,11 @@ impl Engine {
             .collect();
         for key in keys {
             let l = self.limits(&key);
-            let rec = self.records.get_mut(&key).expect("collected above");
+            let rec = self
+                .records
+                .get_mut(&key)
+                .map(Arc::make_mut)
+                .expect("collected above");
             mark_aged(rec, l, now);
             ev.push(queue_event(&key, entries(rec, l, now, true), None));
         }
@@ -978,7 +985,7 @@ impl Engine {
                 code: ErrorCode::InvalidWindow,
             };
         }
-        let rec = self.records.entry(key.clone()).or_default();
+        let rec = Arc::make_mut(self.records.entry(key.clone()).or_default());
         if let Some(v) = rec.viewers.iter_mut().find(|v| v.actor.id == actor.id) {
             v.window_ms = window_ms;
             v.expires_at = now.saturating_add(window_ms);
@@ -1012,7 +1019,7 @@ impl Engine {
 
     fn renew(&mut self, key: &str, token: Token, now: Millis) -> Reply {
         let l = self.limits(key);
-        let Some(rec) = self.records.get_mut(key) else {
+        let Some(rec) = self.records.get_mut(key).map(Arc::make_mut) else {
             return Reply::Error {
                 code: ErrorCode::UnknownToken,
             };
@@ -1055,7 +1062,7 @@ impl Engine {
         now: Millis,
         ev: &mut Vec<Event>,
     ) -> Reply {
-        let rec = self.records.entry(key.clone()).or_default();
+        let rec = Arc::make_mut(self.records.entry(key.clone()).or_default());
         if let Some(change) = change {
             rec.version = Some(change.version.clone());
             ev.push(Event::Changed {
@@ -1101,7 +1108,7 @@ impl Engine {
         ev: &mut Vec<Event>,
     ) -> Reply {
         let l = self.limits(key);
-        let Some(rec) = self.records.get_mut(key) else {
+        let Some(rec) = self.records.get_mut(key).map(Arc::make_mut) else {
             return Reply::Error {
                 code: ErrorCode::NotOwner,
             };
@@ -1190,7 +1197,11 @@ impl Engine {
             .collect();
         for key in keys {
             let l = self.limits(&key);
-            let rec = self.records.get_mut(&key).expect("collected above");
+            let rec = self
+                .records
+                .get_mut(&key)
+                .map(Arc::make_mut)
+                .expect("collected above");
             let before = entries(rec, l, now, false);
             let newly = mark_aged(rec, l, now);
             let Some(&first) = newly.first() else {
@@ -1213,7 +1224,7 @@ impl Engine {
         ev: &mut Vec<Event>,
     ) -> bool {
         let l = self.limits(key);
-        let Some(rec) = self.records.get_mut(key) else {
+        let Some(rec) = self.records.get_mut(key).map(Arc::make_mut) else {
             return false;
         };
         let found = if rec.owner.as_ref().is_some_and(|o| o.token == token) {
