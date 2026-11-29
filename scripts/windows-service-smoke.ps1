@@ -42,12 +42,17 @@ function WaitPing($secs) {
     }
     return $false
 }
+function Quiet($exe, $arguments) {
+    # A native program that writes to stderr is an error under -ErrorAction Stop; here that is expected.
+    $old = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+    try { & $exe @arguments 2>&1 | Out-Null } finally { $ErrorActionPreference = $old }
+}
 function Check($what, $ok) {
     if ($ok) { Write-Host "  ok    $what" } else { Write-Host "  FAIL  $what"; $script:fails += $what }
 }
 
 try {
-    & $svc uninstall --name $name 2>$null | Out-Null
+    Quiet $svc @("uninstall", "--name", $name)
     & $svc install --name $name --log $log -- --listen "127.0.0.1:$port" --data $data --snapshot-ms 100
     Check "install" ($LASTEXITCODE -eq 0)
     Check "registered to start at boot" ((Get-Service $name).StartType -eq "Automatic")
@@ -79,7 +84,7 @@ try {
 } finally {
     if (Get-Service $name -ErrorAction SilentlyContinue) {
         Stop-Service $name -ErrorAction SilentlyContinue
-        & $svc uninstall --name $name 2>$null | Out-Null
+        Quiet $svc @("uninstall", "--name", $name)
     }
     Remove-Item -Recurse -Force $data -ErrorAction SilentlyContinue
 }
