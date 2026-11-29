@@ -346,11 +346,12 @@ Same shape in each:
 
 Per language:
 
-- **TypeScript** — Node client + browser-side presence helper (via the app
-  backend's WebSocket; browsers never talk to dibsd directly).
+- **TypeScript** — ✅ Node client (`sdk/typescript`: hold, observe, status, guards, `retryConflicts`, `delegate`, testing helper, tests against a real `dibsd`). The browser-side presence helper (`src/presence.ts`, via the app
+  backend's WebSocket; browsers never talk to dibsd directly) exists.
 - **.NET** — ✅ client, ASP.NET middleware, analyzer, `Dibs.Testing` and the EF Core `SaveChangesInterceptor`
   (`DibsRootVersionInterceptor`, in `Dibs.EntityFrameworkCore`) that bumps the aggregate root version when any child entity changes.
-- **Python** — client for the Python ecosystem. Agent access is via UTCP (see
+- **Java** — ✅ client (`sdk/java`: hold, observe, status, guards, retry, `delegate`, tests against a real `dibsd`).
+- **Python** — ✅ client (`sdk/python`, same surface, tests against a real `dibsd`). Agent access is via UTCP (see
   M2 #5), not an MCP server.
 
 - **SDK conformance runners** (moved from M2): the .NET and Java runners play
@@ -359,8 +360,8 @@ Per language:
   and expects `DibsUnavailable` on new `hold`s while reads keep working. It is
   client behaviour, so it can't be a server fixture.
 
-*Done when:* each SDK passes a shared conformance suite (scripted scenarios
-from `docs/design.md` rules 1–9) against a live `dibsd`.
+*Done when:* each SDK has tests against a live `dibsd` for rules 1–9 and fail-closed behaviour. (The shared conformance
+runner per SDK was decided against, see "To do for you".)
 
 ## M4.5 — Easy adoption: simpler than a soft lock
 
