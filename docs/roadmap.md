@@ -5,10 +5,11 @@ check.
 
 ## Where we are
 
-*Updated 2026-11-28. The detail for each item is in its milestone below.*
+*Updated 2026-11-29. The detail for each item is in its milestone below.*
 
 **Working on now**
-- The first tag pipeline (`v0.1.0`): the musl release build and `bundle-dibsd` run for the first time.
+- Adoption work from the repository review: quick start, demo recording, honest limits, more metrics, the remaining
+  performance checks (see "Adoption" below and "Before going public").
 
 **Done recently**
 - CI is green on a self-hosted Docker runner (pipeline for `587f128`): `rust`, the four SDK jobs, `e2e-browser` and the
@@ -20,20 +21,22 @@ check.
   targets; certificate reload.
 
 **Missing or open, roughly by how much it matters before a public release**
-1. **Not yet seen in CI:** the Windows job, the scheduled `bench`, `audit`, `soak` and `fuzz` jobs (they need a pipeline
-   schedule), the musl release build and `bundle-dibsd` (the `v0.1.0` tag is the first run) and every `publish-*` job.
-2. **Cluster tests took turns** (done): the cluster tests in `dibs-conformance` and the TLS cluster tests in `dibsd` now
-   run one cluster at a time, and some waits poll instead of sleeping.
-3. **Performance work not done:** a real-network bench (2,000 clients measured), snapshot pauses (the interval now follows the state size; the clone under the lock is not sharded), the baseline from a fixed runner (M6).
-4. **Stress and chaos** (M6): a days-long run (kills, fault injection, partitions, slow disks, reconnect storms, clock
-   steps and the reply model are done).
-5. **Operate** (M5): more metrics (~~cut-in time per key~~ done as `cutin_spent_ms_max` and `cutin_budget_spent_keys`, fail-closed time, cluster snapshot age, version-conflict
-   rate), a Grafana dashboard and alert rules, Windows Service mode, systemd unit and Helm chart, aarch64 and Windows
-   release builds.
-6. **SDK gaps** (M4, M4.5): a published image and prebuilt binaries (linux-x64 only so far), and publishing (written, never run).
-7. **Security left:** an external review; no lockout on guessing a
-   secret (accepted risk).
-8. **Before going public:** final registry names (npm becomes `@mstransky/dibs-lock`).
+1. **Not yet seen in CI:** the `v0.1.1` tag pipeline result (kaniko and manifest-tool images, `release-windows`,
+   `bundle-dibsd`), the scheduled `bench`, `audit`, `soak` and `fuzz` jobs (they need a pipeline schedule) and every
+   `publish-*` job.
+2. **Stress and chaos** (M6): a days-long run. A one-hour soak on a three-node arm64 cluster is done, and so are kills,
+   fault injection, partitions, slow disks, reconnect storms and clock steps.
+3. **Security:** an external review (you have to ask for it). No lockout on guessing a secret (accepted risk).
+4. **Performance checks not done:** open loop at tens of thousands of requests per second (needs a faster generator),
+   a leader kill with a client that follows the hint, a baseline from a fixed runner, a snapshot receiver that streams
+   to disk, sharded snapshot cloning. Done on Hetzner arm64 (2026-11-29): a 2,000-client run, one node, stall and leader kill.
+5. **Operate** (M5): more metrics (fail-closed time, cluster snapshot age, version-conflict rate), a Grafana dashboard
+   and alert rules, and a reboot check on Windows Server.
+6. **Adoption** (not engineering, but it decides whether anyone finds Dibs): a quick start that needs only Docker, a
+   recorded demo, honest limits on the first screen, a docs site (GitLab Pages), a Question issue template and a good
+   first issues note, a push mirror, registry listings and a launch plan. Written already: comparison pages
+   ([compare.md](compare.md)), [for-agents.md](for-agents.md), an examples index and a two-agent demo.
+7. **Registries:** final names (npm becomes `@mstransky/dibs-lock`) and the publish jobs (written, never run).
 
 ## To do for you (only you can do these)
 
@@ -639,5 +642,11 @@ linearizable reads, simultaneous-owner check in the 20-way test (see M3).
 
 ## Before going public
 
-- Pick final registry names (`dibs` is taken on crates.io, npm, PyPI).
-- CONTRIBUTING, code of conduct, CI (fmt, clippy, test, conformance).
+1. Fix whatever the `v0.1.1` tag pipeline showed, and dry-run the publish jobs (they stay manual).
+2. Ask for the external security review and the days-long chaos run; record the result or the accepted risks.
+3. Review the docs against what really works: every command in the quick start and README, on a clean machine.
+4. Pick final registry names (`dibs` is taken on crates.io, npm, PyPI).
+5. Set the GitLab project description and topics, enable Pages, add the pipeline schedules.
+6. Say plainly what is not proven (no production use, no external review, one maintainer) on the first screen.
+7. Then go public: mirror, registries, launch posts. Claims stay as in [performance.md](performance.md): numbers with
+   hardware and spread, never "production-ready", "faster than Redis" or MCP support.
