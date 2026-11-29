@@ -227,8 +227,39 @@ runs), followers 14% and 29%; RSS 37-40 MB; disk writes about 3.2 MB/s on each n
 run's 2 MB/s only because it does more writes. `--no-flush` is 4-6 times faster on one client and 1.5-1.8 times on
 200, and it costs a quorum power loss at the same moment (ADR 0008).
 
+## Three arm64 nodes (Hetzner CAX, fsn1, private network), and a leader kill
+
+Three `dibsd` nodes (cax11: 2 vCPU Ampere arm64, 4 GB, Ubuntu 24.04) and one load generator (cax21, 4 vCPU) running
+`dibs-bench --addr` against the leader, 5 s per client count. Native builds on the load generator: the glibc `dibsd` is
+3.74 MB and the static musl one (`aarch64-unknown-linux-musl`) 3.81 MB. The whole test suite passes on arm64 (the storm
+test needs `ulimit -n` above the default 1024 on the client side).
+
+| scenario | clients | durable cycles/s | durable p50 (ms) | `--no-flush` cycles/s | `--no-flush` p50 (ms) |
+|---|---:|---:|---:|---:|---:|
+| many-keys | 1 | 96 | 5.0 | 457 | 1.0 |
+| many-keys | 20 | 1,253 | 8.0 | 6,451 | 1.5 |
+| many-keys | 200 | 7,596 | 12.8 | 16,625 | 5.6 |
+| hot-key | 1 | 101 | 4.8 | 463 | 1.0 |
+| hot-key | 20 | 88 (grant wait 217 ms) | 6.3 | 391 (grant wait 48 ms) | 1.2 |
+| hot-key | 200 | 91 (grant wait 2.2 s) | 6.8 | 381 (grant wait 0.52 s) | 1.3 |
+
+Durable writes are slower than on the x86 nodes above (about 5 ms against 3 ms: the cax11 disk fsyncs slower, and the
+arm cores are slower per thread); `--no-flush` is within a factor of 1.4-2 of them. Ping: 3.8k / 58k / 70k requests/s.
+
+**Resources** (percent of one core; the two runs together): the leader averages 57% while busy (171% max, in the ping
+runs), followers 13-17%; `--no-flush` leader 92% / 177%, followers 33-39%. RSS 36-43 MB on every node, disk writes below
+1.5 MB/s on average and 13 MB/s at peak, 1-2 MB of data, idle CPU about 1%.
+
+**Leader kill under load** (durable, three nodes, 20 clients cycling on the leader, and a writer doing one unique
+`acquire` after another, rotating to the next node on any error; the leader is killed with `kill -9`). The longest gap
+between two accepted writes, in three runs: **1.31 s, 1.54 s and 2.34 s**. Election timeout is 400-800 ms, so the rest is
+detection, the vote round, and the writer's own reconnect and rotation (it tries the dead node first, 20 ms per try, and
+it takes 1 s to time out a half-open connection). The failed attempts were `not_leader` and connection errors; no write
+that was acknowledged was lost (the writer only counts replies). The killed node came back and rejoined each time.
+
 ## Not measured yet
 
-A leader change on purpose under load (kill the leader) on a real network, one node, 2,000 clients on real servers,
-and the same pauses end to end (the pause table above is the engine alone). 
+One node on a real server, 2,000 clients on real servers, an open-loop load (fixed arrival rate, so latency is not
+hidden by the clients waiting), the same pauses end to end (the pause table above is the engine alone), and a leader
+kill with a client that follows the `leader` hint (the writer above rotates blindly, so its gap is an upper bound). 
 

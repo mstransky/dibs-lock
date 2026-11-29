@@ -539,8 +539,10 @@ linearizable reads, simultaneous-owner check in the 20-way test (see M3).
   *Done when:* `docs/performance.md` has a Hetzner table beside the laptop one, with the machine named.
   *Measured (2026-11-29):* three cpx22 nodes plus a cpx32 load generator in fsn1, durable, 1/20/200 clients, with CPU,
   RSS and disk per node and up to about 820,000 held claims (table in `docs/performance.md`); servers deleted after.
-  `--no-flush` and a second durable run measured too, numbers in `docs/how-dibs-works.html` updated. *Still open:* one node,
-  the leader kill for the failover time, 2000 clients on real servers. cpx21 was retired in the EU, so the sizes differ from the first plan.
+  `--no-flush` and a second durable run measured too, numbers in `docs/how-dibs-works.html` updated. *arm64 round
+  (2026-11-29):* three cax11 nodes plus a cax21 load generator, the full test suite on arm64, durable and `--no-flush`, CPU,
+  RSS and disk per node, and the leader kill under load (longest write gap 1.31, 1.54 and 2.34 s); servers deleted after.
+  *Still open:* one node, 2000 clients on real servers, an open-loop run, a leader kill with a client that follows the hint. cpx21 was retired in the EU, so the sizes differ from the first plan.
 - **Leader stalls under a large state (found on Hetzner)** ✅. `build_snapshot` held the state-machine lock while it
   serialized, copied and fsynced (814 ms stall, `not_leader`, at 500k claims). Now only the engine clone is under the
   lock; at 1.3M claims the worst stall is 172 ms and there was no leader change (`docs/performance.md`). *Snapshot interval ✅

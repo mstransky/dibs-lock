@@ -985,7 +985,9 @@ title/42: held by alice (human), token 7, lease ends in 24s
   <ul>
     <li><b>About 0.5-0.7 KB of memory per held claim</b>, and about 0.2-0.3 KB on disk. Plan the peak at 1.5 times the steady figure.</li>
     <li><b>A big state used to stall the leader.</b> The first run saw an 814 ms pause at 500,000 claims (longer than the election timeout, so a write got <code>not_leader</code>). The cause was found and fixed the same day (the snapshot was written while holding the state lock). With 1.3 million claims held and writes arriving the worst pause is 172 ms and the leader stayed leader.</li>
-    <li>Not measured yet: killing the leader under load on real servers, one node on its own, and 2,000 clients on real servers.</li>
+    <li><b>Killing the leader under load</b> (three arm64 nodes, 20 clients cycling, a writer sending one acquire after another): the longest pause in accepted writes was <b>1.3 s, 1.5 s and 2.3 s</b> in three runs. The election timeout is 0.4-0.8 s; the rest is the vote and the writer finding the new leader. Nothing acknowledged was lost, and the killed node rejoined each time.</li>
+    <li><b>The same on arm64</b> (three Hetzner CAX11 nodes, 2 Ampere vCPU, 4 GB): durable 96 / 1,250 / 7,600 cycles/s at 1 / 20 / 200 clients and 457 / 6,450 / 16,600 with <code>--no-flush</code>; 36-43 MB of memory and 57% of a core on the leader while busy. The whole test suite passes on arm64, and the static binary is 3.8 MB. Details in <code>docs/performance.md</code>.</li>
+    <li>Not measured yet: one node on its own, 2,000 clients on real servers, and a load that arrives at a fixed rate instead of waiting for replies.</li>
   </ul>
 
   <div class="grid">
