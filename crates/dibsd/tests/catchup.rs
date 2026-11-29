@@ -100,6 +100,15 @@ fn a_snapshot_many_times_the_size_of_a_message_arrives_in_chunks() {
             .expect("acquire");
         assert_eq!(last["result"], "owner", "{last}");
     }
+    // The snapshot interval follows the state (twice 300 records), so churn past it for the log to be purged.
+    let small = json!({"id": "bob", "kind": "code"});
+    for _ in 0..500 {
+        let a = nodes[lead]
+            .call(json!({"id":1,"op":"acquire","key":"churn","actor":small,"window_ms":60000}))
+            .expect("acquire");
+        let r = nodes[lead].call(json!({"id":2,"op":"release","key":"churn","token":a["token"]}));
+        assert_eq!(r.unwrap()["result"], "ok");
+    }
 
     nodes[behind].start();
     let end = Instant::now() + Duration::from_secs(60);
@@ -144,6 +153,39 @@ fn a_node_with_no_leader_counts_the_time_it_fails_closed() {
             break;
         }
         assert!(Instant::now() < end, "after 30 s the counter is {t}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_larger_state_is_snapshotted_less_often_than_the_count_alone_says() {
+    // The harness runs with --snapshot-every 20, so a small state snapshots every 20 entries.
+    let (mut nodes, dir) = cluster("bysize");
+    for n in nodes.iter_mut() {
+        n.start();
+    }
+    let lead = leader(&nodes, Duration::from_secs(30));
+    let actor = json!({"id": "alice", "kind": "code"});
+    for i in 0..100 {
+        let a = nodes[lead]
+            .call(json!({"id":1,"op":"acquire","key":format!("held{i}"),"actor":actor,"window_ms":600000}))
+            .expect("acquire");
+        assert_eq!(a["result"], "owner", "{a}");
+    }
+    // 100 records: the next snapshot waits for 200 entries, not 20.
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(nodes[lead].metric("dibs_raft_snapshot_index"), Some(0));
+    for _ in 0..150 {
+        let a = nodes[lead]
+            .call(json!({"id":1,"op":"acquire","key":"hot","actor":actor,"window_ms":60000}))
+            .expect("acquire");
+        let r = nodes[lead].call(json!({"id":2,"op":"release","key":"hot","token":a["token"]}));
+        assert_eq!(r.unwrap()["result"], "ok");
+    }
+    let end = Instant::now() + Duration::from_secs(15);
+    while nodes[lead].metric("dibs_raft_snapshot_index").unwrap_or(0) == 0 {
+        assert!(Instant::now() < end, "no snapshot after 400 entries");
         std::thread::sleep(Duration::from_millis(200));
     }
     let _ = std::fs::remove_dir_all(&dir);

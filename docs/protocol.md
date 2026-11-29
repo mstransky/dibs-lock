@@ -103,7 +103,8 @@ runs one node of a Raft cluster ([ADR 0008](decisions/0008-ha-approach.md)).
 `PEER` is the address nodes use among themselves, `CLIENT` the one clients
 connect to. `--no-flush` skips the fsync on the Raft log: a write is then
 acknowledged once a majority holds it in memory. `--snapshot-every N` (default
-5000) sets how many log entries pass between snapshots; the log behind a
+5000) sets the fewest log entries between snapshots, and a node waits for twice the number of records in its state if that is
+more (a snapshot costs about as much as the state is big, so a large state is written less often); the log behind a
 snapshot is dropped, so `DIR` holds `raft.log` and `snapshot.json`, both bounded. Clients speak the same
 protocol to every node; the differences:
 

@@ -24,7 +24,7 @@ check.
    schedule), the musl release build and `bundle-dibsd` (the `v0.1.0` tag is the first run) and every `publish-*` job.
 2. **Cluster tests took turns** (done): the cluster tests in `dibs-conformance` and the TLS cluster tests in `dibsd` now
    run one cluster at a time, and some waits poll instead of sleeping.
-3. **Performance work not done:** a real-network bench (2,000 clients measured), snapshot pauses, the baseline from a fixed runner (M6).
+3. **Performance work not done:** a real-network bench (2,000 clients measured), snapshot pauses (the interval now follows the state size; the clone under the lock is not sharded), the baseline from a fixed runner (M6).
 4. **Stress and chaos** (M6): a days-long run (kills, fault injection, partitions, slow disks, reconnect storms, clock
    steps and the reply model are done).
 5. **Operate** (M5): more metrics (~~cut-in time per key~~ done as `cutin_spent_ms_max` and `cutin_budget_spent_keys`, fail-closed time, cluster snapshot age, version-conflict
@@ -179,7 +179,7 @@ static membership, one tick log entry per 200 ms, and no snapshot streaming
    Also a 20-way load test: 20 workers acquire/release four hot keys while the
    leader is killed; no (key, token) is granted twice and every acknowledged
    grant is still releasable on the new leader.
-   *Compaction* ✅: every `--snapshot-every N` log entries (default 5000) the
+   *Compaction* ✅: every `--snapshot-every N` log entries (default 5000, or twice the number of records if that is more, since 2026-11-29) the
    node writes `snapshot.json` (temp file, fsync, rename) and Raft purges the
    log behind it; a purge rewrites `raft.log` with only the live entries. A
    restart loads the snapshot and replays what follows. Tests:
@@ -541,9 +541,12 @@ linearizable reads, simultaneous-owner check in the 20-way test (see M3).
   the leader kill for the failover time, 2000 clients on real servers. cpx21 was retired in the EU, so the sizes differ from the first plan.
 - **Leader stalls under a large state (found on Hetzner)** ✅. `build_snapshot` held the state-machine lock while it
   serialized, copied and fsynced (814 ms stall, `not_leader`, at 500k claims). Now only the engine clone is under the
-  lock; at 1.3M claims the worst stall is 172 ms and there was no leader change (`docs/performance.md`). *Still open:*
-  the snapshot is taken every 5,000 entries however big the state is (about 125 MB/s of disk writes at 16k claims/s on a
-  100 MB state), and the receiver of a snapshot buffers all of it in memory.
+  lock; at 1.3M claims the worst stall is 172 ms and there was no leader change (`docs/performance.md`). *Snapshot interval ✅
+  (2026-11-29):* it used to be every 5,000 entries however big the state was (about 125 MB/s of disk writes at 16k
+  claims/s on a 100 MB state). A node now snapshots after the larger of `--snapshot-every` and twice its record count
+  (`snapshot_by_size`, Raft's own count is off), so the disk cost per entry stays about constant
+  (`a_larger_state_is_snapshotted_less_often_than_the_count_alone_says`). *Still open:* the receiver of a snapshot
+  buffers all of it in memory, and the clone under the lock is not sharded.
 - Latency and throughput baselines: p50/p99/p999 per op, 1/20/200/2000
   clients, hot key vs many keys, single node and 3 nodes (flush and
   `--no-flush`), loopback and real network. Compare against the 2 s failover

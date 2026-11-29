@@ -53,22 +53,25 @@ Each piece exists elsewhere; the combination does not (survey 2026-10):
 | Directus / Payload / WordPress locks | ✓ | – | some | – | humans | – | embedded |
 | LockServiceCentral, RDLM | ✓ | –/wait | – | – | – | some | ✓ |
 | agenthub, Airlock (MCP) | ✓ | ✓/wait | some | – | agents | – | ✓ |
-| **Dibs** | ✓ | ✓ | ✓ | ✓ | ✓ | planned (Raft) | ✓ |
+| **Dibs** | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ (Raft, 3 nodes) | ✓ |
 
 See [docs/prior-art.md](docs/prior-art.md). Already have a `locked_by` column?
 [Dibs or a lock column?](docs/vs-soft-lock.md) helps you decide.
 
 ## Status
 
-Milestone 1 — **core + single node**. Working and tested:
+Young: feature-complete for the first release, not yet used in production.
 
-- `crates/dibs-core` — deterministic state machine (`apply(command, now)`),
-  16 unit tests. No I/O, no clock: ready to be a Raft state machine.
-- `crates/dibsd` — TCP server, newline-delimited JSON, in-memory state,
-  atomic snapshot to disk. Release binary ≈ 650 KB.
+- `crates/dibs-core`: the deterministic state machine, no I/O and no clock.
+- `crates/dibsd`: the server (TCP, newline-delimited JSON, TLS, auth, metrics),
+  a single node or a three-node Raft cluster. Release binary about 4 MB.
+- SDKs for .NET, Java, Python and TypeScript, and the `dibs` CLI.
+- Tested with a randomized model, fault injection (partitions, disk faults,
+  kills) and a Jepsen-style checker. Measured on a laptop and on three real
+  servers: [docs/performance.md](docs/performance.md).
 
-Next: Raft HA, more of the client SDKs (.NET, Java, Python, TypeScript exist), benchmarks —
-see [docs/roadmap.md](docs/roadmap.md).
+Not done yet: an external security review, a multi-day chaos run and the first
+published release. See [docs/roadmap.md](docs/roadmap.md).
 
 ## Try it
 

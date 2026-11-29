@@ -349,6 +349,40 @@ fn annotate(mut v: Value) -> Value {
 /// The reply for a command the log did not take. `not_leader` names the leader's
 /// client address when known; anything else is `unavailable`, and the caller
 /// must treat the outcome as unknown (fail closed).
+/// Take a snapshot when the log since the last one is as long as `every` entries
+/// and twice the number of records in the state. A snapshot costs about as much as
+/// the state is big, so a fixed count would write a large state over and over
+/// (125 MB/s at 100 MB of state and 16k writes/s); this keeps the cost per log
+/// entry about constant, and a small state still snapshots every `every` entries.
+async fn snapshot_by_size(raft: Raft, sm: StateMachine, every: u64) {
+    let mut asked: Option<(u64, std::time::Instant)> = None;
+    loop {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let (applied, snap) = {
+            let m = raft.metrics().borrow_watched().clone();
+            (
+                m.last_applied.map_or(0, |l| l.index),
+                m.snapshot.map_or(0, |l| l.index),
+            )
+        };
+        let since = applied.saturating_sub(snap);
+        if since < every {
+            continue;
+        }
+        let records = sm.read(|e| e.len() as u64).await;
+        if since < records.saturating_mul(2) {
+            continue;
+        }
+        // One request per snapshot: wait for the index to move, or for 30 s.
+        if matches!(asked, Some((at, when)) if at == snap && when.elapsed() < Duration::from_secs(30))
+        {
+            continue;
+        }
+        asked = Some((snap, std::time::Instant::now()));
+        let _ = raft.trigger().snapshot().await;
+    }
+}
+
 fn write_error(id: &Value, e: Option<&ClientWriteError<dibs_raft::TypeConfig>>) -> String {
     annotate(match e {
         Some(ClientWriteError::ForwardToLeader(f)) => {
@@ -1338,7 +1372,8 @@ async fn start_cluster(hub: &Arc<Mutex<Hub>>, opts: &Opts) {
         heartbeat_interval: 100,
         election_timeout_min: 400,
         election_timeout_max: 800,
-        snapshot_policy: dibs_raft::openraft::SnapshotPolicy::LogsSinceLast(opts.snapshot_every),
+        // Raft's fixed count does not know the size of the state; `snapshot_by_size` asks instead.
+        snapshot_policy: dibs_raft::openraft::SnapshotPolicy::Never,
         max_in_snapshot_log_to_keep: opts.snapshot_every.min(1_000),
         ..Default::default()
     };
@@ -1361,6 +1396,7 @@ async fn start_cluster(hub: &Arc<Mutex<Hub>>, opts: &Opts) {
 
     let (propose, rx) = unbounded_channel();
     let policy_sm = sm.clone();
+    let snap_sm = sm.clone();
     hub.lock().unwrap().cluster = Some(Cluster {
         me,
         raft: raft.clone(),
@@ -1434,6 +1470,8 @@ async fn start_cluster(hub: &Arc<Mutex<Hub>>, opts: &Opts) {
             }
         });
     }
+
+    tokio::spawn(snapshot_by_size(raft.clone(), snap_sm, opts.snapshot_every));
 
     // Only the leader proposes ticks. Each is a log entry, so the interval is
     // coarser than a single node's.
