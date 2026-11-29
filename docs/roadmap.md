@@ -205,7 +205,7 @@ static membership, one tick log entry per 200 ms, and no snapshot streaming
    (see testing.md): `not_leader{leader}` redirect (and no subscription on the
    refusing follower), owner and queue and tokens kept across a leader kill
    with FIFO grant on the new leader, and `outcome` answered after a kill.
-   Clients following the hint is open (CLI and SDKs, M4); "a granted token is
+   The CLI and the Python SDK follow the hint (the .NET, Java and TypeScript SDKs do not yet, M4); "a granted token is
    never granted again" is checked by the 20-way load test in
    `crates/dibs-conformance/tests/cluster.rs`, not by a fixture.
 5. **Fail closed during failover** ✅ (server and CLI) — with no quorum a node

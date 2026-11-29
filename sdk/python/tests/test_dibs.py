@@ -762,3 +762,71 @@ class LimitTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FakeNode:
+    """A pretend cluster node: answers ping, acquire, renew and release, as leader or follower."""
+
+    def __init__(self):
+        import socketserver
+        self.role, self.leader, self.pings, self.acquires = "leader", None, 0, 0
+        node = self
+
+        class H(socketserver.StreamRequestHandler):
+            def handle(self):
+                for line in self.rfile:
+                    req = json.loads(line)
+                    op, base = req.get("op"), {"id": req.get("id")}
+                    if op == "ping":
+                        node.pings += 1
+                        r = {**base, "result": "ok", "now": 1, "role": node.role, "leader": node.leader}
+                    elif op in ("acquire", "renew", "release") and node.role != "leader":
+                        r = {**base, "result": "error", "code": "not_leader", "leader": node.leader}
+                    elif op == "acquire":
+                        node.acquires += 1
+                        r = {**base, "result": "owner", "token": 7, "expires_at": 1}
+                    else:
+                        r = {**base, "result": "ok"}
+                    self.wfile.write((json.dumps(r) + "\n").encode())
+
+        class S(socketserver.ThreadingTCPServer):
+            daemon_threads = True
+            allow_reuse_address = True
+
+        self.server = S(("127.0.0.1", 0), H)
+        self.endpoint = f"127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def stop(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class FollowerRedirectTests(unittest.TestCase):
+    def setUp(self):
+        self.leader, self.follower = FakeNode(), FakeNode()
+        self.addCleanup(self.leader.stop)
+        self.addCleanup(self.follower.stop)
+
+    def test_a_connection_to_a_follower_moves_to_the_leader(self):
+        self.follower.role, self.follower.leader = "follower", self.leader.endpoint
+        c = dibs.Client(self.follower.endpoint, dibs.Actor("ana", "human"))
+        with c.hold("k", window=30):
+            pass
+        self.assertEqual((self.leader.acquires, self.follower.acquires), (1, 0))
+
+    def test_a_leader_that_steps_down_is_left_for_the_new_one(self):
+        c = dibs.Client([self.leader.endpoint, self.follower.endpoint], dibs.Actor("ana", "human"))
+        with c.hold("k", window=30):
+            pass
+        # the old leader loses its role and names the other node; the next request finds the new leader
+        self.leader.role, self.leader.leader = "follower", self.follower.endpoint
+        self.follower.role = "leader"
+        with c.hold("k", window=30):
+            pass
+        self.assertEqual((self.leader.acquires, self.follower.acquires), (1, 1))
+
+    def test_no_known_leader_fails_closed(self):
+        self.follower.role = "follower"
+        with self.assertRaises(dibs.DibsError):
+            dibs.Client(self.follower.endpoint, dibs.Actor("ana", "human")).hold("k", window=30)

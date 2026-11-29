@@ -85,9 +85,10 @@ class DibsLeaseLost(DibsError):
 
 
 class DibsProtocolError(DibsError):
-    def __init__(self, code: str, message: str = "", hint: str = "", retry_after_ms: int = 0):
+    def __init__(self, code: str, message: str = "", hint: str = "", retry_after_ms: int = 0, leader: Optional[str] = None):
         super().__init__(f"{code}: {message} {hint}".strip())
         self.code, self.message, self.hint, self.retry_after_ms = code, message, hint, retry_after_ms
+        self.leader = leader  # on `not_leader`: the leader's client address, if the node knows it
 
 
 class DibsBusy(DibsError):
@@ -236,7 +237,7 @@ class _Conn:
             reply = self._pending.pop(rid)
         if reply.get("result") == "error":
             raise DibsProtocolError(reply.get("code", "unknown"), reply.get("message", ""), reply.get("hint", ""),
-                                    int(reply.get("retry_after_ms", 0)))
+                                    int(reply.get("retry_after_ms", 0)), reply.get("leader"))
         return reply
 
     def _closed_why(self) -> str:
@@ -486,6 +487,25 @@ class Client:
         if left > 0:
             raise DibsUnavailable(f"dibs is at its connection limit (too_many_connections); not dialing for {left:.1f}s")
 
+    def _open(self, ep: str) -> _Conn:
+        """Connect to ``ep``; if it is a cluster follower that names the leader, move to the leader (writes only work there)."""
+        c = _Conn(ep, self.connect_timeout, self.token, self._tls, self._note_refused)
+        try:
+            for _ in range(2):
+                p = c.request({"op": "ping"}, 2.0)
+                hint = p.get("leader")
+                if p.get("role") != "follower" or not isinstance(hint, str) or hint == ep:
+                    break
+                c.close()
+                ep = hint
+                c = _Conn(ep, self.connect_timeout, self.token, self._tls, self._note_refused)
+        except DibsProtocolError:
+            pass  # a node that will not ping is not ours to second-guess; the real request reports the error
+        except DibsUnavailable:
+            c.close()
+            raise
+        return c
+
     def _connect(self) -> _Conn:
         with self._lock:
             if self._conn and not self._conn.dead:
@@ -496,7 +516,7 @@ class Client:
                 ep = self.endpoints[self._ep % len(self.endpoints)]
                 self._ep += 1
                 try:
-                    c = _Conn(ep, self.connect_timeout, self.token, self._tls, self._note_refused)
+                    c = self._open(ep)
                 except DibsUnavailable as e:
                     last = e
                     continue
@@ -523,7 +543,7 @@ class Client:
                 ep = self.endpoints[self._ep % len(self.endpoints)]
                 self._ep += 1
             try:
-                return _Conn(ep, self.connect_timeout, self.token, self._tls, self._note_refused)
+                return self._open(ep)
             except DibsUnavailable as e:
                 last = e
         raise last or DibsUnavailable("no dibs endpoint")
@@ -544,12 +564,22 @@ class Client:
         return ob
 
     def _request(self, req: dict, reconnect: bool = True, timeout: float = 10.0) -> dict:
-        c = self._connect() if reconnect else self._conn
-        if c is None:
-            raise DibsUnavailable("no connection to dibs")
-        reply = c.request(req, timeout)
-        self._refused_n = 0  # a connection that works: forget the backoff
-        return reply
+        for attempt in range(4):
+            c = self._connect() if reconnect else self._conn
+            if c is None:
+                raise DibsUnavailable("no connection to dibs")
+            try:
+                reply = c.request(req, timeout)
+            except DibsProtocolError as e:
+                # The leader moved: nothing was applied. Drop this connection and let the next one find the leader.
+                if e.code != "not_leader" or not reconnect or attempt == 3:
+                    raise
+                c.close()
+                time.sleep(0.05 * (attempt + 1))
+                continue
+            self._refused_n = 0  # a connection that works: forget the backoff
+            return reply
+        raise DibsUnavailable("no dibs leader")
 
     # ---- the two calls most apps need -------------------------------------------
 
