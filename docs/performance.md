@@ -287,11 +287,34 @@ slow disks, a node killed every 60 s and down 5 s, 16 workers, 50 keys): 2.2 mil
 reconnects, no violation. Each node held about 90 MB RSS from the first sample to the last (no growth), used 7-10% of a
 core, and its data directory stayed between 0.2 and 2 MB.
 
-Not done in this round: the open-loop test is a Python generator that holds about 2,000 requests/s, so there is no
-open-loop figure at a higher rate; a follow-up needs a faster generator.
+Not done in this round: the open-loop test was a Python generator that holds about 2,000 requests/s. `dibs-bench`
+now has an open-loop mode for higher rates (next section).
+
+## Open loop: `dibs-bench --open-rate N` (2026-11-29)
+
+The closed loops above slow down when the server does, which hides queueing. `--open-rate N` sends N requests a second
+in total over `--clients` connections on a fixed schedule and measures latency from the moment each request was *due*.
+Scenarios: `ping`, and an acquire followed by a release on each connection's own key (one cycle = two requests). The
+`behind ms` column is the worst time a sender ran late against its own schedule: when it is large, the generator, not
+the server, is the limit.
+
+Laptop run (Windows 11, 8 logical cores, `dibsd --dev` and the generator on the same machine, 8 connections, 4 s each).
+This shows the tool works, not what a server can do:
+
+| Target per second | ping p50 | ping p99 | cycle p50 | cycle p99 |
+|---|---|---|---|---|
+| 5,000 | 0.11 ms | 34 ms | 0.30 ms | 26 ms |
+| 20,000 | 0.10 ms | 29 ms | 0.39 ms | 47 ms |
+| 40,000 | 0.10 ms | 29 ms | 83 ms (saturated) | 968 ms |
+
+The p99 and later columns here are dominated by stalls of about 60-90 ms in the generator itself (`behind ms`), because
+eight spinning sender threads share the machine with the server; read the p50. Cycles saturate between 20,000 and
+40,000 a second on this laptop (40,000-80,000 requests a second in a durable-free dev server). A figure for the real
+servers needs the generator on a separate host, as in the rounds above.
 
 ## Not measured yet
 
-Open-loop load at tens of thousands of requests per second, the same pauses end to end (the pause table above is the
+Open-loop load at tens of thousands of requests per second on separate servers (the tool exists, see above; only a
+laptop run is recorded), the same pauses end to end (the pause table above is the
 engine alone), and a leader kill with a client that follows the `leader` hint (the writer above rotates blindly, so its
 gap is an upper bound).

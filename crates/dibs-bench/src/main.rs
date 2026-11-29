@@ -8,6 +8,8 @@
 //! compares the run with a file written by `--json` and exits 1 when ops/s fell, or p50 rose, by more than the
 //! tolerance. `--core N[,N...]` skips the network and times the engine alone with N held keys: one tick, the
 //! `clone` that the snapshot task makes under the hub lock, the serialization and a tick that ends every lease.
+//! `--open-rate N` runs open loop instead: N requests a second in total over `--clients` connections, on a fixed
+//! schedule, with latency measured from the due time (`ping`, and acquire -> release on each connection's own key).
 //! `--server-arg ARG` passes an argument to every `dibsd` started (repeatable).
 //!
 //! Scenarios:
@@ -22,6 +24,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
 
@@ -444,11 +447,170 @@ fn regressions(rows: &[Row], baseline: &[Value], tol: f64) -> Vec<String> {
     bad
 }
 
+/// Open loop: requests leave on a fixed schedule whether or not earlier ones were answered, and latency is measured
+/// from the moment a request was *due*, so a slow server shows up as latency instead of as fewer requests (the closed
+/// loops above slow down with the server and hide that). Each connection has a sender on its own clock and a reader.
+/// `Ping` sends pings; `ManyKeys` sends `acquire` on the connection's own key on schedule, and the reader answers each
+/// grant with a `release`, whose reply ends one cycle.
+fn open_loop(addr: &str, sc: Scenario, conns: usize, rate: f64, secs: f64) -> OpenRow {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    let per_conn = rate / conns as f64;
+    let gap = Duration::from_secs_f64(1.0 / per_conn);
+    let run_for = Duration::from_secs_f64(secs);
+    let barrier = Arc::new(Barrier::new(conns + 1));
+    let handles: Vec<_> = (0..conns)
+        .map(|i| {
+            let (addr, barrier) = (addr.to_string(), barrier.clone());
+            std::thread::spawn(move || {
+                let s = TcpStream::connect(&addr).expect("connect");
+                s.set_nodelay(true).expect("nodelay");
+                s.set_read_timeout(Some(Duration::from_secs(3))).expect("timeout");
+                let mut reader = BufReader::new(s.try_clone().expect("clone"));
+                let writer = Arc::new(Mutex::new((s, 1u64)));
+                // id -> (due time, is a release)
+                let pending: Arc<Mutex<HashMap<u64, (Instant, bool)>>> = Arc::default();
+                let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let (w2, p2, d2) = (writer.clone(), pending.clone(), done.clone());
+                let key = format!("bench/{i}");
+                let reader_key = key.clone();
+                let rd = std::thread::spawn(move || {
+                    let mut lat = Vec::new();
+                    let mut errors = 0u64;
+                    let mut line = String::new();
+                    loop {
+                        line.clear();
+                        match reader.read_line(&mut line) {
+                            Ok(0) => break,
+                            Ok(_) => {}
+                            Err(_) => {
+                                if d2.load(Relaxed) && p2.lock().unwrap().is_empty() {
+                                    break;
+                                }
+                                if d2.load(Relaxed) {
+                                    break; // outstanding replies never came
+                                }
+                                continue;
+                            }
+                        }
+                        let v: Value = serde_json::from_str(&line).expect("json");
+                        let Some(id) = v.get("id").and_then(Value::as_u64) else {
+                            continue; // an event
+                        };
+                        let Some((due, release)) = p2.lock().unwrap().remove(&id) else {
+                            continue;
+                        };
+                        match (sc, release) {
+                            (Scenario::ManyKeys, false) => {
+                                if v["result"] != "owner" {
+                                    errors += 1;
+                                    continue;
+                                }
+                                let token = v["token"].as_u64().unwrap_or(0);
+                                let mut w = w2.lock().unwrap();
+                                let id = w.1;
+                                w.1 += 1;
+                                p2.lock().unwrap().insert(id, (due, true));
+                                let m = json!({"op": "release", "key": reader_key, "token": token, "id": id});
+                                let _ = w.0.write_all(format!("{m}
+").as_bytes());
+                            }
+                            _ => {
+                                if v["result"] == "ok" || sc == Scenario::Ping {
+                                    lat.push(due.elapsed().as_micros() as u64);
+                                } else {
+                                    errors += 1;
+                                }
+                            }
+                        }
+                    }
+                    (lat, errors)
+                });
+                barrier.wait();
+                let t0 = Instant::now();
+                let (mut sent, mut behind) = (0u64, Duration::ZERO);
+                loop {
+                    let due = t0 + gap.mul_f64(sent as f64);
+                    if due >= t0 + run_for {
+                        break;
+                    }
+                    let now = Instant::now();
+                    if due > now {
+                        let wait = due - now;
+                        if wait > Duration::from_millis(2) {
+                            std::thread::sleep(wait - Duration::from_millis(1));
+                        }
+                        while Instant::now() < due {
+                            std::hint::spin_loop();
+                        }
+                    } else {
+                        behind = behind.max(now - due);
+                    }
+                    let mut w = writer.lock().unwrap();
+                    let id = w.1;
+                    w.1 += 1;
+                    pending.lock().unwrap().insert(id, (due, false));
+                    let m = match sc {
+                        Scenario::Ping => json!({"op": "ping", "id": id}),
+                        _ => json!({"op": "acquire", "key": key, "actor": actor(i), "window_ms": 10_000, "id": id}),
+                    };
+                    let _ = w.0.write_all(format!("{m}
+").as_bytes());
+                    sent += 1;
+                }
+                done.store(true, Relaxed);
+                let (lat, errors) = rd.join().expect("reader");
+                (lat, errors, sent, behind)
+            })
+        })
+        .collect();
+    barrier.wait();
+    let (mut lat, mut errors, mut sent, mut behind) = (Vec::new(), 0, 0, Duration::ZERO);
+    for h in handles {
+        let (l, e, s, b) = h.join().expect("connection");
+        lat.extend(l);
+        errors += e;
+        sent += s;
+        behind = behind.max(b);
+    }
+    lat.sort_unstable();
+    let done = lat.len();
+    let pick = |p: f64| if lat.is_empty() { 0 } else { pct(&lat, p) };
+    OpenRow {
+        scenario: sc.name(),
+        conns,
+        target: rate,
+        sent: sent as f64 / secs,
+        done,
+        errors,
+        p50: pick(0.50),
+        p99: pick(0.99),
+        p999: pick(0.999),
+        max: lat.last().copied().unwrap_or(0),
+        behind_ms: behind.as_secs_f64() * 1000.0,
+    }
+}
+
+struct OpenRow {
+    scenario: &'static str,
+    conns: usize,
+    target: f64,
+    sent: f64,
+    done: usize,
+    errors: u64,
+    p50: u64,
+    p99: u64,
+    p999: u64,
+    max: u64,
+    behind_ms: f64,
+}
+
 fn main() {
     let mut exe = None;
     let (mut clients, mut secs, mut json_out, mut addr) =
         (vec![1usize, 20, 200], 2.0f64, None, None);
     let (mut cluster, mut no_flush, mut check, mut tol) = (false, false, None, 0.2f64);
+    let mut open_rate: Option<f64> = None;
     let mut server_args: Vec<String> = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -476,6 +638,7 @@ fn main() {
             }
             "--cluster" => cluster = args.next().as_deref() == Some("3"),
             "--no-flush" => no_flush = true,
+            "--open-rate" => open_rate = args.next().and_then(|n| n.parse().ok()),
             "--check" => check = args.next(),
             "--tolerance" => tol = args.next().and_then(|n| n.parse().ok()).unwrap_or(0.2),
             "--server-arg" => server_args.extend(args.next()),
@@ -503,6 +666,39 @@ fn main() {
         }
     };
 
+    if let Some(rate) = open_rate {
+        println!(
+            "{:<10} {:>6} {:>9} {:>9} {:>9} {:>6} {:>8} {:>8} {:>8} {:>9} {:>9}   (open loop; latency from the due time, in microseconds)",
+            "scenario", "conns", "target/s", "sent/s", "done", "errors", "p50", "p99", "p999", "max", "behind ms"
+        );
+        for sc in [Scenario::Ping, Scenario::ManyKeys] {
+            for &n in &clients {
+                let x = open_loop(&addr, sc, n, rate, secs);
+                println!(
+                    "{:<10} {:>6} {:>9.0} {:>9.0} {:>9} {:>6} {:>8} {:>8} {:>8} {:>9} {:>9.1}",
+                    x.scenario,
+                    x.conns,
+                    x.target,
+                    x.sent,
+                    x.done,
+                    x.errors,
+                    x.p50,
+                    x.p99,
+                    x.p999,
+                    x.max,
+                    x.behind_ms
+                );
+            }
+        }
+        for mut c in child {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        if let Some(d) = data_dir {
+            let _ = std::fs::remove_dir_all(d);
+        }
+        return;
+    }
     println!(
         "{:<10} {:>7}  {:<14} {:>9} {:>10} {:>8} {:>8} {:>8} {:>9}   (latencies in microseconds)",
         "scenario", "clients", "op", "count", "ops/s", "p50", "p99", "p999", "max"
