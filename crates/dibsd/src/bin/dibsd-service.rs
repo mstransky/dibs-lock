@@ -166,7 +166,8 @@ mod win {
         )
         .map_err(|e| format!("service manager (run as Administrator): {e}"))?;
         let s = m
-            .create_service(&info, ServiceAccess::CHANGE_CONFIG)
+            // Restart actions need START as well as CHANGE_CONFIG.
+            .create_service(&info, ServiceAccess::CHANGE_CONFIG | ServiceAccess::START)
             .map_err(|e| format!("create service: {e}"))?;
         let _ = s.set_description(
             "Dibs: who owns a record right now, who is waiting, and in what order.",

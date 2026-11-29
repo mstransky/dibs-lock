@@ -78,7 +78,13 @@ try {
     Stop-Service $name -ErrorAction SilentlyContinue
     & $svc uninstall --name $name
     Check "uninstall" ($LASTEXITCODE -eq 0)
-    Check "service is gone" ($null -eq (Get-Service $name -ErrorAction SilentlyContinue))
+    # A deleted service can linger as "marked for deletion" for a moment while handles close.
+    $gone = $false
+    for ($i = 0; $i -lt 10 -and -not $gone; $i++) {
+        $gone = $null -eq (Get-Service $name -ErrorAction SilentlyContinue)
+        if (-not $gone) { Start-Sleep -Milliseconds 500 }
+    }
+    Check "service is gone" $gone
 } catch {
     Write-Host "  FAIL  $($_.Exception.Message)"; $fails += $_.Exception.Message
 } finally {
@@ -90,4 +96,4 @@ try {
 }
 Write-Host ""
 if (Test-Path $log) { Write-Host "--- service log ---"; Get-Content $log | Select-Object -Last 15 }
-if ($fails.Count -eq 0) { Write-Host "PASS" } else { Write-Host "FAIL ($($fails.Count)); the service log is $log"; exit 1 }
+if ($fails.Count -eq 0) { Write-Host "PASS" } else { Write-Host "FAIL ($($fails.Count)): $($fails -join '; '); the service log is $log"; exit 1 }
