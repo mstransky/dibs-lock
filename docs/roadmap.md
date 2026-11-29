@@ -577,8 +577,10 @@ linearizable reads, simultaneous-owner check in the 20-way test (see M3).
   extending the lease fails at seed 0). *Urgency and cut-in ✅:* the model also covers high-urgency acquires (ahead of normal waiters, in arrival order) and
   short work cutting in while the key's budget lasts (spent by the cut-in owner's time held, reset when the first waiter is
   served or the line empties), including the position in every `queued` reply (two more test runs; a model with cut-in
-  switched off, or one that never spends the budget, fails at seed 0). *Still open:* delegation, viewers, aging and
-  policies in the model.
+  switched off, or one that never spends the budget, fails at seed 0). *Aging and policies ✅:* waiters that age to high urgency (live, and the flag a tick or a
+  policy change sets, which stays if the limit is raised) and a `k/` policy for the cut-in cap and the age limit coming
+  and going (a model without live aging, with policies ignored, or without the kept flag each fail). *Still open:*
+  delegation and viewers in the model.
 
 **Security**
 - Auth on connect (the v1 item in protocol.md): token or mTLS, per-actor

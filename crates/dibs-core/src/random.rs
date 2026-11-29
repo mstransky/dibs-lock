@@ -47,6 +47,8 @@ struct Run {
     urgent: bool,
     /// With `fifo`: some acquires are short work, which may cut in under the budget.
     cut_in: bool,
+    /// With `fifo`: waiters age to high urgency and prefix policies come and go.
+    aging: bool,
     now: Millis,
     seen: Vec<Token>,
 }
@@ -84,6 +86,15 @@ impl Run {
         let key = self.key();
         let window_ms = 50 + self.rng.below(1_500);
         if self.fifo {
+            if self.aging && self.rng.chance(4) {
+                return Command::SetPolicy {
+                    prefix: "k/".into(),
+                    policy: self.rng.chance(70).then(|| Policy {
+                        cutin_cap_ms: self.rng.chance(60).then(|| self.rng.below(3_000)),
+                        age_to_high_ms: self.rng.chance(80).then(|| self.rng.below(3_000)),
+                    }),
+                };
+            }
             return match self.rng.below(10) {
                 0..=4 => Command::Acquire {
                     key,
@@ -191,6 +202,8 @@ impl Run {
 /// line of every key after every command.
 #[derive(Default)]
 struct Model {
+    /// The one policy the generator installs, on the prefix `k/`: (cut-in cap, age limit).
+    policy: Option<(Option<Millis>, Option<Millis>)>,
     next_token: Token,
     keys: HashMap<String, ModelKey>,
 }
@@ -207,6 +220,8 @@ struct ModelKey {
 struct ModelClaim {
     token: Token,
     high: bool,
+    /// Flagged as aged to high urgency at a tick or a policy change (the flag stays if the age limit is raised).
+    aged: bool,
     short: bool,
     /// Granted by cutting in; and when the current grant began.
     cut_in: bool,
@@ -216,19 +231,49 @@ struct ModelClaim {
     expires: Millis,
 }
 
+/// The limits that apply to one key at one moment.
+#[derive(Clone, Copy)]
+struct Lim {
+    cap: Millis,
+    age: Millis,
+    now: Millis,
+}
+
 impl ModelKey {
-    /// Where a waiter stands: high urgency first; within a level the short waiters first while the cut-in budget
+    fn high(w: &ModelClaim, l: Lim) -> bool {
+        w.high || w.aged || (l.age > 0 && l.now - w.since >= l.age)
+    }
+
+    /// Where a waiter stands: high (or aged) first; within a level the short waiters first while the cut-in budget
     /// lasts; then arrival order (the line itself is in arrival order).
-    fn position(&self, token: Token, cap: Millis) -> Option<usize> {
-        let budget = self.spent < cap;
+    fn position(&self, token: Token, l: Lim) -> Option<usize> {
+        let budget = self.spent < l.cap;
         let mut order: Vec<&ModelClaim> = self.line.iter().collect();
-        order.sort_by_key(|w| (!w.high, !(budget && w.short)));
+        order.sort_by_key(|w| (!Self::high(w, l), !(budget && w.short)));
         order.iter().position(|w| w.token == token)
+    }
+
+    fn mark_aged(&mut self, l: Lim) {
+        if l.age > 0 {
+            for w in &mut self.line {
+                w.aged |= l.now - w.since >= l.age;
+            }
+        }
     }
 }
 
 impl Model {
-    fn end(&mut self, key: &str, token: Token, now: Millis, cap: Millis) -> bool {
+    fn lim(&self, key: &str, now: Millis, config: &Config) -> Lim {
+        let p = self.policy.filter(|_| key.starts_with("k/"));
+        Lim {
+            cap: p.and_then(|p| p.0).unwrap_or(config.cutin_cap_ms),
+            age: p.and_then(|p| p.1).unwrap_or(config.age_to_high_ms),
+            now,
+        }
+    }
+
+    fn end(&mut self, key: &str, token: Token, l: Lim) -> bool {
+        let now = l.now;
         let Some(k) = self.keys.get_mut(key) else {
             return false;
         };
@@ -243,12 +288,12 @@ impl Model {
             }
             // The next owner: within the top urgency level the first short waiter while the budget lasts, else the
             // first of the level.
-            let top = k.line.iter().any(|w| w.high);
+            let top = k.line.iter().any(|w| ModelKey::high(w, l));
             let level: Vec<usize> = (0..k.line.len())
-                .filter(|&i| k.line[i].high == top)
+                .filter(|&i| ModelKey::high(&k.line[i], l) == top)
                 .collect();
             let head = level[0];
-            let cut = if k.spent < cap {
+            let cut = if k.spent < l.cap {
                 level.iter().copied().find(|&i| k.line[i].short)
             } else {
                 None
@@ -275,7 +320,7 @@ impl Model {
     }
 
     fn apply(&mut self, cmd: &Command, now: Millis, config: &Config) -> Reply {
-        let (max_queue, cap) = (config.max_queue, config.cutin_cap_ms);
+        let max_queue = config.max_queue;
         match cmd {
             Command::Acquire {
                 key,
@@ -285,6 +330,7 @@ impl Model {
                 class,
                 ..
             } => {
+                let lim = self.lim(key, now, config);
                 let k = self.keys.entry(key.clone()).or_default();
                 if let Some(o) = k.owner.as_mut().filter(|o| o.actor == actor.id) {
                     o.expires = now + o.window;
@@ -296,12 +342,13 @@ impl Model {
                 if let Some(w) = k.line.iter().find(|c| c.actor == actor.id) {
                     return Reply::Queued {
                         token: w.token,
-                        position: k.position(w.token, cap).unwrap() + 1,
+                        position: k.position(w.token, lim).unwrap() + 1,
                     };
                 }
                 let claim = |token| ModelClaim {
                     token,
                     high: *urgency == Urgency::High,
+                    aged: false,
                     short: *class == WorkClass::Short,
                     cut_in: false,
                     since: now,
@@ -328,13 +375,14 @@ impl Model {
                 k.line.push(claim(self.next_token));
                 Reply::Queued {
                     token: self.next_token,
-                    position: k.position(self.next_token, cap).unwrap() + 1,
+                    position: k.position(self.next_token, lim).unwrap() + 1,
                 }
             }
             Command::Renew { key, token } => {
                 let unknown = Reply::Error {
                     code: ErrorCode::UnknownToken,
                 };
+                let lim = self.lim(key, now, config);
                 let Some(k) = self.keys.get_mut(key) else {
                     return unknown;
                 };
@@ -345,7 +393,7 @@ impl Model {
                         expires_at: o.expires,
                     };
                 }
-                match k.position(*token, cap) {
+                match k.position(*token, lim) {
                     Some(i) => Reply::Queued {
                         token: *token,
                         position: i + 1,
@@ -354,11 +402,11 @@ impl Model {
                 }
             }
             Command::Release { key, token, .. } => {
-                self.end(key, *token, now, cap);
+                self.end(key, *token, self.lim(key, now, config));
                 Reply::Ok
             }
             Command::Leave { key, token } => {
-                if self.end(key, *token, now, cap) {
+                if self.end(key, *token, self.lim(key, now, config)) {
                     Reply::Ok
                 } else {
                     Reply::Error {
@@ -378,7 +426,24 @@ impl Model {
                     })
                     .collect();
                 for (k, t) in lapsed {
-                    self.end(&k, t, now, cap);
+                    let l = self.lim(&k, now, config);
+                    self.end(&k, t, l);
+                }
+                // Then the waiters that have been waiting long enough are flagged.
+                let names: Vec<String> = self.keys.keys().cloned().collect();
+                for k in names {
+                    let l = self.lim(&k, now, config);
+                    self.keys.get_mut(&k).unwrap().mark_aged(l);
+                }
+                Reply::Ok
+            }
+            Command::SetPolicy { prefix, policy } => {
+                assert_eq!(prefix, "k/");
+                self.policy = policy.as_ref().map(|p| (p.cutin_cap_ms, p.age_to_high_ms));
+                let names: Vec<String> = self.keys.keys().cloned().collect();
+                for k in names.into_iter().filter(|k| k.starts_with("k/")) {
+                    let l = self.lim(&k, now, config);
+                    self.keys.get_mut(&k).unwrap().mark_aged(l);
                 }
                 Reply::Ok
             }
@@ -397,27 +462,28 @@ fn live_tokens(r: &Record) -> Vec<Token> {
         .collect()
 }
 
-fn config(fifo: bool) -> Config {
+fn config(fifo: bool, aging: bool) -> Config {
     Config {
         max_queue: 4,
         cutin_cap_ms: 1_000,
-        age_to_high_ms: if fifo { 0 } else { 2_000 },
+        age_to_high_ms: if fifo && !aging { 0 } else { 2_000 },
         outcome_ttl_ms: 5_000,
         change_log_ttl_ms: 5_000,
         ..Config::default()
     }
 }
 
-fn check_seed(seed: u64, fifo: bool, urgent: bool, cut_in: bool, steps: usize) {
+fn check_seed(seed: u64, fifo: bool, urgent: bool, cut_in: bool, aging: bool, steps: usize) {
     let mut run = Run {
         rng: Rng(seed),
         fifo,
         urgent,
         cut_in,
+        aging,
         now: 0,
         seen: Vec::new(),
     };
-    let mut e = Engine::new(config(fifo));
+    let mut e = Engine::new(config(fifo, aging));
     let mut twin = e.clone();
     let mut model = Model::default();
     let mut ended: HashSet<Token> = HashSet::new();
@@ -425,7 +491,7 @@ fn check_seed(seed: u64, fifo: bool, urgent: bool, cut_in: bool, steps: usize) {
     let mut last_grant: HashMap<String, Token> = HashMap::new();
     for step in 0..steps {
         let at = |what: &str| {
-            format!("seed {seed} fifo={fifo} urgent={urgent} cut_in={cut_in} step {step}: {what}")
+            format!("seed {seed} fifo={fifo} urgent={urgent} cut_in={cut_in} aging={aging} step {step}: {what}")
         };
         run.now += if run.rng.chance(30) {
             0
@@ -506,7 +572,7 @@ fn check_seed(seed: u64, fifo: bool, urgent: bool, cut_in: bool, steps: usize) {
                 Event::Ended { token, .. } | Event::ViewerLeft { token, .. } => {
                     ended.insert(*token);
                 }
-                Event::Granted { key, token, .. } if fifo && !urgent && !cut_in => {
+                Event::Granted { key, token, .. } if fifo && !urgent && !cut_in && !aging => {
                     let prev = last_grant.insert(key.clone(), *token).unwrap_or(0);
                     assert!(
                         *token > prev,
@@ -561,35 +627,43 @@ fn check_seed(seed: u64, fifo: bool, urgent: bool, cut_in: bool, steps: usize) {
     assert_eq!(
         serde_json::to_value(&e).unwrap(),
         serde_json::to_value(&twin).unwrap(),
-        "seed {seed} fifo={fifo} urgent={urgent} cut_in={cut_in}: the engines ended in different states"
+        "seed {seed} fifo={fifo} urgent={urgent} cut_in={cut_in} aging={aging}: the engines ended in different states"
     );
 }
 
 #[test]
 fn random_sequences_keep_the_rules() {
     for seed in 0..100 {
-        check_seed(seed, false, false, false, 600);
+        check_seed(seed, false, false, false, false, 600);
     }
 }
 
 #[test]
 fn random_sequences_without_cut_in_grant_in_arrival_order() {
     for seed in 0..100 {
-        check_seed(seed, true, false, false, 600);
+        check_seed(seed, true, false, false, false, 600);
     }
 }
 
 #[test]
 fn random_sequences_with_urgent_waiters_follow_the_model() {
     for seed in 0..100 {
-        check_seed(seed, true, true, false, 600);
+        check_seed(seed, true, true, false, false, 600);
     }
 }
 
 #[test]
 fn random_sequences_with_cut_in_follow_the_model() {
     for seed in 0..100 {
-        check_seed(seed, true, false, true, 600);
-        check_seed(seed, true, true, true, 600);
+        check_seed(seed, true, false, true, false, 600);
+        check_seed(seed, true, true, true, false, 600);
+    }
+}
+
+#[test]
+fn random_sequences_with_aging_and_policies_follow_the_model() {
+    for seed in 0..100 {
+        check_seed(seed, true, false, false, true, 600);
+        check_seed(seed, true, true, true, true, 600);
     }
 }
