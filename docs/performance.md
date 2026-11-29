@@ -282,6 +282,11 @@ connected in the same instant. `dibsd` now listens with a queue of 4,096 (the ke
 4,096 on the test hosts); the same run then connected all 2,000 with no overflow. Startup only, so the request path is
 unchanged. The load generator also needs `ulimit -n` raised, as does `dibsd` (the systemd unit sets 65,536).
 
+**Soak, one hour (a start on the multi-day run).** `dibs-soak` with a three-node cluster on one cax11 (partitions,
+slow disks, a node killed every 60 s and down 5 s, 16 workers, 50 keys): 2.2 million cycles, 55 kills, 2,104
+reconnects, no violation. Each node held about 90 MB RSS from the first sample to the last (no growth), used 7-10% of a
+core, and its data directory stayed between 0.2 and 2 MB.
+
 Not done in this round: the open-loop test is a Python generator that holds about 2,000 requests/s, so there is no
 open-loop figure at a higher rate; a follow-up needs a faster generator.
 
