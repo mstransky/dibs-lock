@@ -128,7 +128,7 @@
     <a href="#events">9 Events and presence</a>
     <a href="#ha">10 High availability</a>
     <a href="#cli">11 The dibs CLI</a>
-    <a href="#proscons">12 Pros and cons</a>
+    <a href="#proscons">12 Pros, cons and performance</a>
     <a href="#state">13 Where the work stands</a>
   </nav>
 </header>
@@ -141,7 +141,7 @@
     <div class="tile"><h4>One line</h4><p>Governing an endpoint is one line: <code>dibs.guard("note/:id")</code> in TypeScript, <code>.WithDibs("note/{id}")</code> in .NET, <code>@dibs.held(...)</code> in Python, <code>dibs.guard(...)</code> in Java.</p></div>
     <div class="tile"><h4>About 0.06 to 0.3 ms</h4><p>Per call on one node or a fast cluster, measured over loopback. Waiting in line is not overhead: it is the holder's time, and Dibs makes it visible and fair.</p></div>
   </div>
-  <p>The durable (stored on disk) three-node default is slower, about 5 ms per write. A record with hundreds of waiters can be slower, see the <a href="#speed">measured performance</a> in section 12.</p>
+  <p>The durable (stored on disk) three-node default is slower, about 2-3 ms per write on real servers (5 ms on the laptop's SSD). A record with hundreds of waiters can be slower, see the <a href="#speed">measured performance</a> in section 12.</p>
 </section>
 
 <!-- ============================================================ 1 -->
@@ -608,6 +608,15 @@
 ← {"id":2,"result":"queued","token":8,"position":1}
 
 ← {"event":"granted","seq":3,"key":"title/42","token":8,"expires_at":...}   ← pushed later</pre>
+
+  <p><b>One item or a group.</b> A claim is always on one key, such as <code>title/42</code>. Everything that reads or sets rules can also take a group of items in one message. A list page showing 50 titles asks who has what with one request, and idle titles are simply left out of the reply:</p>
+  <pre>→ {"id":3,"op":"status_many","keys":["title/41","title/42","title/43"]}
+← {"id":3,"result":"status_many","records":{"title/42":{"owner":{"token":7,...},"queue":[{"token":8,...}],"viewers":[]}}}
+                                    ← title/41 and title/43 are idle, so they are not listed</pre>
+  <p>A rule can cover a whole group by key prefix. This one makes every <code>title/…</code> key promote a waiting person to high urgency after 60 s, whatever the server default is (the longest matching prefix wins):</p>
+  <pre>→ {"id":4,"op":"set_policy","prefix":"title/","policy":{"age_to_high_ms":60000}}
+← {"id":4,"result":"ok"}</pre>
+  <p>Claiming is deliberately one key at a time: a person edits one title. If a task needs several records, claim the one that owns the others (the aggregate root) rather than a list.</p>
 </section>
 
 <!-- ============================================================ 6 -->
@@ -925,8 +934,8 @@ title/42: held by alice (human), token 7, lease ends in 24s
 
 <!-- ============================================================ 12 -->
 <section id="proscons">
-  <h2><span class="num">12</span>Pros and cons of using Dibs</h2>
-  <p class="sub">Honest trade-offs, so you can decide whether a record is worth governing.</p>
+  <h2><span class="num">12</span>Pros, cons and performance of using Dibs</h2>
+  <p class="sub">Honest trade-offs and measured numbers, so you can decide whether a record is worth governing.</p>
 
   <h3 id="speed">Speed: what one hold costs</h3>
   <p><b>Measured on:</b> a laptop with an Intel Core i7-1185G7 (4 cores, 8 threads, 3.0 GHz), 32 GB RAM and a 1 TB Samsung NVMe SSD, running Windows 11, with the server and the load generator on the same machine (loopback). Numbers from a server in a data centre will differ; the disk flush in particular depends on the drive.</p>
@@ -940,7 +949,43 @@ title/42: held by alice (human), token 7, lease ends in 24s
   <ul>
     <li><b>Time spent waiting in line is not overhead.</b> If someone holds the record for 40 s, the next person waits for that, with or without Dibs. Dibs just makes the wait visible and fair.</li>
     <li><b>A very hot record gets slower as more people queue on it.</b> With 200 waiters on one key, hand-offs drop to about 80 a second (each one tells every waiter their new place); a cap on the queue list is planned. Most records are not like this.</li>
-    <li><b>A real network adds its round trip</b> to every call; these numbers are loopback.</li>
+    <li><b>A real network adds its round trip</b> to every call; the laptop numbers above are loopback. The next block is on real servers.</li>
+  </ul>
+
+  <h3 id="speed-real">Speed on real servers (Hetzner Cloud)</h3>
+  <p><b>Measured on:</b> three <code>dibsd</code> nodes on Hetzner Cloud (type CPX22: 2 AMD vCPU, 4 GB RAM, local SSD, Ubuntu 24.04) in one data centre (Falkenstein) on a private network, plus a fourth server (CPX32, 4 vCPU) running <code>dibs-bench</code>. The network round trip between servers averaged 1.3 ms. Measured on 2026-11-29; the servers were deleted afterwards. Run to run and server to server the numbers vary by about 30%.</p>
+  <table>
+    <tr><th>Three nodes</th><th>Clients</th><th>Acquire-and-release cycles / s</th><th>One call (p50)</th></tr>
+    <tr><td rowspan="3"><b>Durable (default)</b>, many keys</td><td>1</td><td>150-220</td><td>2.3-3.2 ms</td></tr>
+    <tr><td>20</td><td>1,900-2,700</td><td>3.5-5.3 ms</td></tr>
+    <tr><td>200</td><td>12,000-14,500</td><td>6.6-7.9 ms</td></tr>
+    <tr><td rowspan="3"><b><code>--no-flush</code></b>, many keys</td><td>1</td><td>980</td><td>0.5 ms</td></tr>
+    <tr><td>20</td><td>12,300</td><td>0.8 ms</td></tr>
+    <tr><td>200</td><td>22,600</td><td>4.2 ms</td></tr>
+    <tr><td><b>One hot key</b>, 20-200 waiting</td><td>20-200</td><td>140-190 durable, 670-720 <code>--no-flush</code></td><td>a hand-off is three round trips; the wait is the other holders' time</td></tr>
+    <tr><td><b>Reads</b> (<code>ping</code> to the leader)</td><td>200</td><td>about 118,000 requests / s</td><td>1.5 ms</td></tr>
+  </table>
+  <p><b>What Dibs itself uses</b> (per node, percent of one CPU core, while the load above ran):</p>
+  <table>
+    <tr><th>Resource</th><th>Idle</th><th>Under load</th></tr>
+    <tr><td>CPU, leader</td><td>1%</td><td>60% on average, peaks of about 180% on pure reads (durable); 106% on average with <code>--no-flush</code></td></tr>
+    <tr><td>CPU, follower</td><td>1%</td><td>11-29% on average (about a fifth of the leader)</td></tr>
+    <tr><td>Memory</td><td>31 MB</td><td>37-41 MB with a few thousand claims in flight</td></tr>
+    <tr><td>Disk writes</td><td>21 KB/s</td><td>2-3 MB/s on average (17 MB/s peaks) while writing about 12,000 cycles/s; the data directory stays near 1 MB</td></tr>
+  </table>
+  <p><b>Memory and disk grow with the claims held at once</b> (leader; the followers are within 5%):</p>
+  <table>
+    <tr><th>Claims held</th><th>Memory (RSS)</th><th>Memory peak while a snapshot is written</th><th>Data on disk</th></tr>
+    <tr><td>20,000</td><td>65 MB</td><td>70 MB</td><td>7 MB</td></tr>
+    <tr><td>120,000</td><td>202 MB</td><td>269 MB</td><td>36 MB</td></tr>
+    <tr><td>320,000</td><td>386 MB</td><td>570 MB</td><td>95 MB</td></tr>
+    <tr><td>820,000</td><td>590 MB</td><td>903 MB</td><td>158 MB</td></tr>
+    <tr><td>1,300,000</td><td>1.46 GB</td><td>2.2 GB</td><td>382 MB</td></tr>
+  </table>
+  <ul>
+    <li><b>About 0.5-0.7 KB of memory per held claim</b>, and about 0.2-0.3 KB on disk. Plan the peak at 1.5 times the steady figure.</li>
+    <li><b>A big state used to stall the leader.</b> The first run saw an 814 ms pause at 500,000 claims (longer than the election timeout, so a write got <code>not_leader</code>). The cause was found and fixed the same day (the snapshot was written while holding the state lock). With 1.3 million claims held and writes arriving the worst pause is 172 ms and the leader stayed leader.</li>
+    <li>Not measured yet: killing the leader under load on real servers, one node on its own, and 2,000 clients on real servers.</li>
   </ul>
 
   <div class="grid">
@@ -953,7 +998,7 @@ title/42: held by alice (human), token 7, lease ends in 24s
         <li><b>Your data stays safe.</b> The version check still guards every write, so a Dibs mistake, outage or bypass costs a retry, never corrupt data.</li>
         <li><b>Forgiving.</b> Leases, ack timeouts and skipping mean away users and crashed programs never block the line, and drafts are kept.</li>
         <li><b>One line of code.</b> Governing an endpoint is one line (<code>dibs.guard("note/:id")</code> in TypeScript, <code>.WithDibs("note/{id}")</code> in .NET), <code>@dibs.held(...)</code> in Python and <code>dibs.guard(...)</code> in Java. No schema in your database, no keys to create.</li>
-        <li><b>Fast.</b> On one node an acquire or release answers in about 0.06 ms (measured, loopback). A three-node cluster that waits for the disk before it replies takes about 5 ms per write; <code>--no-flush</code> makes that about 0.3 ms. Waiting in a queue takes as long as the holder keeps the record. See <code>docs/performance.md</code>.</li>
+        <li><b>Fast and small.</b> On one node an acquire or release answers in about 0.06 ms (laptop, loopback). On three real servers a write that waits for the disk takes 2-3 ms and reaches 12,000-14,500 cycles a second; <code>--no-flush</code> takes 0.5 ms and reaches 22,600. An idle node uses 31 MB and 1% of a core. Waiting in a queue takes as long as the holder keeps the record. See <code>docs/performance.md</code>.</li>
         <li><b>Highly available.</b> Three nodes survive one failure; the leader can be killed under load and a new one serves in about 1.5 s.</li>
         <li><b>Easy to inspect.</b> <code>dibs status</code>, <code>dibs watch</code>, resumable events and an outcome lookup for lost replies.</li>
       </ul>
@@ -968,7 +1013,7 @@ title/42: held by alice (human), token 7, lease ends in 24s
         <li><b>Only guards callers that use it.</b> A script that ignores Dibs is not stopped, only caught by the version check.</li>
         <li><b>Needs a good key.</b> Too coarse and people queue needlessly; too fine and related edits collide anyway. Pick the aggregate root.</li>
         <li><b>State is in memory.</b> A lone node can lose up to one snapshot interval on a crash (clients re-acquire). Cluster mode costs fsync latency, or accepts a small risk with <code>--no-flush</code>.</li>
-        <li><b>Young.</b> No authentication or TLS yet, no benchmarks, and only the .NET SDK so far.</li>
+        <li><b>Young.</b> Never released or run in production yet, and a large state costs memory (about 0.7 KB per held claim, peak 1.5 times that) and a short pause at each snapshot.</li>
       </ul>
     </div>
   </div>
@@ -1002,23 +1047,24 @@ title/42: held by alice (human), token 7, lease ends in 24s
 <!-- ============================================================ 13 -->
 <section id="state">
   <h2><span class="num">13</span>Where the work stands</h2>
-  <p class="sub">A snapshot of <code>docs/roadmap.md</code>, which wins if they disagree. Written 2026-11-21.</p>
+  <p class="sub">A snapshot of <code>docs/roadmap.md</code>, which wins if they disagree. Written 2026-11-29.</p>
 
   <table>
     <tr><th>Milestone</th><th>Status</th><th>What exists</th></tr>
     <tr><td>M1 Core + single node</td><td><span class="pill owner">done</span></td><td>State machine, TCP/NDJSON server, snapshots.</td></tr>
-    <tr><td>M1.5 State-machine extensions</td><td><span class="pill owner">done</span></td><td>Resumable <code>watch</code>, observers, urgency and aging (ADR 0006), <code>status_many</code>.</td></tr>
-    <tr><td>M2 Agent-ready adoption</td><td><span class="pill owner">done</span></td><td>Conformance fixtures and Rust runner, <code>dibs</code> CLI 0.2.1, <code>dibsd --dev</code>, <code>integrate.md</code> + skill + <code>llms.txt</code> (checked with a fresh agent), UTCP manual (ADR 0007).</td></tr>
-    <tr><td>M3 High availability (Raft)</td><td><span class="pill owner">mostly done</span></td><td>Raft cluster, fsync'd journal with compaction, leader routing, consistent reads, HA fixtures, fail-closed failover, Jepsen-style test. <b>Open:</b> streaming a large snapshot to a far-behind follower; dynamic membership.</td></tr>
-    <tr><td>M4 SDKs</td><td><span class="pill wait">in progress</span></td><td>.NET client (<code>dibs-lock</code>: hold, observe, reconnect and resume) and the <code>hello-dibs</code> demo. <b>Open:</b> EF Core interceptor, web middleware, test-server package, Java, TypeScript, Python, SDK conformance runners, SDKs following <code>not_leader</code>.</td></tr>
-    <tr><td>M5 Operate</td><td><span class="pill bad">not started</span></td><td>Metrics and health endpoints, benchmarks, release builds and CI, Windows service, container image.</td></tr>
-    <tr><td>M6 Hardening</td><td><span class="pill bad">not started</span></td><td>Performance baselines, stress and chaos, authentication and TLS, threat model.</td></tr>
+    <tr><td>M1.5 State-machine extensions</td><td><span class="pill owner">done</span></td><td>Resumable <code>watch</code>, observers, urgency and aging (ADR 0006), <code>status_many</code>, cut-in budget and prefix policies.</td></tr>
+    <tr><td>M2 Agent-ready adoption</td><td><span class="pill owner">done</span></td><td>Conformance fixtures and Rust runner, <code>dibs</code> CLI, <code>dibsd --dev</code>, <code>integrate.md</code> + skill + <code>llms.txt</code> (checked with a fresh agent), UTCP manual (ADR 0007).</td></tr>
+    <tr><td>M3 High availability (Raft)</td><td><span class="pill owner">done</span></td><td>Raft cluster, fsync'd journal with compaction, leader routing, consistent reads, HA fixtures, fail-closed failover, Jepsen-style test (also with snapshots and restarts), a large snapshot sent to a far-behind follower in chunks. <b>Open:</b> dynamic membership; the receiver of a snapshot still holds all of it in memory.</td></tr>
+    <tr><td>M4 SDKs</td><td><span class="pill wait">mostly done</span></td><td>Clients for .NET, Java, TypeScript and Python (hold with auto-renew, queue, observe with resume, status, one-line guards), EF Core interceptor, web middleware, test-server packages, each tested against a real <code>dibsd</code>. <b>Open:</b> publishing to the registries (written, never run). Shared conformance runners per SDK were decided against.</td></tr>
+    <tr><td>M4.5 Easy adoption</td><td><span class="pill wait">mostly done</span></td><td>One-line guards, <code>dibs lint</code>, the agent kit, a 3.6 MB container image that is built and checked. <b>Open:</b> a published image and prebuilt binaries (they wait for the first release tag).</td></tr>
+    <tr><td>M5 Operate</td><td><span class="pill wait">mostly done</span></td><td>Health, readiness, metrics and a debug listing, audit log, Grafana dashboard and alert rules, systemd unit, single-node Helm chart, Dockerfile, release builds on CI. <b>Open:</b> Windows Service mode, Windows and arm64 release builds, a few more metrics (cluster snapshot age, time spent failing closed). The Helm chart, systemd unit and release jobs have not run on a real cluster or tag yet.</td></tr>
+    <tr><td>M6 Hardening</td><td><span class="pill wait">in progress</span></td><td>Performance baselines on a laptop and on three real servers, a regression gate, 2,000-client run, pause fixes (tick, snapshot clone, snapshot lock), authentication, TLS with certificate reload, connection cap and rate limit, fuzz targets, a reply model checked against the engine, Jepsen-style runs. <b>Open:</b> a days-long chaos run, an external security review, killing the leader under load on real servers, and the scheduled CI jobs (bench, audit, fuzz, soak) have not run yet.</td></tr>
   </table>
 
   <div class="grid">
-    <div class="tile"><h4>Safe to try today</h4><p>A single node or a three-node cluster, from the CLI or the .NET client. <code>docs/manual-testing.md</code> walks through the behaviours on this page by hand.</p></div>
-    <div class="tile"><h4>Not ready for production</h4><p>No authentication or TLS, no metrics, no benchmarks, and the peer port is unauthenticated. Those are M5 and M6.</p></div>
-    <div class="tile"><h4>Before going public</h4><p>Final registry names (<code>dibs</code> is taken), CONTRIBUTING, code of conduct and CI.</p></div>
+    <div class="tile"><h4>Safe to try today</h4><p>A single node or a three-node cluster, from the CLI or any of the four SDKs, with authentication and TLS. <code>docs/manual-testing.md</code> walks through the behaviours on this page by hand.</p></div>
+    <div class="tile"><h4>Not ready for production</h4><p>Never run in production, no external security review yet, no days-long run, and nothing is published to a registry. A very large state (hundreds of thousands of claims) costs memory and a short pause at each snapshot.</p></div>
+    <div class="tile"><h4>Before going public</h4><p>Final registry names (<code>dibs</code> is taken), the first release tag, CONTRIBUTING, code of conduct and the publish jobs.</p></div>
   </div>
 </section>
 
