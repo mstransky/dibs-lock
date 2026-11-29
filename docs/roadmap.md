@@ -45,7 +45,7 @@ Things the agents cannot do: they need an account, a credential, a runner, or a 
   Plan: the GitLab Package Registry (NuGet, npm, PyPI, Maven), a tag-triggered CI job that publishes with `CI_JOB_TOKEN`,
   and a read-only deploy token for anyone who installs. Needs from you: the GitLab host and the group path (the npm
   scope and the Maven `groupId` follow from it). Public registries (NuGet, npm, PyPI, Maven Central) wait until people use it.
-- [ ] A release page for the prebuilt binaries. The tag pipeline now builds Linux x86_64 and aarch64 (static) and pushes the `dibs` image to the registry (`container-image`, kaniko; written, first run on the next tag). The image is x86_64 only; Windows is not in CI yet.
+- [ ] A release page for the prebuilt binaries. The tag pipeline now builds Linux x86_64 and aarch64 (static) and pushes the `dibs` image to the registry (`container-image`, kaniko; written, first run on the next tag). The image is now one tag for amd64 and arm64 (a kaniko run per platform, then `manifest-tool`; the Dockerfile has no RUN step so arm64 needs no emulation), and a tag also builds the Windows binaries into a zip and runs the service smoke test on GitLab's Windows runner (`release-windows`), plus a manual `rust-arm64` test job. All written, none run yet: the first tag is the test.
 - [ ] Pipeline schedules in GitLab for the `bench`, `audit` and `fuzz` jobs; they have never run. Look at the first
   pipeline of the current commit, the Windows job in particular (it is allowed to fail until you have seen it pass).
 

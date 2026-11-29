@@ -13,10 +13,12 @@ container.
 | `x86_64-pc-windows-msvc` | Windows Server 2019+ |
 
 `.gitlab-ci.yml` builds the Linux x86_64 and aarch64 musl binaries on every tag (aarch64 cross-built with zig and
-checked once under emulation: `dibs ping` answers) and publishes the container image (`Dockerfile.release`, x86_64)
-to the project's registry. The Windows build is not in CI yet. Every push runs fmt, clippy (`-D warnings`),
+checked once under emulation: `dibs ping` answers) and publishes the container image (`Dockerfile.release`) to the
+project's registry for both platforms, as one tag that points at an amd64 and an arm64 image (each is built by kaniko
+from its own binaries, with no RUN step, so the arm64 one needs no emulation). A tag also builds the Windows binaries
+(`dibsd`, `dibs`, `dibsd-service`) into one zip on GitLab's Windows runner and runs the service smoke test there. Every push runs fmt, clippy (`-D warnings`),
 the tests and the conformance scenarios on Linux (Rust 1.88, the minimum
-`openraft` needs) and the same tests on Windows (allowed to fail until the first
+`openraft` needs) and, started by hand, the same tests on Windows and on 64-bit ARM (both allowed to fail until the first
 pipeline shows the runner setup works). A schedule adds the benchmark and
 `cargo audit`. The pipeline has not run on a real runner yet.
 

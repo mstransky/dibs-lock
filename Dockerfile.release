@@ -2,14 +2,18 @@
 # so the image job takes seconds instead of a Rust build.
 #
 #   docker build -f Dockerfile.release -t dibs .      (needs dist/ from the release-linux-musl job)
+#   docker build -f Dockerfile.release --build-arg DIST=dist-arm64 --platform linux/arm64 -t dibs:arm64 .
+#
+# There is no RUN step, so the arm64 image builds on an x86 runner without emulation (/data comes from a file in the
+# context, owned by the unprivileged user).
 
-FROM alpine:3.20 AS data
-RUN mkdir /data
+ARG DIST=dist
 
 FROM scratch
-COPY dist/dibsd /dibsd
-COPY dist/dibs /dibs
-COPY --from=data --chown=65532:65532 /data /data
+ARG DIST
+COPY ${DIST}/dibsd /dibsd
+COPY ${DIST}/dibs /dibs
+COPY --chown=65532:65532 deploy/image/data/ /data/
 ENV PATH=/
 USER 65532:65532
 VOLUME /data

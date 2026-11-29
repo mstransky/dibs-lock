@@ -54,6 +54,19 @@ rust-windows:
     - cargo --version
     - cargo test --locked --all-features
 
+# The same tests on 64-bit ARM (GitLab's arm64 Linux runner), where they were run by hand on Hetzner before. The storm
+# test opens thousands of connections, so the file limit is raised first.
+rust-arm64:
+  stage: test
+  needs: []
+  tags: [saas-linux-medium-arm64]
+  image: rust:1.88
+  allow_failure: true
+  when: manual
+  script:
+    - ulimit -n 65536
+    - cargo test --locked --all-features
+
 .sdk:
   stage: test
   needs: [rust]
@@ -199,8 +212,30 @@ fuzz:
     paths: [fuzz/artifacts/]
     expire_in: 30 days
 
-# Static Linux binaries on tags (the image in the Dockerfile builds the same way). The Windows MSVC build is not here
-# yet: see docs/deploy.md.
+# The Windows MSVC build on tags, on GitLab's Windows runner: dibsd, dibs and the service wrapper in one zip. It also
+# runs the service smoke test (the runner's account is an administrator), so a tag shows the service still installs.
+release-windows:
+  stage: release
+  needs: []
+  tags: [saas-windows-medium-amd64]
+  allow_failure: true
+  rules:
+    - if: $CI_COMMIT_TAG
+  variables:
+    CARGO_HOME: "$CI_PROJECT_DIR\\.cargo"
+  script:
+    - Invoke-WebRequest https://win.rustup.rs/x86_64 -OutFile rustup-init.exe
+    - .\rustup-init.exe -y --default-toolchain 1.88 --profile minimal
+    - $env:PATH = "$env:CARGO_HOME\bin;$env:PATH"
+    - cargo build --release --locked -p dibsd -p dibs-cli
+    - powershell -ExecutionPolicy Bypass -File scripts\windows-service-smoke.ps1
+    - New-Item -ItemType Directory dist-windows
+    - Copy-Item target\release\dibsd.exe, target\release\dibs.exe, target\release\dibsd-service.exe dist-windows\
+    - Compress-Archive -Path dist-windows\* -DestinationPath dibs-windows-x64.zip
+  artifacts:
+    paths: [dibs-windows-x64.zip]
+
+# Static Linux binaries on tags (the image in the Dockerfile builds the same way).
 release-linux-musl:
   image: rust:1.88-alpine
   stage: release
@@ -232,21 +267,44 @@ release-linux-musl-arm64:
   artifacts:
     paths: [dist-arm64/]
 
-# The image (Dockerfile.release) on this project's container registry, tagged with the release and `latest`. Built with
-# kaniko, so the runner needs no Docker socket. amd64 only; an arm64 image is a second run of the same file on dist-arm64.
-container-image:
+# The image (Dockerfile.release) on this project's container registry, one per platform, then one multi-platform
+# tag (the release and `latest`) that points at both. Built with kaniko, so the runner needs no Docker socket; the
+# Dockerfile has no RUN step, so the arm64 one builds on the x86 runner.
+.image:
   image:
     name: gcr.io/kaniko-project/executor:v1.23.2-debug
     entrypoint: [""]
   stage: release
-  needs: [release-linux-musl]
   rules:
     - if: $CI_COMMIT_TAG
-  script:
+  before_script:
     - mkdir -p /kaniko/.docker
     - AUTH=$(printf '%s:%s' "$CI_REGISTRY_USER" "$CI_REGISTRY_PASSWORD" | base64 | tr -d '\n')
     - printf '{"auths":{"%s":{"auth":"%s"}}}' "$CI_REGISTRY" "$AUTH" > /kaniko/.docker/config.json
-    - /kaniko/executor --context "$CI_PROJECT_DIR" --dockerfile Dockerfile.release --destination "$CI_REGISTRY_IMAGE:$CI_COMMIT_TAG" --destination "$CI_REGISTRY_IMAGE:latest"
+
+container-image-amd64:
+  extends: .image
+  needs: [release-linux-musl]
+  script:
+    - /kaniko/executor --context "$CI_PROJECT_DIR" --dockerfile Dockerfile.release --destination "$CI_REGISTRY_IMAGE:$CI_COMMIT_TAG-amd64"
+
+container-image-arm64:
+  extends: .image
+  needs: [release-linux-musl-arm64]
+  script:
+    - /kaniko/executor --context "$CI_PROJECT_DIR" --dockerfile Dockerfile.release --build-arg DIST=dist-arm64 --custom-platform linux/arm64 --destination "$CI_REGISTRY_IMAGE:$CI_COMMIT_TAG-arm64"
+
+container-image:
+  image:
+    name: mplatform/manifest-tool:alpine-v2.1.9
+    entrypoint: [""]
+  stage: release
+  needs: [container-image-amd64, container-image-arm64]
+  rules:
+    - if: $CI_COMMIT_TAG
+  script:
+    - manifest-tool --username "$CI_REGISTRY_USER" --password "$CI_REGISTRY_PASSWORD" push from-args --platforms linux/amd64,linux/arm64 --template "$CI_REGISTRY_IMAGE:$CI_COMMIT_TAG-ARCH" --target "$CI_REGISTRY_IMAGE:$CI_COMMIT_TAG"
+    - manifest-tool --username "$CI_REGISTRY_USER" --password "$CI_REGISTRY_PASSWORD" push from-args --platforms linux/amd64,linux/arm64 --template "$CI_REGISTRY_IMAGE:$CI_COMMIT_TAG-ARCH" --target "$CI_REGISTRY_IMAGE:latest"
 
 # Put the static dibsd into every SDK package directory, so the packing jobs (publishing, later) ship a test server
 # that runs without Rust. One run per platform: linux-x64 and linux-arm64 so far.
