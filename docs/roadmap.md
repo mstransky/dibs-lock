@@ -551,8 +551,9 @@ linearizable reads, simultaneous-owner check in the 20-way test (see M3).
   (2026-11-29):* it used to be every 5,000 entries however big the state was (about 125 MB/s of disk writes at 16k
   claims/s on a 100 MB state). A node now snapshots after the larger of `--snapshot-every` and twice its record count
   (`snapshot_by_size`, Raft's own count is off), so the disk cost per entry stays about constant
-  (`a_larger_state_is_snapshotted_less_often_than_the_count_alone_says`). *Still open:* the receiver of a snapshot
-  buffers all of it in memory, and the clone under the lock is not sharded.
+  (`a_larger_state_is_snapshotted_less_often_than_the_count_alone_says`). *Snapshot clone ✅ (2026-11-29):* the records
+  are 256 shards that a snapshot shares whole, so the clone under the lock is 0.5 ms at 100,000 claims and 13.5 ms at
+  1,000,000 (it was 17.8 and 190). *Still open:* the receiver of a snapshot buffers all of it in memory.
 - Latency and throughput baselines: p50/p99/p999 per op, 1/20/200/2000
   clients, hot key vs many keys, single node and 3 nodes (flush and
   `--no-flush`), loopback and real network. Compare against the 2 s failover

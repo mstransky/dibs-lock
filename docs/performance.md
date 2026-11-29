@@ -113,10 +113,10 @@ Milliseconds, release build.
 
 | keys | tick, before | tick, now | cleanup sweep | `clone` (snapshot start) | serialize (off the lock) | snapshot size |
 |---:|---:|---:|---:|---:|---:|---:|
-| 1,000 | 0.06 | 0.06 | 0.3 | 0.2 | 0.7 | 0.3 MB |
-| 10,000 | 1.0 | 0.00 | 0.9 | 1.0 | 8.5 | 3.2 MB |
-| 100,000 | 20.4 | 0.00 | 16.8 | 17.8 | 90 | 32 MB |
-| 1,000,000 | 225 | 0.00 | 167 | 190 | 830 | 326 MB |
+| 1,000 | 0.06 | 0.06 | 0.3 | 0.0 | 0.5 | 0.3 MB |
+| 10,000 | 1.0 | 0.00 | 0.9 | 0.0 | 5.5 | 3.2 MB |
+| 100,000 | 20.4 | 0.00 | 16.8 | 0.5 | 89 | 32 MB |
+| 1,000,000 | 225 | 0.00 | 167 | 13.5 | 1,049 | 326 MB |
 
 - **The tick walked every record on every tick** (every 50 ms): at 100,000 claims that was 20 ms of each 50 ms with
   the lock held, and at 1,000,000 it could not keep up. Now the engine keeps `next_due`, a lower bound on the next
@@ -128,10 +128,13 @@ Milliseconds, release build.
   emits 130,000 events.
 - **The snapshot's `clone`** held the lock for 35 ms at 100,000 claims (399 ms at 1,000,000), once per snapshot
   interval while the state changed. Records are now held in an `Arc` and a write copies only the record it changes
-  (`Arc::make_mut`), so the clone copies pointers: 17.8 ms and 190 ms. Serializing happens off the lock. What is left
-  is walking the map (a key `String` and a reference count per record, a cache miss each); going lower needs the map
-  split into shards that a snapshot shares whole. Hot path unchanged (`--clients 1,20`: 7,819 and 20,313 cycles/s
-  many-keys, 1,615 hot key, against 6,931, 19,761 and 1,669 before; run to run variation is larger than that). Memory
+  (`Arc::make_mut`), so the clone copied pointers: 17.8 ms and 190 ms. Serializing happens off the lock. What was left
+  was walking the map (a key `String` and a reference count per record, a cache miss each). The records are now split
+  into 256 shards (`dibs-core/src/records.rs`, fixed FNV-1a hash, so every node lays them out alike) and a snapshot
+  shares the shards whole: **0.5 ms at 100,000 claims and 13.5 ms at 1,000,000** (the table above). A write during a
+  snapshot copies the one shard it lands in, once. Serializing is a little slower (shard order, 1,049 ms against 830 at
+  1,000,000; off the lock). Hot path unchanged (`--clients 1,20`: 7,819 and 20,313 cycles/s
+  many-keys, 1,615 hot key, against 6,931, 19,761 and 1,669 before; with shards 8,414, 21,639 and 1,597; run to run variation is larger than that). Memory
   during a snapshot also falls: only records written since are duplicated.
 
 ## 2,000 clients (single node, same laptop, release build)

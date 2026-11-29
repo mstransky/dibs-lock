@@ -23,6 +23,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
+use records::Records;
+
 pub type Token = u64;
 pub type Millis = u64;
 
@@ -539,9 +541,9 @@ struct Stream {
 pub struct Engine {
     pub config: Config,
     next_token: Token,
-    /// Shared with a snapshot while it is being written: a write copies only the record it changes, so taking the
-    /// snapshot costs a copy of the pointers, not of the state.
-    records: BTreeMap<String, Arc<Record>>,
+    /// Shared with a snapshot while it is being written: a write copies only the shard and the record it changes, so
+    /// taking the snapshot costs a copy of a few hundred pointers, not of the state (see `records.rs`).
+    records: Records,
     outcomes: BTreeMap<String, Outcome>,
     #[serde(default)]
     streams: BTreeMap<String, Stream>,
@@ -647,8 +649,7 @@ impl Engine {
             .collect())
     }
 
-    /// Every key that is not idle, with its record, in key order (read-only,
-    /// for monitoring).
+    /// Every key that is not idle, with its record, in no particular order (read-only, for monitoring).
     pub fn records(&self) -> impl Iterator<Item = (&String, &Record)> {
         self.records.iter().map(|(k, r)| (k, &**r))
     }
@@ -826,7 +827,7 @@ impl Engine {
             };
         }
         let l = self.limits(&key);
-        let rec = Arc::make_mut(self.records.entry(key.clone()).or_default());
+        let rec = Arc::make_mut(self.records.or_default(&key));
 
         // Retried acquire by an actor already holding or waiting: same answer.
         if let Some(o) = rec.owner.as_mut().filter(|o| o.actor.id == actor.id) {
@@ -953,12 +954,13 @@ impl Engine {
                 self.policies.remove(&prefix);
             }
         }
-        let keys: Vec<String> = self
+        let mut keys: Vec<String> = self
             .records
             .iter()
             .filter(|(k, r)| k.starts_with(&prefix) && !r.queue.is_empty())
             .map(|(k, _)| k.clone())
             .collect();
+        keys.sort();
         for key in keys {
             let l = self.limits(&key);
             let rec = self
@@ -985,7 +987,7 @@ impl Engine {
                 code: ErrorCode::InvalidWindow,
             };
         }
-        let rec = Arc::make_mut(self.records.entry(key.clone()).or_default());
+        let rec = Arc::make_mut(self.records.or_default(&key));
         if let Some(v) = rec.viewers.iter_mut().find(|v| v.actor.id == actor.id) {
             v.window_ms = window_ms;
             v.expires_at = now.saturating_add(window_ms);
@@ -1062,7 +1064,7 @@ impl Engine {
         now: Millis,
         ev: &mut Vec<Event>,
     ) -> Reply {
-        let rec = Arc::make_mut(self.records.entry(key.clone()).or_default());
+        let rec = Arc::make_mut(self.records.or_default(&key));
         if let Some(change) = change {
             rec.version = Some(change.version.clone());
             ev.push(Event::Changed {
@@ -1142,7 +1144,7 @@ impl Engine {
             let mut lapsed: Vec<(String, Token, EndReason)> = Vec::new();
             let mut stale: Vec<(String, Token)> = Vec::new();
             let mut next = Millis::MAX;
-            for (k, r) in &self.records {
+            for (k, r) in self.records.iter() {
                 if let Some(o) = &r.owner {
                     if o.expires_at <= now {
                         let reason = if o.acked {
@@ -1163,6 +1165,9 @@ impl Engine {
                     }
                 }
             }
+            // Records come in shard order; the events go out in key order, as they always have.
+            lapsed.sort_by(|a, b| a.0.cmp(&b.0));
+            stale.sort_by(|a, b| a.0.cmp(&b.0));
             let from = ev.len();
             for (key, token, reason) in lapsed {
                 self.end(&key, token, reason, now, ev);
@@ -1180,7 +1185,7 @@ impl Engine {
         }
         if sweep {
             self.age_queues(now, ev);
-            self.records.retain(|_, r| !r.is_empty());
+            self.records.retain(|r| !r.is_empty());
             let ttl = self.config.outcome_ttl_ms;
             self.outcomes.retain(|_, o| now.saturating_sub(o.at) < ttl);
         }
@@ -1189,12 +1194,13 @@ impl Engine {
     /// Report the moment a waiter ages to `High`. Ordering itself checks the
     /// clock, so this only tells people; it never changes who goes next.
     fn age_queues(&mut self, now: Millis, ev: &mut Vec<Event>) {
-        let keys: Vec<String> = self
+        let mut keys: Vec<String> = self
             .records
             .iter()
             .filter(|(_, r)| !r.queue.is_empty())
             .map(|(k, _)| k.clone())
             .collect();
+        keys.sort();
         for key in keys {
             let l = self.limits(&key);
             let rec = self
@@ -1468,5 +1474,6 @@ fn promote(key: &str, rec: &mut Record, l: Limits, now: Millis, ev: &mut Vec<Eve
 
 #[cfg(test)]
 mod random;
+mod records;
 #[cfg(test)]
 mod tests;

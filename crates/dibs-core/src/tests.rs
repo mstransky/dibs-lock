@@ -1691,3 +1691,90 @@ fn a_clone_taken_for_a_snapshot_does_not_see_later_writes() {
     assert_eq!(serde_json::to_value(&frozen).unwrap(), before);
     assert_eq!(owner(&frozen), Some(a));
 }
+
+fn claim(e: &mut Engine, key: &str, id: &str, window_ms: Millis, now: Millis) -> Reply {
+    e.apply(
+        Command::Acquire {
+            wait: true,
+            key: key.into(),
+            actor: actor(id, ActorKind::Code),
+            class: WorkClass::Long,
+            urgency: Urgency::Normal,
+            window_ms,
+            intent: None,
+        },
+        now,
+    )
+    .0
+}
+
+#[test]
+fn a_clone_does_not_see_writes_made_after_it() {
+    // A snapshot is a clone; the records are shared and a write copies the shard and the record it changes.
+    let mut e = engine();
+    for i in 0..500 {
+        claim(&mut e, &format!("k{i}"), "a", 60_000, 1_000);
+    }
+    let snap = e.clone();
+    let snap_json = serde_json::to_string(&snap).unwrap();
+    for i in 0..500 {
+        let key = format!("k{i}");
+        let t = e.status(&key).unwrap().owner.as_ref().unwrap().token;
+        e.apply(
+            Command::Release {
+                key,
+                token: t,
+                change: None,
+                idempotency_key: None,
+            },
+            2_000,
+        );
+    }
+    claim(&mut e, "new", "b", 60_000, 2_000);
+    assert_eq!(snap.len(), 500);
+    assert_eq!(serde_json::to_string(&snap).unwrap(), snap_json);
+    assert!(snap.status("new").is_none());
+    assert!(e.status("k7").is_none());
+}
+
+#[test]
+fn a_snapshot_written_as_one_ordered_map_still_loads() {
+    // The format is a map of key to record, as it was before the records were sharded; its order is not part of it.
+    let mut e = engine();
+    for k in ["b", "a", "c"] {
+        claim(&mut e, k, "x", 60_000, 1_000);
+    }
+    let mut v = serde_json::to_value(&e).unwrap();
+    let map: BTreeMap<String, serde_json::Value> =
+        serde_json::from_value(v["records"].clone()).unwrap();
+    assert_eq!(map.keys().collect::<Vec<_>>(), ["a", "b", "c"]);
+    v["records"] = serde_json::to_value(map).unwrap();
+    let back: Engine = serde_json::from_value(v).unwrap();
+    assert_eq!(back.len(), 3);
+    assert_eq!(
+        serde_json::to_string(&back).unwrap(),
+        serde_json::to_string(&e).unwrap()
+    );
+}
+
+#[test]
+fn leases_that_lapse_together_end_in_key_order() {
+    // Records are kept in shards, not in key order; the events of one tick still come out in key order.
+    let mut e = engine();
+    let keys: Vec<String> = (0..60).map(|i| format!("key/{i:02}")).collect();
+    for k in keys.iter().rev() {
+        claim(&mut e, k, "x", 1_000, 1_000);
+    }
+    let (_, ev) = e.apply(Command::Tick, 10_000);
+    let ended: Vec<&str> = ev
+        .iter()
+        .filter_map(|x| match x {
+            Event::Ended { key, .. } => Some(key.as_str()),
+            _ => None,
+        })
+        .collect();
+    let mut sorted = ended.clone();
+    sorted.sort();
+    assert_eq!(ended.len(), 60);
+    assert_eq!(ended, sorted);
+}

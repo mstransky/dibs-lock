@@ -405,7 +405,9 @@ fn render_metrics(hub: &Hub) -> String {
 fn debug_keys(hub: &Hub) -> String {
     let now = hub.now();
     let rows: Vec<_> = hub.read(|e| {
-        e.records()
+        let mut all: Vec<_> = e.records().collect();
+        all.sort_by(|a, b| a.0.cmp(b.0));
+        all.into_iter()
             .map(|(k, r)| {
                 json!({
                     "key": k,
