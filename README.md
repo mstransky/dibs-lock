@@ -15,6 +15,32 @@ optimistic version check (`rowVersion` / ETag / `If-Match`) — that is the
 correctness guarantee. Dibs orders the work so humans don't lose their edit
 to a race, and agents don't livelock retrying each other.
 
+## Why use Dibs
+
+Dibs is not the fastest lock, and it does not claim to be. For holds that last
+seconds to minutes, a Redis lock, a Postgres advisory lock and Dibs are all fast
+enough. You choose Dibs for what it does around the lock:
+
+- **A fair queue is built in.** First come, first served, with urgency, aging
+  and a budget for short jobs to cut in. Every jump is explained.
+- **Everyone sees what is happening.** Presence, your place in line, and a push
+  when the record is free, with catch-up after a dropped connection.
+- **An honest safety model.** Advisory and fail-closed. Your version check stays
+  mandatory, so an outage or a bypass costs a retry, never corrupt data.
+- **Small to run and to adopt.** One static binary of about 4 MB, a three-node
+  Raft cluster at about 40 MB per node, TLS, auth and metrics included, one line
+  per endpoint in .NET, Java, Python and TypeScript.
+
+On three 2-vCPU cloud servers a durable hold costs about 2-3 ms per call, and
+the cluster handles 12,000-14,500 acquire-and-release cycles a second
+(see [docs/performance.md](docs/performance.md), about ±30% between runs).
+
+**Not the right choice** for one app on Postgres with low contention (use a
+lock column), for locks that must guarantee correctness (use a transaction or a
+fencing token), or for high-rate locking of a single key (about 150 hand-offs a
+second durable). Dibs is young: no production use, external security review or
+multi-day chaos run yet.
+
 ## Why not X?
 
 Each piece exists elsewhere; the combination does not (survey 2026-10):

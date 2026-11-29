@@ -1032,6 +1032,46 @@ title/42: held by alice (human), token 7, lease ends in 24s
     <tr><td><b>Correctness</b></td><td>Still needs a version check.</td><td>Still needs a version check.</td></tr>
   </table>
 
+  <h3 id="why">Why choose Dibs, and when not to</h3>
+  <p>Dibs is not the fastest lock and does not claim to be. A Redis lock, a Postgres advisory lock or etcd answers as fast or faster, and for holds that last seconds to minutes the speed of any of them is invisible. The reason to choose Dibs is what it does around the lock.</p>
+  <div class="callout"><b>In one paragraph.</b> Dibs answers "who is editing this record, who is next, and tell me when it is free" for people, AI agents and jobs working on the same data. It gives you a fair queue, leases, short-job cut-in, presence and a resumable event stream behind a one-line guard in four languages. It is advisory by design: your version check still guarantees correctness, so an outage or a bypass costs a retry, never corrupt data. It is one small binary that runs as a three-node cluster in about 40 MB of memory per node.</div>
+
+  <h3>Four reasons to choose it</h3>
+  <table>
+    <tr><th>Reason</th><th>What you would build yourself otherwise</th></tr>
+    <tr><td><b>The queue is built in.</b> First come, first served, with urgency, aging and a budget for short jobs to cut in. Every jump says why.</td><td>A sorted set or a table, a fairness rule, starvation handling and a way to explain the order. It is easy to get wrong.</td></tr>
+    <tr><td><b>Everyone sees what is happening.</b> Presence ("Alice is editing"), your place in line, and a push when the record is free, with catch-up after a dropped connection.</td><td>Polling, or a pub/sub layer plus a replay log.</td></tr>
+    <tr><td><b>An honest safety model.</b> Advisory, fails closed, and the version check stays mandatory. Dibs never pretends to guarantee correctness, which is where lock services get into trouble.</td><td>Nothing to build, but a lock that is sold as correctness has to be protected with fencing tokens anyway.</td></tr>
+    <tr><td><b>Small to run and to adopt.</b> One static binary of about 4 MB, TLS, auth and metrics included, one line per endpoint (<code>guard</code>, <code>WithDibs</code>, <code>@dibs.held</code>).</td><td>Client code per language, retry and renewal logic, dashboards.</td></tr>
+  </table>
+
+  <h3>When Dibs is not the right choice</h3>
+  <ul>
+    <li><b>One application on Postgres, low contention, nobody needs a queue or presence.</b> A soft-lock column or an advisory lock is simpler and enough.</li>
+    <li><b>You need mutual exclusion for correctness.</b> Use a database transaction or a fencing token. Dibs is advisory.</li>
+    <li><b>You already run etcd or Consul and only need a lease.</b> Use what you have.</li>
+    <li><b>High-rate locking of one key.</b> A hand-off on one hot key costs three round trips, about 150 a second durable and about 700 with <code>--no-flush</code>, however many are waiting.</li>
+    <li><b>Production-critical use today.</b> Dibs is young. It has not run in production, has had no external security review and no multi-day chaos run yet.</li>
+  </ul>
+
+  <h3>Questions to expect</h3>
+  <table>
+    <tr><th>Question</th><th>Honest answer</th></tr>
+    <tr><td>One more stateful system to run?</td><td>Yes. Three nodes with disks and monitoring for HA. The footprint is small and the deployment files, metrics and alerts are included.</td></tr>
+    <tr><td>If it fails closed, is an outage my outage?</td><td>Yes for governed writes. Dibs is off your correctness path but on your availability path. A per-route "allow if Dibs is down" for people is planned.</td></tr>
+    <tr><td>Why trust a young Raft implementation?</td><td>It is tested against a randomized model and with fault injection (partitions, disk faults), and the numbers above include a real bug found and fixed. It has not had an external review or a long chaos run yet, and the project says so.</td></tr>
+    <tr><td>Why not Redis plus a sorted set?</td><td>You can. You then own the queue, the fairness rules, the lease and ack timers, presence and resumable events, and their edge cases.</td></tr>
+    <tr><td>Why is every write flushed to disk by default?</td><td>So an acknowledged claim survives a crash. <code>--no-flush</code> is about five times faster for one client and risks recent claims only if a majority loses power at once. Because the version check stays in your write path, that costs retries, not data.</td></tr>
+  </table>
+
+  <h3>How to read the numbers</h3>
+  <ul>
+    <li><b>Lead with latency, not throughput.</b> A durable hold costs 2-3 ms per call on real servers. That is the figure that matters for people and agents.</li>
+    <li><b>Ignore the peaks for planning.</b> Loopback numbers, 118,000 pings a second and <code>--no-flush</code> peaks show headroom, not what you will see.</li>
+    <li><b>Size for the peak.</b> About 0.6 KB per held claim, 1.5 times that while a snapshot is written. A snapshot is taken every 5,000 changes whatever the size of the state, so a very large state writes a lot to disk; a size-based interval is on the roadmap.</li>
+    <li><b>Still missing:</b> p99 and p999 latency, the leader killed under load on real servers, a comparison with Redis, Postgres and etcd on the same hardware, and a multi-day run.</li>
+  </ul>
+
   <h3>Making the cons smaller (planned)</h3>
   <p>Several cons above are being worked on in <code>docs/roadmap.md</code> under "M4.5 Easy adoption". The goal is that Dibs costs about as much to adopt as a soft lock, and that an AI coding agent finds it easier to add than any other lock.</p>
   <ul>
