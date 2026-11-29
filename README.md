@@ -4,6 +4,8 @@
 systems where humans, AI agents and background jobs edit the same data.
 
 <p align="center"><img src="docs/img/how-dibs-works.svg" alt="Animation: Ana owns a record, an agent and a nightly job queue behind her, Ana finishes and the agent becomes the owner" width="800"></p>
+<p align="center"><img src="docs/img/demo.svg" alt="Terminal recording: one caller takes a record, a second is told it is busy and by whom; two agents editing one record lose an edit without Dibs and keep both with it" width="800"></p>
+<p align="center"><sub>Real output from the commands in the <a href="docs/quickstart.md">quick start</a> (<code>scripts/make-demo-svg.py</code> regenerates it).</sub></p>
 
 Dibs is a small, fast, in-memory coordination service. An actor *calls dibs*
 on a record key: it either becomes the **owner** (a renewable lease) or joins

@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 372" width="1000" height="372" role="img" aria-labelledby="t d">
+  <title id="t">Dibs in a terminal</title>
+  <desc id="d">Ana takes a record, an agent is told it is busy and who owns it, then two agents edit one record: without Dibs one edit is lost, with Dibs both survive.</desc>
+  <style>
+    text { font-family: ui-monospace, "Cascadia Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace; font-size: 15px; fill: #d6dde5; white-space: pre; }
+    .cmd { fill: #ffffff; font-weight: 700; } .pr { fill: #6fbf73; } .out { fill: #aeb9c5; }
+    .ok { fill: #6fbf73; } .bad { fill: #ff7b72; } .bar { fill: #98a3b0; font-size: 13px; }
+    .l0{animation:l0 17.0s infinite}@keyframes l0{0%,2.94%{opacity:0}3.74%,94%{opacity:1}98%,100%{opacity:0}}.l1{animation:l1 17.0s infinite}@keyframes l1{0%,8.82%{opacity:0}9.62%,94%{opacity:1}98%,100%{opacity:0}}.l2{animation:l2 17.0s infinite}@keyframes l2{0%,14.71%{opacity:0}15.51%,94%{opacity:1}98%,100%{opacity:0}}.l3{animation:l3 17.0s infinite}@keyframes l3{0%,20.59%{opacity:0}21.39%,94%{opacity:1}98%,100%{opacity:0}}.l4{animation:l4 17.0s infinite}@keyframes l4{0%,26.47%{opacity:0}27.27%,94%{opacity:1}98%,100%{opacity:0}}.l5{animation:l5 17.0s infinite}@keyframes l5{0%,32.35%{opacity:0}33.15%,94%{opacity:1}98%,100%{opacity:0}}.l6{animation:l6 17.0s infinite}@keyframes l6{0%,38.24%{opacity:0}39.04%,94%{opacity:1}98%,100%{opacity:0}}.l7{animation:l7 17.0s infinite}@keyframes l7{0%,44.12%{opacity:0}44.92%,94%{opacity:1}98%,100%{opacity:0}}.l8{animation:l8 17.0s infinite}@keyframes l8{0%,50.00%{opacity:0}50.80%,94%{opacity:1}98%,100%{opacity:0}}.l9{animation:l9 17.0s infinite}@keyframes l9{0%,55.88%{opacity:0}56.68%,94%{opacity:1}98%,100%{opacity:0}}.l10{animation:l10 17.0s infinite}@keyframes l10{0%,61.76%{opacity:0}62.56%,94%{opacity:1}98%,100%{opacity:0}}.l11{animation:l11 17.0s infinite}@keyframes l11{0%,67.65%{opacity:0}68.45%,94%{opacity:1}98%,100%{opacity:0}}
+    @media (prefers-reduced-motion: reduce) { text { animation: none !important; opacity: 1 !important; } }
+  </style>
+  <rect x="0" y="0" width="1000" height="372" rx="12" fill="#161b22"/>
+  <rect x="0" y="0" width="1000" height="36" rx="12" fill="#21262d"/><rect x="0" y="24" width="1000" height="12" fill="#21262d"/>
+  <circle cx="22" cy="18" r="6" fill="#ff5f56"/><circle cx="42" cy="18" r="6" fill="#ffbd2e"/><circle cx="62" cy="18" r="6" fill="#27c93f"/>
+  <text class="bar" x="500" y="23" text-anchor="middle">dibsd --dev</text>
+    <text class="l0 cmd" x="24" y="56"><tspan class="pr">$ </tspan>dibs acquire order/42 --actor ana --kind human --no-wait</text>
+  <text class="l1 out" x="24" y="80">owner expires_at=... token=1</text>
+  <text class="l2 cmd" x="24" y="104"><tspan class="pr">$ </tspan>dibs acquire order/42 --actor agent-1 --kind autonomous --no-wait</text>
+  <text class="l3 out" x="24" y="128">busy expires_in_ms=29982 owner={"id":"ana","kind":"human"} queue_depth=0</text>
+  <text class="l4 cmd" x="24" y="152"><tspan class="pr">$ </tspan>dibs status order/42</text>
+  <text class="l5 out" x="24" y="176">order/42: held by ana (human), token 1, lease ends in 29965 ms</text>
+  <text class="l6 cmd" x="24" y="200"><tspan class="pr">$ </tspan>python demo.py            # two agents, no Dibs</text>
+  <text class="l7 out" x="24" y="224">without Dibs, 0.5s: {'title': 'Quarterly report', 'tags': 'set by agent-b'}</text>
+  <text class="l8 bad" x="24" y="248">LOST EDIT: summary</text>
+  <text class="l9 cmd" x="24" y="272"><tspan class="pr">$ </tspan>python demo.py --dibs     # the same two agents, with Dibs</text>
+  <text class="l10 out" x="24" y="296">with Dibs, 1.0s: {'title': 'Quarterly report', 'summary': 'set by agent-a', 'tags': 'set by agent-b'}</text>
+  <text class="l11 ok" x="24" y="320">both edits survived</text>
+</svg>
