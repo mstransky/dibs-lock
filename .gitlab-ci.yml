@@ -368,7 +368,8 @@ publish-maven:
     # starter-test needs junit).
     - |
       for m in . jpa spring junit testcontainers starter starter-test; do
-        (cd "$m" && mvn -B -s "$CI_PROJECT_DIR/sdk/java/settings.xml" install deploy -DskipTests -DaltDeploymentRepository="gitlab::${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/maven") || exit 1
+        # install and deploy are two runs: both in one run builds the jar twice, which Maven refuses for the starters.
+        (cd "$m" && mvn -B -q install -DskipTests && mvn -B -s "$CI_PROJECT_DIR/sdk/java/settings.xml" deploy -DskipTests -DaltDeploymentRepository="gitlab::${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/maven") || exit 1
       done
 
 publish-nuget:

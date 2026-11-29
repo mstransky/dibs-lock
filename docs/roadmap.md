@@ -419,7 +419,7 @@ Items 9-12 are the agent-specific work; 1-8 also count towards it.
    succeed under shadow mode and the log and metrics show one would-have-blocked
    event; switching to enforcing mode needs no other code change.
 6. **Make the version-check prerequisite smaller.**
-   - Ship the EF Core `SaveChangesInterceptor` ✅ (`sdk/dotnet/Dibs.EntityFrameworkCore`, `integrate.md` 3c; the JPA listener is still open) and the JPA listener (M4) early,
+   - Ship the EF Core `SaveChangesInterceptor` ✅ (`sdk/dotnet/Dibs.EntityFrameworkCore`, `integrate.md` 3c) and the JPA listener ✅ (`sdk/java/jpa`, `DibsRootVersionListener`; `RootVersionTest` edits only a child row and the root version still rises) early,
      since a child-row change that does not bump the root version is the usual
      trap. *Done when:* a test edits only a child row and still gets a `409` on
      a stale write.
