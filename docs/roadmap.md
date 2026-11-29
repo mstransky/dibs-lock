@@ -8,8 +8,8 @@ check.
 *Updated 2026-11-29. The detail for each item is in its milestone below.*
 
 **Working on now**
-- Adoption work from the repository review: quick start, demo recording, honest limits, more metrics, the remaining
-  performance checks (see "Adoption" below and "Before going public").
+- Adoption work from the repository review (quick start, demo recording and honest limits are done) and the remaining
+  performance checks (see "Missing or open" and "Before going public").
 
 **Done recently**
 - CI is green on a self-hosted Docker runner (pipeline for `587f128`): `rust`, the four SDK jobs, `e2e-browser` and the
@@ -30,8 +30,8 @@ check.
 4. **Performance checks not done:** open loop at tens of thousands of requests per second (needs a faster generator),
    a leader kill with a client that follows the hint, a baseline from a fixed runner, a snapshot receiver that streams
    to disk, sharded snapshot cloning. Done on Hetzner arm64 (2026-11-29): a 2,000-client run, one node, stall and leader kill.
-5. **Operate** (M5): more metrics (fail-closed time, cluster snapshot age, version-conflict rate), a Grafana dashboard
-   and alert rules, and a reboot check on Windows Server.
+5. **Operate** (M5): a reboot check on Windows Server. (Metrics, the Grafana dashboard and alert rules are done; the
+   version-conflict rate was dropped on purpose, see M5.)
 6. **Adoption** (not engineering, but it decides whether anyone finds Dibs): a quick start that needs only Docker, a
    recorded demo, honest limits on the first screen, a docs site (GitLab Pages), a Question issue template and a good
    first issues note, a push mirror, registry listings and a launch plan. Written already: comparison pages

@@ -104,7 +104,7 @@ Dibs is young and maintained by one person (replies within about a week). What i
 - A multi-day chaos run is not done; a one-hour soak on a three-node cluster is.
 - The release pipeline (container image, Windows and arm64 builds, package publishing) has not been seen working on a tag.
 - Not measured yet: open loop at tens of thousands of requests a second, and a leader kill with a client that follows the hint.
-- More metrics (fail-closed time, version-conflict rate) and a baseline from a fixed benchmark runner.
+- A benchmark baseline from a fixed runner. (Metrics for fail-closed time and snapshot age exist; Dibs does not count version conflicts because your database makes that check.)
 
 **Before going public**
 1. Fix what the first tag pipeline shows and try the publish jobs.
