@@ -533,6 +533,17 @@ linearizable reads, simultaneous-owner check in the 20-way test (see M3).
   in `docs/performance.md`, and update the numbers in `docs/how-dibs-works.html`. Needs an API token for a project the
   user creates for this (revoked afterwards), and the servers are deleted when the run ends (a few euros).
   *Done when:* `docs/performance.md` has a Hetzner table beside the laptop one, with the machine named.
+  *Measured (2026-11-29):* three cpx22 nodes plus a cpx32 load generator in fsn1, durable, 1/20/200 clients, with CPU,
+  RSS and disk per node and up to about 820,000 held claims (table in `docs/performance.md`); servers deleted after.
+  *Still open:* `--no-flush`, one node, the leader kill for the failover time, 2000 clients, and the numbers in
+  `docs/how-dibs-works.html`. cpx21 was retired in the EU, so the sizes differ from the first plan.
+- **Leader stalls under a large state (found on Hetzner).** With 500k+ claims held and writes arriving, the leader
+  paused for 814 ms and a write got `not_leader` with `leader: null`; the election timeout is 400-800 ms and the
+  snapshot is taken every 5,000 entries however big the state is (a 100 MB snapshot every 0.3 s while loading, 125
+  MB/s of disk writes, peak RSS 1.5 times the steady value). Find the cause (snapshot clone and serialization on the
+  hub lock, the tick, or the runtime starved on 2 vCPU), then fix it, for example by taking the snapshot by size
+  of change rather than by entry count. *Done when:* the same load on three cpx22 nodes shows no stall over the
+  election timeout and no `not_leader`, or the limit is written down in `docs/deploy.md`.
 - Latency and throughput baselines: p50/p99/p999 per op, 1/20/200/2000
   clients, hot key vs many keys, single node and 3 nodes (flush and
   `--no-flush`), loopback and real network. Compare against the 2 s failover

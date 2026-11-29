@@ -150,7 +150,59 @@ Milliseconds, release build.
 - With the default `--max-queue 1024`, the 2,000-client hot-key run refuses most acquires (`queue_full`) and the bench
   says the run is not clean. That is the designed limit, not a fault.
 
+## Three real nodes (Hetzner, fsn1, private network)
+
+Three `dibsd` nodes (cpx22: 2 vCPU AMD, 4 GB, local NVMe-backed disk, Ubuntu 24.04) on a private network, round trip
+0.3-4.9 ms (average 1.3 ms), and one load generator (cpx32, 4 vCPU) running `dibs-bench --addr` against the leader. Default
+settings (fsync on, `--snapshot-every 5000`). Release build of this commit's parent.
+
+| scenario | clients | cycles/s | acquire p50 (ms) | release p50 (ms) |
+|---|---:|---:|---:|---:|
+| ping (leader) | 1 / 20 / 200 | 4,960 / 78,288 / 119,248 | 0.19 / 0.24 / 1.48 | |
+| many-keys | 1 | 151 | 3.2 | 3.2 |
+| many-keys | 20 | 1,862 | 5.3 | 5.3 |
+| many-keys | 200 | 12,094 | 7.9 | 7.9 |
+| hot-key | 1 | 161 | 3.1 | 3.1 |
+| hot-key | 20 | 143 | 3.8 (grant wait 136 ms) | 3.1 |
+| hot-key | 200 | 136 | 4.5 (grant wait 1.47 s) | 3.2 |
+
+A durable write costs about 3 ms (one fsync plus a round trip to a follower), against 5 ms on the laptop's SSD. Many keys
+reach 12k cycles/s with 200 clients. A hot key stays at about 140 hand-offs/s (three round trips of 3 ms plus the
+fan-out); the events per cycle stay at 40.
+
+**Resources while that ran** (49 s: ping, many-keys, hot-key at 1, 20, 200 clients; percent of one core):
+
+| node | idle CPU | busy CPU avg / max | RSS idle / max | disk written avg / max | data dir |
+|---|---:|---:|---:|---:|---:|
+| leader | 1% | 60% / 179% | 31.6 / 40.9 MB | 2.2 / 13 MB/s | 1 MB |
+| follower | 1% | 11% / 31% | 31.4 / 36.9 MB | 1.9 / 11 MB/s | 1 MB |
+
+The leader peaks at 179% only in the ping runs (200 clients, 119k requests/s); with writes it stays around 20-60%.
+A follower costs about a fifth of the leader's CPU. Idle: 1% CPU, 31 MB, 21 KB/s of disk writes.
+
+**Memory and disk with many held claims** (single `acquire` each, unique key, 1 h lease, loaded through one connection
+at a time; `ps` RSS after the load settled, same on all three nodes within 5%):
+
+| claims held | RSS (leader) | RSS peak (HWM) | snapshot on disk | `raft.log` | data dir |
+|---:|---:|---:|---:|---:|---:|
+| 0 | 40 MB | 41 MB | 0.1 MB | 0.1 MB | 2 MB |
+| about 20,000 | 65 MB | 70 MB | 5.4 MB | 1.3 MB | 7 MB |
+| about 120,000 | 202 MB | 269 MB | 36 MB | 1.2 MB | 36 MB |
+| about 320,000 | 386 MB | 570 MB | 97 MB | 1.3 MB | 95 MB |
+| about 820,000 | 590 MB | 903 MB | 165 MB | 0.5 MB | 158 MB |
+
+Roughly 0.7 KB of RAM per claim (0.45 KB at 820k), and 0.2 KB of snapshot. The peak is 1.5 times the steady value: while
+a snapshot is written, the serialized text is held next to the state. Writing about 125 MB/s on average while loading
+(peaks of 250 MB/s) is the snapshot being rewritten whole every 5,000 entries; at 16k claims/s that is a snapshot
+every 0.3 s of a 100 MB state. CPU while loading: leader 83% avg (95% max) of one core, followers 60%.
+
+**Finding: the leader stalls under a large state.** With 500k+ claims held and the load generator writing, a probe pinging
+every 5 ms saw one 814 ms stall on the leader, and a write got `not_leader` with `leader: null` (twice, in two
+separate runs; the cluster recovered each time and the same node was leader again). The election timeout is 400-800 ms,
+and the snapshot is taken every 5,000 entries whatever the size of the state. See the roadmap.
+
 ## Not measured yet
 
-A real network between the nodes, a leader change under load, and the same pauses end to end (the numbers above are
-the engine alone).
+A leader change on purpose under load (kill the leader) on a real network, and the same pauses end to end (the
+pause table above is the engine alone). 
+
