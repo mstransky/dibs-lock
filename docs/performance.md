@@ -196,13 +196,39 @@ a snapshot is written, the serialized text is held next to the state. Writing ab
 (peaks of 250 MB/s) is the snapshot being rewritten whole every 5,000 entries; at 16k claims/s that is a snapshot
 every 0.3 s of a 100 MB state. CPU while loading: leader 83% avg (95% max) of one core, followers 60%.
 
-**Finding: the leader stalls under a large state.** With 500k+ claims held and the load generator writing, a probe pinging
-every 5 ms saw one 814 ms stall on the leader, and a write got `not_leader` with `leader: null` (twice, in two
-separate runs; the cluster recovered each time and the same node was leader again). The election timeout is 400-800 ms,
-and the snapshot is taken every 5,000 entries whatever the size of the state. See the roadmap.
+**Finding, and the fix: the leader stalled under a large state.** On the first run, with 500k+ claims held and the load
+generator writing, a probe pinging every 5 ms saw one 814 ms stall on the leader, and a write got `not_leader` with
+`leader: null` (twice, in two runs; the cluster recovered each time). The election timeout is 400-800 ms. The cause:
+`build_snapshot` held the state-machine lock while it serialized the whole state, copied the bytes and wrote and fsynced
+the file, on a runtime thread, so every `apply` and every read waited as long as the state was big. It now takes only
+the cheap engine clone under the lock and does the rest on a blocking thread (`dibs-raft/src/state_machine.rs`; a
+late builder never replaces a newer snapshot file). Same test again on a rebuilt cluster, writes arriving the whole
+time: 1.3 million claims held (leader 1.46 GB RSS, 2.2 GB peak, 382 MB of data), no `not_leader`, no leader change, and
+a worst stall of 172 ms (p99 2.3 ms, 9 of 6,966 probes over 40 ms, none over 400 ms). What remains is the engine clone
+under the lock (190 ms at 1,000,000 claims, see the pause table).
+
+## Three real nodes, `--no-flush`, and durable again (same servers)
+
+`--no-flush` skips the fsync on the Raft log (ADR 0008); replication to a quorum stays. Same three cpx22 nodes and
+load generator, 5 s per client count. The durable column is a second run on the rebuilt cluster (a different leader
+host: run to run and host to host the numbers vary by about 30%).
+
+| scenario | clients | durable cycles/s | durable p50 (ms) | `--no-flush` cycles/s | `--no-flush` p50 (ms) |
+|---|---:|---:|---:|---:|---:|
+| many-keys | 1 | 151-218 | 2.3-3.2 | 984 | 0.50 |
+| many-keys | 20 | 1,862-2,710 | 3.5-5.3 | 12,318 | 0.78 |
+| many-keys | 200 | 12,094-14,505 | 6.6-7.9 | 22,561 | 4.2 |
+| hot-key | 1 | 161-206 | 2.4-3.1 | 913 | 0.54 |
+| hot-key | 20 | 143-186 | | 721 | |
+| hot-key | 200 | 136-164 | | 669 | |
+
+Resources while the `--no-flush` run went (45 s, percent of one core): leader 106% average (183% max, in the ping
+runs), followers 14% and 29%; RSS 37-40 MB; disk writes about 3.2 MB/s on each node (17 MB/s peak), more than the durable
+run's 2 MB/s only because it does more writes. `--no-flush` is 4-6 times faster on one client and 1.5-1.8 times on
+200, and it costs a quorum power loss at the same moment (ADR 0008).
 
 ## Not measured yet
 
-A leader change on purpose under load (kill the leader) on a real network, and the same pauses end to end (the
-pause table above is the engine alone). 
+A leader change on purpose under load (kill the leader) on a real network, one node, 2,000 clients on real servers,
+and the same pauses end to end (the pause table above is the engine alone). 
 
