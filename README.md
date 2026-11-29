@@ -127,4 +127,4 @@ of that system's code or data is part of it.
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE). Anyone may use, change and redistribute it, commercially too, as long as they keep the
-licence text and say what they changed. See [CONTRIBUTING.md](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md).
+licence text and say what they changed. See [CONTRIBUTING.md](CONTRIBUTING.md), the [code of conduct](CODE_OF_CONDUCT.md), the [changelog](CHANGELOG.md) and the [security policy](SECURITY.md).
