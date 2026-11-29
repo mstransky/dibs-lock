@@ -423,11 +423,9 @@ Items 9-12 are the agent-specific work; 1-8 also count towards it.
      since a child-row change that does not bump the root version is the usual
      trap. *Done when:* a test edits only a child row and still gets a `409` on
      a stale write.
-   - **Advisory level** (needs an ADR; today ADR 0003 says the check is
-     mandatory): a hold without a version check, which behaves like a soft lock
-     with queue and presence and is labelled "does not protect data".
-     *Done when:* the ADR is accepted, the middleware has an explicit
-     `Level = Advisory`, and its responses and docs carry the warning.
+   - **Advisory level** ✅ *decided against* ([ADR 0011](decisions/0011-no-advisory-level.md)): a hold without a version
+     check would be a soft lock with a queue, and it would put correctness on Dibs. Shadow mode covers trying Dibs
+     without risk. Not built.
 7. **One-command server** (🟡 the `Dockerfile` is built and checked: 3.6 MB image, `docker exec dibs dibs ping` and a host client work, state survives a restart through the `/data` volume. A first build takes about 6 minutes, so the under-a-minute *Done when* needs a published image and prebuilt binaries, which wait for M5 CI). `dibsd` with no flags runs single-node with sane
    defaults; a container image and prebuilt binaries (M5) put it one command
    away; cluster mode is an upgrade step, not the entry point.
