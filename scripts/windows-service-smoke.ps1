@@ -75,7 +75,7 @@ try {
     Start-Sleep -Seconds 1
     Check "service restarts the server after it is killed (within 30 s)" (WaitPing 30)
 
-    Stop-Service $name
+    Stop-Service $name -ErrorAction SilentlyContinue
     & $svc uninstall --name $name
     Check "uninstall" ($LASTEXITCODE -eq 0)
     Check "service is gone" ($null -eq (Get-Service $name -ErrorAction SilentlyContinue))
@@ -89,4 +89,5 @@ try {
     Remove-Item -Recurse -Force $data -ErrorAction SilentlyContinue
 }
 Write-Host ""
+if (Test-Path $log) { Write-Host "--- service log ---"; Get-Content $log | Select-Object -Last 15 }
 if ($fails.Count -eq 0) { Write-Host "PASS" } else { Write-Host "FAIL ($($fails.Count)); the service log is $log"; exit 1 }

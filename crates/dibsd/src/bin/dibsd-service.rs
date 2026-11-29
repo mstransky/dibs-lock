@@ -288,38 +288,44 @@ mod win {
             .append(true)
             .open(log)
             .map_err(|e| format!("{}: {e}", log.display()))?;
-        let err = out.try_clone().map_err(|e| e.to_string())?;
         let exe = std::env::current_exe()
             .map_err(|e| e.to_string())?
             .with_file_name("dibsd.exe");
-        log_line(
-            log,
-            &format!(
-                "dibsd-service: starting {} {}",
-                exe.display(),
-                p.dibsd.join(" ")
-            ),
-        );
-        let mut child = match Command::new(&exe)
-            .args(&p.dibsd)
-            .stdin(Stdio::null())
-            .stdout(out)
-            .stderr(err)
-            .spawn()
-        {
+        let spawn = || {
+            log_line(
+                log,
+                &format!(
+                    "dibsd-service: starting {} {}",
+                    exe.display(),
+                    p.dibsd.join(" ")
+                ),
+            );
+            let o = out.try_clone().map_err(|e| e.to_string())?;
+            let e = out.try_clone().map_err(|e| e.to_string())?;
+            Command::new(&exe)
+                .args(&p.dibsd)
+                .stdin(Stdio::null())
+                .stdout(o)
+                .stderr(e)
+                .spawn()
+                .map_err(|e| format!("cannot start {}: {e}", exe.display()))
+        };
+        let mut child = match spawn() {
             Ok(c) => c,
             Err(e) => {
-                log_line(
-                    log,
-                    &format!("dibsd-service: cannot start {}: {e}", exe.display()),
-                );
+                log_line(log, &format!("dibsd-service: {e}"));
                 set(status(ServiceState::Stopped, 2, Duration::ZERO))?;
                 return Ok(());
             }
         };
         set(status(ServiceState::Running, 0, Duration::ZERO))?;
 
-        let code = loop {
+        // The wrapper keeps `dibsd` running itself (5 s, then up to 30 s between tries if it keeps dying), so it does
+        // not depend on the service manager's failure actions, which only fire when the wrapper itself exits.
+        let mut started = std::time::Instant::now();
+        let mut backoff = Duration::from_secs(5);
+        let mut retry_at: Option<std::time::Instant> = None;
+        loop {
             match stop_rx.recv_timeout(Duration::from_millis(500)) {
                 Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => {
                     set(status(
@@ -330,18 +336,34 @@ mod win {
                     let _ = child.kill();
                     let _ = child.wait();
                     log_line(log, "dibsd-service: stopped");
-                    break 0;
+                    return set(status(ServiceState::Stopped, 0, Duration::ZERO));
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => {
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+            match retry_at {
+                None => {
                     if let Ok(Some(s)) = child.try_wait() {
-                        // A non-zero exit lets the service manager restart it.
-                        let c = s.code().unwrap_or(1).max(1) as u32;
                         log_line(log, &format!("dibsd-service: dibsd exited with {s}"));
-                        break c;
+                        if started.elapsed() > Duration::from_secs(60) {
+                            backoff = Duration::from_secs(5);
+                        }
+                        retry_at = Some(std::time::Instant::now() + backoff);
+                        backoff = (backoff * 2).min(Duration::from_secs(30));
                     }
                 }
+                Some(at) if std::time::Instant::now() >= at => match spawn() {
+                    Ok(c) => {
+                        child = c;
+                        started = std::time::Instant::now();
+                        retry_at = None;
+                    }
+                    Err(e) => {
+                        log_line(log, &format!("dibsd-service: {e}"));
+                        retry_at = Some(std::time::Instant::now() + backoff);
+                    }
+                },
+                Some(_) => {}
             }
-        };
-        set(status(ServiceState::Stopped, code, Duration::ZERO))
+        }
     }
 }
