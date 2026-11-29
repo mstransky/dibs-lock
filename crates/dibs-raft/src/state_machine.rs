@@ -90,6 +90,8 @@ pub struct StateMachine {
     config: Config,
     /// Where snapshots are kept; `None` keeps them in memory only.
     dir: Option<PathBuf>,
+    /// Log index of the snapshot file on disk. A builder that finishes late never replaces a newer file.
+    saved: Arc<Mutex<Option<u64>>>,
 }
 
 impl StateMachine {
@@ -106,6 +108,7 @@ impl StateMachine {
             on_install: None,
             config,
             dir: None,
+            saved: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -116,6 +119,7 @@ impl StateMachine {
         let mut sm = Self::new(config);
         sm.dir = Some(dir.to_owned());
         if let Some(stored) = load_snapshot(dir)? {
+            *sm.saved.lock().unwrap() = stored.meta.last_log_id.map(|l| l.index);
             let snap: Snap = serde_json::from_slice(&stored.data)
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
             let mut inner = sm.inner.lock().unwrap();
@@ -160,24 +164,52 @@ impl RaftSnapshotBuilder<TypeConfig> for StateMachine {
     async fn build_snapshot(
         &mut self,
     ) -> Result<SnapshotOf<TypeConfig, Cursor<Vec<u8>>>, io::Error> {
-        let mut inner = self.inner.lock().unwrap();
-        let data = serde_json::to_vec(&Snap {
-            engine: inner.engine.clone(),
-            last_now: inner.last_now,
+        // Under the lock only copy pointers (the engine holds its records in `Arc`s). Serializing, copying and
+        // the fsync take as long as the state is big, and `apply` and every read wait on this lock.
+        let (snap, meta) = {
+            let inner = self.inner.lock().unwrap();
+            (
+                Snap {
+                    engine: inner.engine.clone(),
+                    last_now: inner.last_now,
+                },
+                SnapshotMetaOf::<TypeConfig> {
+                    last_log_id: inner.last_applied,
+                    last_membership: inner.last_membership.clone(),
+                },
+            )
+        };
+        let dir = self.dir.clone();
+        let saved = self.saved.clone();
+        let saved_meta = meta.clone();
+        let (data, kept) = tokio::task::spawn_blocking(move || {
+            let data = serde_json::to_vec(&snap)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            let stored = Stored {
+                meta: saved_meta,
+                data: data.clone(),
+            };
+            if let Some(dir) = &dir {
+                let mut on_disk = saved.lock().unwrap();
+                let index = stored.meta.last_log_id.map(|l| l.index);
+                if *on_disk <= index {
+                    save_snapshot(dir, &stored)?;
+                    *on_disk = index;
+                }
+            }
+            Ok::<_, io::Error>((data, stored))
         })
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        let meta = SnapshotMetaOf::<TypeConfig> {
-            last_log_id: inner.last_applied,
-            last_membership: inner.last_membership.clone(),
+        .await
+        .map_err(io::Error::other)??;
+        let mut inner = self.inner.lock().unwrap();
+        let newer = |a: &Option<Stored>| {
+            a.as_ref().is_some_and(|s| {
+                s.meta.last_log_id.map(|l| l.index) >= meta.last_log_id.map(|l| l.index)
+            })
         };
-        let stored = Stored {
-            meta: meta.clone(),
-            data: data.clone(),
-        };
-        if let Some(dir) = &self.dir {
-            save_snapshot(dir, &stored)?;
+        if !newer(&inner.snapshot) {
+            inner.snapshot = Some(kept);
         }
-        inner.snapshot = Some(stored);
         Ok(SnapshotOf::<TypeConfig, Cursor<Vec<u8>>> {
             meta,
             snapshot: Cursor::new(data),
@@ -254,7 +286,9 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
             data,
         };
         if let Some(dir) = &self.dir {
+            let mut on_disk = self.saved.lock().unwrap();
             save_snapshot(dir, &stored)?;
+            *on_disk = stored.meta.last_log_id.map(|l| l.index);
         }
         inner.snapshot = Some(stored);
         drop(inner);
