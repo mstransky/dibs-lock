@@ -54,7 +54,8 @@ sudo systemctl daemon-reload && sudo systemctl enable --now dibsd
 
 - `deploy/prometheus/dibs-alerts.yml`: alert rules (down, no leader, follower behind, deep queue, expiries, late ticks, snapshots, refused clients, auth failures, TLS reload). Tune the thresholds.
 - `deploy/grafana/dibs-dashboard.json`: a 16-panel dashboard over `/metrics`. Import it and pick your Prometheus.
-- `deploy/helm/dibs`: a single-node StatefulSet with a volume, probes on `/healthz` and `/readyz`, and an optional ServiceMonitor (`helm install dibs deploy/helm/dibs`). A three-node chart needs a distinct `--node-id` per pod, which the shell-less image cannot derive yet, so use the Compose or systemd layouts for HA for now. The image tag it names is published once the container job exists.
+- `deploy/helm/dibs`: a single-node StatefulSet with a volume, probes on `/healthz` and `/readyz`, and an optional ServiceMonitor (`helm install dibs deploy/helm/dibs`). A three-node chart needs a distinct `--node-id` per pod, which the shell-less image cannot derive yet, so use the Compose or systemd layouts for HA for now. The image tag it names is published once the container job exists. Tried on a k3s cluster (arm64, 2026-11-29) with the image built from `Dockerfile.release`: the pod becomes ready, a claim made through the Service survives deleting the pod (the volume is written as uid 65532), restarts stay at 0 and the pod uses about 2 millicores idle. That run found and fixed a bug: the chart passed `--listen=ADDR`, which `dibsd` does not accept, so the pod crash-looped.
+- `deploy/systemd/dibsd.service`: tried on Ubuntu 24.04 (arm64): `kill -9` restarts it in about a second, it runs as a dynamic user with its own state directory, and `systemd-analyze security` scores it 2.2 (OK). A single node loses up to one `--snapshot-ms` of changes on a crash, as everywhere else (a graceful stop and restart keeps every claim).
 
 ## Windows Server: Windows Service
 

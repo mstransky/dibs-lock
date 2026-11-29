@@ -19,9 +19,12 @@ spec:
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
-            - --listen=0.0.0.0:{{ .Values.service.port }}
-            - --data=/data
-            - --admin-listen=0.0.0.0:{{ .Values.admin.port }}
+            - --listen
+            - 0.0.0.0:{{ .Values.service.port }}
+            - --data
+            - /data
+            - --admin-listen
+            - 0.0.0.0:{{ .Values.admin.port }}
             {{- range .Values.extraArgs }}
             - {{ . | quote }}
             {{- end }}

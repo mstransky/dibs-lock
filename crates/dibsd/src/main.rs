@@ -1737,6 +1737,24 @@ async fn refuse(mut stream: tokio::net::TcpStream, why: guard::Refused, limits: 
     let _ = stream.shutdown().await;
 }
 
+/// Listens like `TcpListener::bind`, but with a queue of 4096 waiting connections (tokio's is 1024), so a burst of a
+/// couple of thousand clients connecting at once is not dropped by the kernel. The OS caps it at its own limit.
+async fn listen_backlog(addr: &str) -> std::io::Result<TcpListener> {
+    let addr = tokio::net::lookup_host(addr)
+        .await?
+        .next()
+        .ok_or_else(|| std::io::Error::other("no address"))?;
+    let socket = if addr.is_ipv4() {
+        tokio::net::TcpSocket::new_v4()?
+    } else {
+        tokio::net::TcpSocket::new_v6()?
+    };
+    #[cfg(unix)]
+    socket.set_reuseaddr(true)?;
+    socket.bind(addr)?;
+    socket.listen(4096)
+}
+
 async fn serve(
     hub: Arc<Mutex<Hub>>,
     listen: &str,
@@ -1745,7 +1763,7 @@ async fn serve(
 ) {
     let limits = hub.lock().unwrap().limits;
     let gate = guard::Admission::new(limits.max_connections, limits.max_connections_per_ip);
-    let listener = TcpListener::bind(listen).await.expect("bind");
+    let listener = listen_backlog(listen).await.expect("bind");
     let bound = listener.local_addr().expect("local addr");
     println!("dibsd: listening on {bound}");
     let _ = std::io::Write::flush(&mut std::io::stdout());

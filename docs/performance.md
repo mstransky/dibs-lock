@@ -260,9 +260,33 @@ detection, the vote round, and the writer's own reconnect and rotation (it tries
 it takes 1 s to time out a half-open connection). The failed attempts were `not_leader` and connection errors; no write
 that was acknowledged was lost (the writer only counts replies). The killed node came back and rejoined each time.
 
+## Second round on arm64: stall, leader kill, one node, 2,000 clients (2026-11-29)
+
+Three Hetzner cax11 nodes (2 vCPU arm64, 4 GB) for the cluster, one cax21 as load generator, a private network,
+static musl binaries built from the repo at that commit. The numbers vary run to run by about 30%.
+
+| check | result |
+|---|---|
+| Leader stall with the sharded records, 1.32 million claims held, six writers (about 18k claims/s) and a probe pinging every 5 ms | worst stall 130 ms, none over 400 ms, no leader change; p50 0.7 ms, p99 30 ms (the probe shares a 2-core box with the writers, so the p99 is partly the client). Each node: 1.34 GB RSS (1.38 GB peak), 439 MB of data on disk |
+| `kill -9` of the leader holding those 1.3 million claims, a client writing and rotating nodes | 6,908 writes ok, 59 failed (`not_leader`, connection reset or refused), longest gap 1.43 s, the second longest 0.19 s; the killed node rejoined and caught up |
+| One durable node (`--data`, no peers), 1 client | 4,076 pings/s, p50 218 us |
+| One node, 20 clients | 52,617 pings/s, p50 362 us |
+| One node, 500 / 1,000 / 2,000 clients | 64,539 / 72,220 / 69,271 pings/s; p50 6.8 / 10.0 / 11.4 ms, p99 20 / 49 / 104 ms |
+| Open loop, 2,000 durable acquires/s on one connection (latency counted from the scheduled send time) | p50 1.0 ms, p99 4.5 ms, p999 7.0 ms, max 8 ms |
+| One node under 2,000 clients | 141% of one core on average, 79 MB peak RSS, 772 KB on disk |
+| Container image, arm64, `FROM scratch` | 8.7 MB; 0.5 MB of memory and 0.2% CPU idle |
+
+**Finding, and the fix: 2,000 clients connecting at once were dropped.** The first 2,000-client run failed to connect
+(`TcpExtListenOverflows` rose by about 18,000): the accept queue was tokio's default of 1,024 and the clients all
+connected in the same instant. `dibsd` now listens with a queue of 4,096 (the kernel still caps it at `somaxconn`,
+4,096 on the test hosts); the same run then connected all 2,000 with no overflow. Startup only, so the request path is
+unchanged. The load generator also needs `ulimit -n` raised, as does `dibsd` (the systemd unit sets 65,536).
+
+Not done in this round: the open-loop test is a Python generator that holds about 2,000 requests/s, so there is no
+open-loop figure at a higher rate; a follow-up needs a faster generator.
+
 ## Not measured yet
 
-One node on a real server, 2,000 clients on real servers, an open-loop load (fixed arrival rate, so latency is not
-hidden by the clients waiting), the same pauses end to end (the pause table above is the engine alone), and a leader
-kill with a client that follows the `leader` hint (the writer above rotates blindly, so its gap is an upper bound). 
-
+Open-loop load at tens of thousands of requests per second, the same pauses end to end (the pause table above is the
+engine alone), and a leader kill with a client that follows the `leader` hint (the writer above rotates blindly, so its
+gap is an upper bound).
