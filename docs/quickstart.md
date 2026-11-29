@@ -1,0 +1,68 @@
+# Quick start (5 minutes)
+
+You will start a server, see two callers contend for one record, and guard one function in your own code.
+Dibs orders the work; your database's version check still decides whether a write is correct
+([ADR 0003](decisions/0003-report-not-gatekeep.md)).
+
+## 1. Start a server
+
+Pick one.
+
+**Docker, built from this repository** (no Rust needed):
+
+```sh
+git clone https://gitlab.com/mstransky/dibs-lock.git && cd dibs-lock
+docker build -t dibs .
+docker run -d --name dibs -p 7878:7878 dibs
+```
+
+**A release binary:** download `dibsd` and `dibs` from the project's releases (once a release is published), then
+`dibsd --dev --listen 127.0.0.1:7878`.
+
+**From source:** `cargo run --release -p dibsd -- --dev --listen 127.0.0.1:7878`.
+
+`--dev` is for trying things out. For a real service see [deploy.md](deploy.md) (single node, a three-node cluster,
+TLS and auth).
+
+## 2. See the queue
+
+`dibs` is the command-line client. With Docker, run it as `docker exec dibs dibs ...`; otherwise point it at the server
+with `--addr 127.0.0.1:7878`.
+
+```sh
+dibs ping                                                            # ok now=...
+dibs acquire order/42 --actor ana --kind human --no-wait             # owner ... token=1
+dibs acquire order/42 --actor agent-1 --kind autonomous --no-wait    # busy (exit code 4): owner ana, queue_depth=0
+dibs status order/42                                                 # order/42: held by ana (human), lease ends in ... ms
+```
+
+Without `--no-wait` the second caller would wait in line and be told when it is its turn. `--hold -- COMMAND` runs a
+command while owning the record and keeps the lease alive.
+
+## 3. Guard your code: one line
+
+Python (standard library only; `pip install -e sdk/python` from a clone until it is published):
+
+```python
+import dibs_lock as dibs
+dibs.connect("127.0.0.1:7878")
+
+@dibs.held("order/{order_id}")
+def save_order(order_id, changes, expected_version):
+    ...   # your write, with your own version check
+```
+
+The same in other languages: [.NET, Java and TypeScript](sdks.md). Web frameworks get a route guard instead of a
+decorator ([integrate.md](integrate.md)).
+
+## 4. See it work
+
+Run the [two-agent demo](../examples/two-agents-python/): without Dibs one edit is lost, with Dibs both survive. For the
+full picture with a browser, run [hello-dibs](../examples/hello-dibs-dotnet/).
+
+## Before you rely on it
+
+- Run **shadow mode** first: your handlers behave as before and Dibs counts what it would have queued or refused
+  ([integrate.md](integrate.md), "Tune it").
+- Dibs is young: no production use and no external security review yet. Read [vs-soft-lock.md](vs-soft-lock.md) to
+  check you need it at all, and [compare.md](compare.md) for the alternatives.

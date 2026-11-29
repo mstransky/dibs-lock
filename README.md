@@ -93,9 +93,29 @@ No handler to edit? Guard the routes instead: `app = DibsASGI(app, [("PUT", "/or
 name and `Retry-After`, or waits in line. The same one line exists in TypeScript, Java and C#
 ([docs/sdks.md](docs/sdks.md)), and `dibs scan` finds the write paths in your code that could use it.
 
+## Status: what is missing, and what comes before going public
+
+Dibs is young and maintained by one person (replies within about a week). What is proven, and what is not:
+
+**Missing or open**
+- No production use yet, and no external security review (we will ask for one before a public release).
+- A multi-day chaos run is not done; a one-hour soak on a three-node cluster is.
+- The release pipeline (container image, Windows and arm64 builds, package publishing) has not been seen working on a tag.
+- Not measured yet: open loop at tens of thousands of requests a second, and a leader kill with a client that follows the hint.
+- More metrics (fail-closed time, version-conflict rate) and a baseline from a fixed benchmark runner.
+
+**Before going public**
+1. Fix what the first tag pipeline shows and try the publish jobs.
+2. External security review and the multi-day chaos run.
+3. Check every command in the docs on a clean machine.
+4. Final registry names, GitLab project description, Pages and pipeline schedules.
+5. Then the mirror, registries and launch posts, with numbers quoted with their hardware and spread.
+
+The full list is in [docs/roadmap.md](docs/roadmap.md).
+
 ## Try it
 
-One command, with a container (see [docs/deploy.md](docs/deploy.md)):
+New here? The [5-minute quick start](docs/quickstart.md) walks through it. One command, with a container (see [docs/deploy.md](docs/deploy.md)):
 
 ```sh
 docker build -t dibs . && docker run -d --name dibs -p 7878:7878 -v dibs-data:/data dibs
