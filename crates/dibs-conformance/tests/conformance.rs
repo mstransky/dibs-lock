@@ -15,9 +15,11 @@ fn dibsd() -> PathBuf {
         .status()
         .expect("run cargo build -p dibsd");
     assert!(st.success(), "cargo build -p dibsd failed");
-    let exe = std::env::current_exe().expect("test exe");
-    // <target>/<profile>/deps/<test> -> <target>/<profile>/dibsd
-    let profile_dir = exe.parent().and_then(Path::parent).expect("profile dir");
+    // Next to the binary cargo built for this test crate. (The test executable itself can be under `build/`
+    // in a newer cargo, so its parent directories say nothing.)
+    let profile_dir = Path::new(env!("CARGO_BIN_EXE_dibs-conformance"))
+        .parent()
+        .expect("profile dir");
     profile_dir.join(format!("dibsd{}", std::env::consts::EXE_SUFFIX))
 }
 
