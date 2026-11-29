@@ -41,6 +41,7 @@ pub struct Metrics {
     snapshot_ok_at: AtomicU64,
     snapshot_ms: AtomicU64,
     snapshot_failures: AtomicU64,
+    no_leader_ms: AtomicU64,
     snapshots_installed: AtomicU64,
 }
 
@@ -82,6 +83,11 @@ impl Metrics {
         } else {
             self.snapshot_failures.fetch_add(1, Relaxed);
         }
+    }
+
+    /// Time this node spent with no leader known (cluster): new writes fail closed meanwhile.
+    pub fn no_leader(&self, ms: u64) {
+        self.no_leader_ms.fetch_add(ms, Relaxed);
     }
 
     /// A snapshot from the leader replaced this node's state (it had fallen behind the purged log).
@@ -225,6 +231,12 @@ fn render_metrics(hub: &Hub) -> String {
             hub.metrics.snapshot_ms.load(Relaxed),
         );
     }
+    counter(
+        &mut o,
+        "no_leader_seconds_total",
+        "Seconds this node spent with no leader known (cluster); writes fail closed meanwhile.",
+        hub.metrics.no_leader_ms.load(Relaxed) / 1000,
+    );
     counter(
         &mut o,
         "snapshot_failures_total",

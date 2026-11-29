@@ -56,6 +56,15 @@ fn a_follower_that_fell_behind_the_purged_log_installs_a_snapshot() {
         );
         std::thread::sleep(Duration::from_millis(200));
     }
+    // The leader built snapshots on the way (the log was purged) and says how old the last one is and what it cost.
+    assert!(
+        nodes[lead]
+            .metric("dibs_snapshot_age_seconds")
+            .unwrap_or(999)
+            < 60,
+        "the leader reports its last snapshot"
+    );
+    assert!(nodes[lead].metric("dibs_snapshot_duration_ms").is_some());
     // The nodes that never fell behind installed nothing.
     for (i, n) in nodes.iter().enumerate() {
         if i != behind {
@@ -108,6 +117,33 @@ fn a_snapshot_many_times_the_size_of_a_message_arrives_in_chunks() {
             "node {} after 60 s: installed {installed}, owner of `k299` {owner:?}",
             n.id
         );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_node_with_no_leader_counts_the_time_it_fails_closed() {
+    let (mut nodes, dir) = cluster("noleader");
+    for n in nodes.iter_mut() {
+        n.start();
+    }
+    let lead = leader(&nodes, Duration::from_secs(30));
+    let alone = (lead + 1) % 3;
+    let other = (lead + 2) % 3;
+    assert_eq!(nodes[alone].metric("dibs_no_leader_seconds_total"), Some(0));
+    // Leave one node: no quorum, so no leader can be elected and its writes fail closed.
+    nodes[lead].stop();
+    nodes[other].stop();
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        let t = nodes[alone]
+            .metric("dibs_no_leader_seconds_total")
+            .unwrap_or(0);
+        if t >= 2 {
+            break;
+        }
+        assert!(Instant::now() < end, "after 30 s the counter is {t}");
         std::thread::sleep(Duration::from_millis(200));
     }
     let _ = std::fs::remove_dir_all(&dir);

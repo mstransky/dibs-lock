@@ -489,9 +489,10 @@ Items 9-12 are the agent-specific work; 1-8 also count towards it.
   tests in `crates/dibsd/tests/admin.rs` (queue depth rises and falls;
   `/readyz` is 503 on a node with no leader). Tick lag and snapshot
   age/duration (single node) are done. JSON audit log: `--audit-log`, see
-  protocol.md "Audit log" (tests in `admin.rs` and `cluster.rs`). *Still open:*
-  cut-in time per key, fail-closed time and version-conflict
-  rate from SDKs. Done (2026-11-28): the Grafana dashboard and alert rules in `deploy/`, a systemd unit and a single-node Helm chart. Original
+  protocol.md "Audit log" (tests in `admin.rs` and `cluster.rs`). Cut-in time per key, snapshot age and duration on a
+  cluster node, and fail-closed time (`no_leader_seconds_total`, with an alert) are done (2026-11-29, tests in
+  `catchup.rs`). *Dropped:* the version-conflict rate reported by SDKs (it would need a new protocol op and puts the
+  caller's own correctness data on Dibs; ADR 0003; an app counts its own conflicts). Done (2026-11-28): the Grafana dashboard and alert rules in `deploy/`, a systemd unit and a single-node Helm chart. Original
   scope: an HTTP listener (`--admin-listen`, off by default,
   separate from the client port) with:
   - `/metrics` (Prometheus): cut-in time per key, queue depth, grants,

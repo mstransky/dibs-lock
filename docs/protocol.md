@@ -168,8 +168,9 @@ Metrics, all prefixed `dibs_`: gauges `active_keys`, `owned_keys`,
 `cut_in_grants_total`, `reverts_total`, `claims_ended_total{reason}`
 (`released`/`left`/`expired`/`not_acked`), `changes_total`,
 `queue_changes_total`, `reprioritizations_total`, `viewers_joined_total`,
-`snapshot_failures_total`. The tick and snapshot metrics are for a single
-node; a cluster node snapshots through Raft.
+`snapshot_failures_total`. On a cluster node the snapshot metrics describe the snapshots Raft takes on that node (age,
+duration, failures), and `no_leader_seconds_total` counts the seconds the node spent with no leader known, which is
+how long its writes failed closed (sampled at the tick, so it is accurate to about 200 ms per outage).
 On a cluster node also `raft_snapshots_installed_total` (snapshots received from the leader: the node had fallen behind the purged log), `raft_is_leader` (leads with a recent quorum),
 `raft_has_leader`, `raft_term`, `raft_last_log_index`,
 `raft_last_applied_index`, `raft_apply_lag`, `raft_snapshot_index`, `raft_entries_since_snapshot`. Counters count events published on

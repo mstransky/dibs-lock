@@ -80,11 +80,15 @@ pub type Hook = Arc<dyn Fn(u64, &Request, &Response) + Send + Sync>;
 /// events of the entries it covers were never produced here.
 pub type InstallHook = Arc<dyn Fn() + Send + Sync>;
 
+/// Called after a snapshot build: the time it took in ms, and whether it was saved.
+pub type SnapshotHook = Arc<dyn Fn(u64, bool) + Send + Sync>;
+
 #[derive(Clone)]
 pub struct StateMachine {
     inner: Arc<Mutex<Inner>>,
     hook: Option<Hook>,
     on_install: Option<InstallHook>,
+    on_snapshot: Option<SnapshotHook>,
     /// This node's own settings. They are not replicated, so a snapshot never
     /// overrides them: every node must be started with the same flags.
     config: Config,
@@ -106,6 +110,7 @@ impl StateMachine {
             })),
             hook: None,
             on_install: None,
+            on_snapshot: None,
             config,
             dir: None,
             saved: Arc::new(Mutex::new(None)),
@@ -138,6 +143,12 @@ impl StateMachine {
         self
     }
 
+    /// Called after each snapshot this node builds, with how long it took in ms and whether it was saved.
+    pub fn with_snapshot_hook(mut self, hook: SnapshotHook) -> Self {
+        self.on_snapshot = Some(hook);
+        self
+    }
+
     pub fn with_hook(mut self, hook: Hook) -> Self {
         self.hook = Some(hook);
         self
@@ -162,6 +173,19 @@ impl RaftSnapshotBuilder<TypeConfig> for StateMachine {
     type SnapshotData = Cursor<Vec<u8>>;
 
     async fn build_snapshot(
+        &mut self,
+    ) -> Result<SnapshotOf<TypeConfig, Cursor<Vec<u8>>>, io::Error> {
+        let started = std::time::Instant::now();
+        let built = self.build_snapshot_inner().await;
+        if let Some(hook) = &self.on_snapshot {
+            hook(started.elapsed().as_millis() as u64, built.is_ok());
+        }
+        built
+    }
+}
+
+impl StateMachine {
+    async fn build_snapshot_inner(
         &mut self,
     ) -> Result<SnapshotOf<TypeConfig, Cursor<Vec<u8>>>, io::Error> {
         // Under the lock only copy pointers (the engine holds its records in `Arc`s). Serializing, copying and

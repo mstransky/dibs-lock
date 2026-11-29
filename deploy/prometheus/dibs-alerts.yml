@@ -47,6 +47,11 @@ groups:
         labels: { severity: warn }
         annotations:
           summary: "Expiry ticks on {{ $labels.instance }} run {{ $value }} ms late; the host is starved"
+      - alert: DibsFailingClosed
+        expr: increase(dibs_no_leader_seconds_total[5m]) > 30
+        labels: { severity: page }
+        annotations:
+          summary: "{{ $labels.instance }} had no leader for {{ $value }} s of the last 5 minutes: governed writes are refused"
       - alert: DibsSnapshotStale
         expr: dibs_snapshot_age_seconds > 3600
         for: 5m

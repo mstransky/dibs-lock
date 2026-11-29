@@ -1321,7 +1321,16 @@ async fn start_cluster(hub: &Arc<Mutex<Hub>>, opts: &Opts) {
     let sm = StateMachine::open(opts.config.clone(), &dir)
         .expect("open snapshot")
         .with_hook(hook)
-        .with_install_hook(on_install);
+        .with_install_hook(on_install)
+        .with_snapshot_hook({
+            let hub = hub.clone();
+            Arc::new(move |took_ms, ok| {
+                hub.lock()
+                    .unwrap()
+                    .metrics
+                    .snapshot_done(now_ms(), took_ms, ok);
+            })
+        });
     let log = LogStore::open(&dir, !opts.no_flush).expect("open raft log");
     #[cfg(feature = "fault-injection")]
     tokio::spawn(fault_watch(log.clone(), dir.clone()));
@@ -1429,11 +1438,20 @@ async fn start_cluster(hub: &Arc<Mutex<Hub>>, opts: &Opts) {
     // Only the leader proposes ticks. Each is a log entry, so the interval is
     // coarser than a single node's.
     let every = Duration::from_millis(opts.tick_ms.max(200));
+    let tick_hub = hub.clone();
     tokio::spawn(async move {
         let mut iv = tokio::time::interval(every);
+        let mut last = std::time::Instant::now();
         loop {
             iv.tick().await;
-            if raft.current_leader().await == Some(me) {
+            // Time with no leader known here: writes fail closed meanwhile.
+            let leader = raft.current_leader().await;
+            if leader.is_none() {
+                let ms = last.elapsed().as_millis() as u64;
+                tick_hub.lock().unwrap().metrics.no_leader(ms);
+            }
+            last = std::time::Instant::now();
+            if leader == Some(me) {
                 let req = Request::new(Command::Tick, now_ms());
                 let _ = propose.send(Proposal { req, reply: None });
             }
