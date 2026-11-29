@@ -600,8 +600,10 @@ linearizable reads, simultaneous-owner check in the 20-way test (see M3).
   served or the line empties), including the position in every `queued` reply (two more test runs; a model with cut-in
   switched off, or one that never spends the budget, fails at seed 0). *Aging and policies ✅:* waiters that age to high urgency (live, and the flag a tick or a
   policy change sets, which stays if the limit is raised) and a `k/` policy for the cut-in cap and the age limit coming
-  and going (a model without live aging, with policies ignored, or without the kept flag each fail). *Still open:*
-  delegation and viewers in the model.
+  and going (a model without live aging, with policies ignored, or without the kept flag each fail). *Delegation and viewers ✅:* the model also
+  covers delegating to a waiter (the delegator is suspended, does not expire, and gets the key back), and observers
+  (a lease, renew, leave, expiry at a tick, never counted in the line); a model that drops the delegator, or counts
+  viewers in the line, is caught by some seed.
 
 **Security**
 - Auth on connect (the v1 item in protocol.md): token or mTLS, per-actor

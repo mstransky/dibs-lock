@@ -49,6 +49,8 @@ struct Run {
     cut_in: bool,
     /// With `fifo`: waiters age to high urgency and prefix policies come and go.
     aging: bool,
+    /// With `fifo`: owners delegate to waiters, and actors observe keys (viewers).
+    social: bool,
     now: Millis,
     seen: Vec<Token>,
 }
@@ -94,6 +96,26 @@ impl Run {
                         age_to_high_ms: self.rng.chance(80).then(|| self.rng.below(3_000)),
                     }),
                 };
+            }
+            if self.social {
+                match self.rng.below(100) {
+                    0..=11 => {
+                        return Command::Delegate {
+                            key,
+                            token: self.token(),
+                            to: self.token(),
+                        }
+                    }
+                    12..=25 => {
+                        return Command::Observe {
+                            key,
+                            actor: self.actor(),
+                            window_ms,
+                            fields: vec![],
+                        }
+                    }
+                    _ => {}
+                }
             }
             return match self.rng.below(10) {
                 0..=4 => Command::Acquire {
@@ -200,8 +222,18 @@ impl Run {
 /// A second, much simpler implementation of the plain-FIFO rules, written from the protocol and not from the engine:
 /// one owner and one line per key, expiry only at a tick. In `fifo` runs it must predict every reply and the owner and
 /// line of every key after every command.
+/// A deliberate mistake in the model, to show the random runs would notice it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Flaw {
+    /// The delegator is dropped when the delegate ends, instead of getting the key back.
+    NoRevert,
+    /// Viewers count toward the length of the line.
+    ViewersFillTheLine,
+}
+
 #[derive(Default)]
 struct Model {
+    flaw: Option<Flaw>,
     /// The one policy the generator installs, on the prefix `k/`: (cut-in cap, age limit).
     policy: Option<(Option<Millis>, Option<Millis>)>,
     next_token: Token,
@@ -212,8 +244,18 @@ struct Model {
 struct ModelKey {
     owner: Option<ModelClaim>,
     line: Vec<ModelClaim>,
+    /// The owner that handed the key to a waiter; it gets the key back and does not expire meanwhile.
+    suspended: Option<ModelClaim>,
+    viewers: Vec<ModelViewer>,
     /// Time the owners that cut in have held this key since the first waiter was last served.
     spent: Millis,
+}
+
+struct ModelViewer {
+    token: Token,
+    actor: String,
+    window: Millis,
+    expires: Millis,
 }
 
 #[derive(Clone)]
@@ -274,6 +316,7 @@ impl Model {
 
     fn end(&mut self, key: &str, token: Token, l: Lim) -> bool {
         let now = l.now;
+        let flaw = self.flaw;
         let Some(k) = self.keys.get_mut(key) else {
             return false;
         };
@@ -281,6 +324,13 @@ impl Model {
             let old = k.owner.take().unwrap();
             if old.cut_in {
                 k.spent += now - old.since;
+            }
+            if let Some(mut back) = k.suspended.take() {
+                if flaw != Some(Flaw::NoRevert) {
+                    back.expires = now + back.window;
+                    k.owner = Some(back);
+                    return true;
+                }
             }
             if k.line.is_empty() {
                 k.spent = 0;
@@ -312,8 +362,16 @@ impl Model {
             k.owner = Some(next);
             return true;
         }
+        if k.suspended.as_ref().is_some_and(|s| s.token == token) {
+            k.suspended = None;
+            return true;
+        }
         if let Some(i) = k.line.iter().position(|c| c.token == token) {
             k.line.remove(i);
+            return true;
+        }
+        if let Some(i) = k.viewers.iter().position(|v| v.token == token) {
+            k.viewers.remove(i);
             return true;
         }
         false
@@ -331,6 +389,7 @@ impl Model {
                 ..
             } => {
                 let lim = self.lim(key, now, config);
+                let flaw = self.flaw;
                 let k = self.keys.entry(key.clone()).or_default();
                 if let Some(o) = k.owner.as_mut().filter(|o| o.actor == actor.id) {
                     o.expires = now + o.window;
@@ -366,7 +425,12 @@ impl Model {
                     k.owner = Some(c);
                     return reply;
                 }
-                if k.line.len() >= max_queue {
+                let viewers = if flaw == Some(Flaw::ViewersFillTheLine) {
+                    k.viewers.len()
+                } else {
+                    0
+                };
+                if k.line.len() + viewers >= max_queue {
                     return Reply::Error {
                         code: ErrorCode::QueueFull,
                     };
@@ -393,6 +457,16 @@ impl Model {
                         expires_at: o.expires,
                     };
                 }
+                if k.suspended.as_ref().is_some_and(|s| s.token == *token) {
+                    return Reply::Ok;
+                }
+                if let Some(v) = k.viewers.iter_mut().find(|v| v.token == *token) {
+                    v.expires = now + v.window;
+                    return Reply::Viewer {
+                        token: *token,
+                        expires_at: v.expires,
+                    };
+                }
                 match k.position(*token, lim) {
                     Some(i) => Reply::Queued {
                         token: *token,
@@ -414,7 +488,58 @@ impl Model {
                     }
                 }
             }
+            Command::Delegate { key, token, to } => {
+                let err = |code| Reply::Error { code };
+                let Some(k) = self.keys.get_mut(key) else {
+                    return err(ErrorCode::NotOwner);
+                };
+                if k.owner.as_ref().is_none_or(|o| o.token != *token) {
+                    return err(ErrorCode::NotOwner);
+                }
+                if k.suspended.is_some() {
+                    return err(ErrorCode::NestedDelegation);
+                }
+                let Some(i) = k.line.iter().position(|c| c.token == *to) else {
+                    return err(ErrorCode::NotQueued);
+                };
+                let mut delegate = k.line.remove(i);
+                delegate.expires = now + delegate.window;
+                delegate.since = now;
+                delegate.cut_in = false;
+                k.suspended = k.owner.replace(delegate);
+                Reply::Ok
+            }
+            Command::Observe {
+                key,
+                actor,
+                window_ms,
+                ..
+            } => {
+                let k = self.keys.entry(key.clone()).or_default();
+                if let Some(v) = k.viewers.iter_mut().find(|v| v.actor == actor.id) {
+                    v.window = *window_ms;
+                    v.expires = now + window_ms;
+                    return Reply::Viewer {
+                        token: v.token,
+                        expires_at: v.expires,
+                    };
+                }
+                self.next_token += 1;
+                k.viewers.push(ModelViewer {
+                    token: self.next_token,
+                    actor: actor.id.clone(),
+                    window: *window_ms,
+                    expires: now + window_ms,
+                });
+                Reply::Viewer {
+                    token: self.next_token,
+                    expires_at: now + window_ms,
+                }
+            }
             Command::Tick => {
+                for k in self.keys.values_mut() {
+                    k.viewers.retain(|v| v.expires > now);
+                }
                 let lapsed: Vec<(String, Token)> = self
                     .keys
                     .iter()
@@ -473,25 +598,57 @@ fn config(fifo: bool, aging: bool) -> Config {
     }
 }
 
+/// Which rules a run uses; see `Run`.
+#[derive(Clone, Copy)]
+struct Mode {
+    fifo: bool,
+    urgent: bool,
+    cut_in: bool,
+    aging: bool,
+    social: bool,
+}
+
 fn check_seed(seed: u64, fifo: bool, urgent: bool, cut_in: bool, aging: bool, steps: usize) {
+    let mode = Mode {
+        fifo,
+        urgent,
+        cut_in,
+        aging,
+        social: false,
+    };
+    check_mode(seed, mode, steps, None);
+}
+
+fn check_mode(seed: u64, mode: Mode, steps: usize, flaw: Option<Flaw>) {
+    let Mode {
+        fifo,
+        urgent,
+        cut_in,
+        aging,
+        social,
+    } = mode;
     let mut run = Run {
         rng: Rng(seed),
         fifo,
         urgent,
         cut_in,
         aging,
+        social,
         now: 0,
         seen: Vec::new(),
     };
     let mut e = Engine::new(config(fifo, aging));
     let mut twin = e.clone();
-    let mut model = Model::default();
+    let mut model = Model {
+        flaw,
+        ..Model::default()
+    };
     let mut ended: HashSet<Token> = HashSet::new();
     let mut last_seq: HashMap<String, u64> = HashMap::new();
     let mut last_grant: HashMap<String, Token> = HashMap::new();
     for step in 0..steps {
         let at = |what: &str| {
-            format!("seed {seed} fifo={fifo} urgent={urgent} cut_in={cut_in} aging={aging} step {step}: {what}")
+            format!("seed {seed} fifo={fifo} urgent={urgent} cut_in={cut_in} aging={aging} social={social} step {step}: {what}")
         };
         run.now += if run.rng.chance(30) {
             0
@@ -535,6 +692,24 @@ fn check_seed(seed: u64, fifo: bool, urgent: bool, cut_in: bool, aging: bool, st
                     "{}",
                     at(&format!("{key}: line differs from the model after {cmd:?}"))
                 );
+                assert_eq!(
+                    r.and_then(|r| r.suspended.as_ref()).map(|c| c.token),
+                    k.suspended.as_ref().map(|c| c.token),
+                    "{}",
+                    at(&format!(
+                        "{key}: suspended owner differs from the model after {cmd:?}"
+                    ))
+                );
+                let viewers: Vec<Token> =
+                    r.map_or(vec![], |r| r.viewers.iter().map(|v| v.token).collect());
+                assert_eq!(
+                    viewers,
+                    k.viewers.iter().map(|v| v.token).collect::<Vec<_>>(),
+                    "{}",
+                    at(&format!(
+                        "{key}: viewers differ from the model after {cmd:?}"
+                    ))
+                );
             }
         }
         let (reply2, events2) = twin.apply(cmd.clone(), run.now);
@@ -572,7 +747,9 @@ fn check_seed(seed: u64, fifo: bool, urgent: bool, cut_in: bool, aging: bool, st
                 Event::Ended { token, .. } | Event::ViewerLeft { token, .. } => {
                     ended.insert(*token);
                 }
-                Event::Granted { key, token, .. } if fifo && !urgent && !cut_in && !aging => {
+                Event::Granted { key, token, .. }
+                    if fifo && !urgent && !cut_in && !aging && !social =>
+                {
                     let prev = last_grant.insert(key.clone(), *token).unwrap_or(0);
                     assert!(
                         *token > prev,
@@ -665,5 +842,43 @@ fn random_sequences_with_aging_and_policies_follow_the_model() {
     for seed in 0..100 {
         check_seed(seed, true, false, false, true, 600);
         check_seed(seed, true, true, true, true, 600);
+    }
+}
+
+#[test]
+fn random_sequences_with_delegation_and_viewers_follow_the_model() {
+    for seed in 0..100 {
+        let plain = Mode {
+            fifo: true,
+            urgent: false,
+            cut_in: false,
+            aging: false,
+            social: true,
+        };
+        check_mode(seed, plain, 600, None);
+        let all = Mode {
+            urgent: true,
+            cut_in: true,
+            aging: true,
+            ..plain
+        };
+        check_mode(seed, all, 600, None);
+    }
+}
+
+#[test]
+fn the_model_notices_a_delegation_or_viewer_mistake() {
+    let mode = Mode {
+        fifo: true,
+        urgent: true,
+        cut_in: true,
+        aging: true,
+        social: true,
+    };
+    for flaw in [Flaw::NoRevert, Flaw::ViewersFillTheLine] {
+        let caught = (0..100).any(|seed| {
+            std::panic::catch_unwind(|| check_mode(seed, mode, 600, Some(flaw))).is_err()
+        });
+        assert!(caught, "no seed caught the flaw {flaw:?}");
     }
 }
