@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 360" width="800" height="360" role="img" aria-labelledby="t d">
+  <title id="t">How Dibs works</title>
+  <desc id="d">Ana owns a record. An agent and a nightly job call dibs and queue in order. When Ana releases, the agent is told at once and becomes the owner, the job moves up. Every write still carries its version check.</desc>
+  <style>
+    :root { --bg:#f7f8fa; --ink:#1f2933; --mute:#6b7785; --line:#c9d1da; --ana:#2f6fed; --bot:#8a4fd8; --job:#e07b1a; --ok:#16845b; }
+    text { font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; fill:var(--ink); }
+    .bg { fill:var(--bg); stroke:var(--line); }
+    .slot { fill:none; stroke:var(--line); stroke-width:2; stroke-dasharray:6 5; }
+    .lbl { font-size:13px; fill:var(--mute); letter-spacing:.06em; text-transform:uppercase; }
+    .chip rect { rx:10; }
+    .chip text { fill:#fff; font-size:17px; font-weight:600; }
+    .chip .sub { font-size:12px; font-weight:400; opacity:.9; }
+    .cap { font-size:18px; opacity:0; }
+    .foot { font-size:14px; fill:var(--mute); }
+    .push { fill:var(--ok); font-size:14px; font-weight:700; opacity:0; }
+    .ana  { animation: ana 14s infinite; }
+    .bot  { animation: bot 14s infinite; }
+    .job  { animation: job 14s infinite; }
+    .c1 { animation: c1 14s infinite; } .c2 { animation: c2 14s infinite; }
+    .c3 { animation: c3 14s infinite; } .c4 { animation: c4 14s infinite; }
+    .push { animation: push 14s infinite; }
+    @keyframes ana { 0%{transform:translate(-220px,0);opacity:0} 6%{transform:translate(0,0);opacity:1} 60%{transform:translate(0,0);opacity:1}
+                     70%{transform:translate(0,-70px);opacity:0} 100%{transform:translate(0,-70px);opacity:0} }
+    @keyframes bot { 0%,14%{transform:translate(260px,40px);opacity:0} 22%{transform:translate(260px,0);opacity:1} 60%{transform:translate(260px,0);opacity:1}
+                     68%{transform:translate(0,0);opacity:1} 93%{transform:translate(0,0);opacity:1} 99%,100%{transform:translate(0,-70px);opacity:0} }
+    @keyframes job { 0%,28%{transform:translate(460px,40px);opacity:0} 36%{transform:translate(460px,0);opacity:1} 60%{transform:translate(460px,0);opacity:1}
+                     68%{transform:translate(260px,0);opacity:1} 93%{transform:translate(260px,0);opacity:1} 99%,100%{transform:translate(260px,-70px);opacity:0} }
+    @keyframes c1 { 0%{opacity:0} 3%,18%{opacity:1} 22%,100%{opacity:0} }
+    @keyframes c2 { 0%,20%{opacity:0} 24%,48%{opacity:1} 52%,100%{opacity:0} }
+    @keyframes c3 { 0%,52%{opacity:0} 56%,76%{opacity:1} 80%,100%{opacity:0} }
+    @keyframes c4 { 0%,78%{opacity:0} 82%,96%{opacity:1} 99%,100%{opacity:0} }
+    @keyframes push { 0%,60%{opacity:0} 64%,80%{opacity:1} 86%,100%{opacity:0} }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg:#1b2129; --ink:#e6ebf0; --mute:#9aa7b5; --line:#3a4654; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .ana,.bot,.job,.c1,.c2,.c3,.c4,.push { animation:none; }
+      .ana,.bot,.job { opacity:1; } .c3 { opacity:1; }
+      .ana { transform:translate(0,0); } .bot { transform:translate(260px,0); } .job { transform:translate(460px,0); }
+    }
+  </style>
+  <rect class="bg" x="1" y="1" width="798" height="358" rx="14"/>
+
+  <text class="lbl" x="60" y="54">owner</text>
+  <text class="lbl" x="320" y="54">1st in line</text>
+  <text class="lbl" x="520" y="54">2nd in line</text>
+  <text x="60" y="28" font-size="16" style="font-weight:600">Record invoice/4711 is wanted by three actors</text>
+
+  <rect class="slot" x="60" y="68" width="170" height="64" rx="12"/>
+  <rect class="slot" x="320" y="68" width="170" height="64" rx="12"/>
+  <rect class="slot" x="520" y="68" width="170" height="64" rx="12"/>
+
+  <g class="chip ana"><rect x="60" y="68" width="170" height="64" fill="#2f6fed"/><text x="78" y="96">Ana</text><text class="sub" x="78" y="116">human, editing the form</text></g>
+  <g class="chip bot"><rect x="60" y="68" width="170" height="64" fill="#8a4fd8"/><text x="78" y="96">Agent</text><text class="sub" x="78" y="116">AI, wants to update it</text></g>
+  <g class="chip job"><rect x="60" y="68" width="170" height="64" fill="#e07b1a"/><text x="78" y="96">Nightly job</text><text class="sub" x="78" y="116">batch, waits its turn</text></g>
+  <text class="push" x="320" y="152">&#10003; told at once, over its open connection</text>
+
+  <text class="cap c1" x="400" y="204" text-anchor="middle">1. Ana calls dibs on the record and becomes the owner.</text>
+  <text class="cap c2" x="400" y="204" text-anchor="middle">2. The agent and the job call dibs too: they queue, first come first served.</text>
+  <text class="cap c3" x="400" y="204" text-anchor="middle">3. Ana finishes. The agent is the next owner, the job moves up.</text>
+  <text class="cap c4" x="400" y="204" text-anchor="middle">4. Nobody retries in a loop and nobody loses an edit to a race.</text>
+
+  <line x1="40" y1="238" x2="760" y2="238" stroke="var(--line)"/>
+  <text x="400" y="274" text-anchor="middle" font-size="16" style="font-weight:600">Dibs orders the work. Your write keeps its version check (rowVersion / ETag),</text>
+  <text x="400" y="296" text-anchor="middle" font-size="16" style="font-weight:600">so correctness stays in your database.</text>
+  <text class="foot" x="400" y="326" text-anchor="middle">One static binary of about 4 MB &#183; a three-node Raft cluster at about 40 MB per node</text>
+  <text class="foot" x="400" y="346" text-anchor="middle">One line per endpoint in .NET, Java, Python and TypeScript</text>
+</svg>

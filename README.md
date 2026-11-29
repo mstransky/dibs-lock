@@ -3,6 +3,8 @@
 **Who owns this record right now, who is waiting, and in what order** — for
 systems where humans, AI agents and background jobs edit the same data.
 
+<p align="center"><img src="docs/img/how-dibs-works.svg" alt="Animation: Ana owns a record, an agent and a nightly job queue behind her, Ana finishes and the agent becomes the owner" width="800"></p>
+
 Dibs is a small, fast, in-memory coordination service. An actor *calls dibs*
 on a record key: it either becomes the **owner** (a renewable lease) or joins
 a **FIFO queue**. When the owner finishes, the next waiter is granted the key
@@ -25,8 +27,8 @@ enough. You choose Dibs for what it does around the lock:
   and a budget for short jobs to cut in. Every jump is explained.
 - **Everyone sees what is happening.** Presence, your place in line, and a push
   when the record is free, with catch-up after a dropped connection.
-- **An honest safety model.** Advisory and fail-closed. Your version check stays
-  mandatory, so an outage or a bypass costs a retry, never corrupt data.
+- **An honest safety model.** Fail-closed, and never the last word on correctness. Your version
+  check stays mandatory, so an outage or a bypass costs a retry, never corrupt data.
 - **Small to run and to adopt.** One static binary of about 4 MB, a three-node
   Raft cluster at about 40 MB per node, TLS, auth and metrics included, one line
   per endpoint in .NET, Java, Python and TypeScript.
@@ -72,6 +74,24 @@ Young: feature-complete for the first release, not yet used in production.
 
 Not done yet: an external security review, a multi-day chaos run and the first
 published release. See [docs/roadmap.md](docs/roadmap.md).
+
+## Add it to your code
+
+One line on the function that writes the record. Your own version check stays exactly where it is.
+
+```python
+import dibs_lock as dibs
+dibs.connect("127.0.0.1:7878")
+
+@dibs.held("order/{order_id}")           # <- the only new line: wait in line, hold the record, release on return
+def save_order(order_id, changes, expected_version):
+    ...                                  # your write, with your own version check (ADR 0003)
+```
+
+No handler to edit? Guard the routes instead: `app = DibsASGI(app, [("PUT", "/orders/{id}", "order/{id}")])`
+(FastAPI, Flask, Django and any ASGI or WSGI app). A caller that finds the record taken gets `423` with the owner's
+name and `Retry-After`, or waits in line. The same one line exists in TypeScript, Java and C#
+([docs/sdks.md](docs/sdks.md)), and `dibs scan` finds the write paths in your code that could use it.
 
 ## Try it
 
