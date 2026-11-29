@@ -35,7 +35,7 @@ backups. Do not add a service you do not need.
 
 ## What you give up
 
-- **A new service to run.** One static binary or a 3.6 MB container. Three nodes
+- **A new service to run.** One static binary or a container image of under 10 MB. Three nodes
   give you HA; a single node is fine to start ([deploy.md](deploy.md)).
 - **State is in memory.** A single node snapshots to disk; a cluster replicates
   through Raft. Losing all nodes loses locks, never data, because your records

@@ -58,7 +58,7 @@ Each piece exists elsewhere; the combination does not (survey 2026-10):
 | **Dibs** | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ (Raft, 3 nodes) | ✓ |
 
 See [docs/prior-art.md](docs/prior-art.md). Already have a `locked_by` column?
-[Dibs or a lock column?](docs/vs-soft-lock.md) helps you decide.
+[Dibs or a lock column?](docs/vs-soft-lock.md) helps you decide; [Dibs and the alternatives](docs/compare.md) covers Redis, Postgres advisory locks and etcd/ZooKeeper.
 
 ## Status
 
