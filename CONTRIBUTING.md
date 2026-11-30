@@ -21,6 +21,11 @@ Thanks for looking. Dibs is small on purpose: speed and footprint are the produc
 - Dibs never makes a write correct. The caller's version check stays mandatory (ADR 0003).
 - Time comes from the leader and never goes backwards (ADR 0002).
 
+## Good first issues
+
+Issues labelled `good first issue` are small and self-contained: a snippet for an SDK, a docs page, an example
+service. Say in the issue that you are taking it, and ask there if anything is unclear.
+
 ## Licence
 By sending a change you agree that it is licensed under Apache-2.0, the same as the project (see `LICENSE`).
 

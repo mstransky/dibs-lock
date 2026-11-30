@@ -33,8 +33,8 @@ check.
 5. **Operate** (M5): a reboot check on Windows Server. (Metrics, the Grafana dashboard and alert rules are done; the
    version-conflict rate was dropped on purpose, see M5.)
 6. **Adoption** (not engineering, but it decides whether anyone finds Dibs): a quick start that needs only Docker, a
-   recorded demo, honest limits on the first screen, a docs site (GitLab Pages), a Question issue template and a good
-   first issues note, a push mirror, registry listings and a launch plan. Written already: comparison pages
+   recorded demo, honest limits on the first screen, a docs site (GitLab Pages), a push mirror and registry listings. Written already: the Question issue template, a good
+   first issues note, the settings, mirror and launch text ([going-public.md](going-public.md)), comparison pages
    ([compare.md](compare.md)), [for-agents.md](for-agents.md), an examples index and a two-agent demo.
 7. **Registries:** final names (npm becomes `@mstransky/dibs-lock`) and the publish jobs (written, never run).
 
@@ -646,7 +646,9 @@ linearizable reads, simultaneous-owner check in the 20-way test (see M3).
 2. Ask for the external security review and the days-long chaos run; record the result or the accepted risks.
 3. Review the docs against what really works: every command in the quick start and README, on a clean machine.
 4. Pick final registry names (`dibs` is taken on crates.io, npm, PyPI).
-5. Set the GitLab project description and topics, enable Pages, add the pipeline schedules.
-6. Say plainly what is not proven (no production use, no external review, one maintainer) on the first screen.
-7. Then go public: mirror, registries, launch posts. Claims stay as in [performance.md](performance.md): numbers with
+5. Set the GitLab project description and topics, enable Pages, add the pipeline schedules (text ready in
+   [going-public.md](going-public.md)).
+6. Say plainly what is not proven (no production use, no external review, one maintainer) on the first screen. Done:
+   the README "Status" section.
+7. Then go public: mirror, registries, launch posts (drafts in [going-public.md](going-public.md)). Claims stay as in [performance.md](performance.md): numbers with
    hardware and spread, never "production-ready", "faster than Redis" or MCP support.

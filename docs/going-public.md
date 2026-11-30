@@ -1,0 +1,58 @@
+# Going public: settings and launch text
+
+Text to paste when the project goes public. Nothing here has been posted or set. The checklist is in
+[roadmap.md](roadmap.md) ("Before going public"). Numbers always go with their hardware and spread
+([performance.md](performance.md)).
+
+## GitLab project settings
+
+**Description** (about 250 characters):
+
+> Who is editing this record, who is next. Small HA lock-and-FIFO-queue server for records edited by humans, AI agents
+> and jobs. Rust, Raft, SDKs for .NET, Java, Python, TypeScript. Your version check stays the guarantee.
+
+**Topics:** `distributed-lock`, `lock`, `lease`, `queue`, `fifo`, `raft`, `rust`, `coordination`, `concurrency`,
+`optimistic-locking`, `ai-agents`, `multi-agent`, `collaborative-editing`, `presence`, `dotnet`, `java`, `python`,
+`typescript`.
+
+**Settings:** Issues on, Wiki off (the docs live in the repo), protect `main`, container registry on, Pages on.
+Pipeline schedules: `bench`, `audit`, `soak` and `fuzz` run only from a schedule (weekly is enough).
+
+## Mirror
+
+A push mirror to a read-only copy gets the project found by search and by lists that look there first. Put
+"Development happens on GitLab: <canonical URL>" at the top of the mirror's description, send issues to GitLab, and
+keep `repository` in the package manifests pointing at GitLab.
+
+## Launch post (draft)
+
+**Title:** Dibs: a queue for who edits a record next, for humans and AI agents
+
+> Two people, or a person and an agent, open the same record. One saves, the other saves over it. A version check
+> catches the second write, but only after the work is done, and nobody knew who was in there or who was next.
+>
+> Dibs is a small server that answers one question: who owns this record right now, who is waiting, and in what order.
+> An actor calls dibs on a key and becomes the owner (a renewable lease) or joins a FIFO queue. When the owner
+> finishes, the next one is told. Viewers can say they are looking without blocking anyone.
+>
+> What it is not: it does not make writes correct. Your database's version check stays mandatory; Dibs only orders the
+> work and tells people what is going on ([ADR 0003](decisions/0003-report-not-gatekeep.md)). If one app on one
+> Postgres is all you have, an advisory lock may be enough; see [compare.md](compare.md) for when to stay with
+> Redis, Postgres or etcd.
+>
+> Try it in five minutes: [quickstart.md](quickstart.md). The runnable demo has two agents editing one file: without
+> Dibs one edit is lost, with Dibs both survive.
+>
+> State of the project: young, one maintainer, no production use, no external security review yet. Tested with a
+> deterministic core, fault injection and a soak run: <say exactly what was run, with hardware and duration>.
+> Feedback I would value: the wire protocol, the queue rules, and the agent kit.
+
+**Where, spread over about two weeks, one post each, after the release page and the quick start work for someone
+other than the author:** Show HN (`Show HN: Dibs - who is editing this record, who is next (Rust, Raft)`, a weekday
+morning, stay for the comments), r/rust, This Week in Rust, the Rust users forum, and agent-builder communities (lead
+with the demo, not the product). Read each place's self-promotion rules first.
+
+**Do not:** say "production-ready", "battle-tested", "Jepsen-tested" or "faster than Redis"; claim MCP support; say
+agents do better with Dibs (the evaluation in [agent-eval.md](agent-eval.md) did not show that); ask for upvotes; post to
+many channels on one day. When someone says "just use Postgres" or "that is not Redlock", link the comparison page and
+agree where they are right.
