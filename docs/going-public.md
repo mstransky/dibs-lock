@@ -6,10 +6,9 @@ Text to paste when the project goes public. Nothing here has been posted or set.
 
 ## GitLab project settings
 
-**Description** (about 250 characters):
+**Description** (GitLab allows up to 250 characters):
 
-> Who is editing this record, who is next. Small HA lock-and-FIFO-queue server for records edited by humans, AI agents
-> and jobs. Rust, Raft, SDKs for .NET, Java, Python, TypeScript. Your version check stays the guarantee.
+> Who is editing this record, who is next, and did it change while I was watching? Small HA lock-and-FIFO-queue server for humans, AI agents and jobs. Rust, Raft, SDKs for .NET, Java, Python, TypeScript. Your version check stays the guarantee.
 
 **Topics:** `distributed-lock`, `lock`, `lease`, `queue`, `fifo`, `raft`, `rust`, `coordination`, `concurrency`,
 `optimistic-locking`, `ai-agents`, `multi-agent`, `collaborative-editing`, `presence`, `dotnet`, `java`, `python`,
@@ -26,14 +25,15 @@ keep `repository` in the package manifests pointing at GitLab.
 
 ## Launch post (draft)
 
-**Title:** Dibs: a queue for who edits a record next, for humans and AI agents
+**Title:** Dibs: who is editing this record, who is next, and did it change while I was watching?
 
 > Two people, or a person and an agent, open the same record. One saves, the other saves over it. A version check
 > catches the second write, but only after the work is done, and nobody knew who was in there or who was next.
 >
-> Dibs is a small server that answers one question: who owns this record right now, who is waiting, and in what order.
-> An actor calls dibs on a key and becomes the owner (a renewable lease) or joins a FIFO queue. When the owner
-> finishes, the next one is told. Viewers can say they are looking without blocking anyone.
+> Dibs is a small server that answers: who owns this record right now, who is waiting and in what order, and did it
+> change while I was watching? An actor calls dibs on a key and becomes the owner (a renewable lease) or joins a FIFO
+> queue. When the owner finishes, the next one is told. Viewers say they are looking without blocking anyone, and get
+> an event when the owner saves a change.
 >
 > What it is not: it does not make writes correct. Your database's version check stays mandatory; Dibs only orders the
 > work and tells people what is going on ([ADR 0003](decisions/0003-report-not-gatekeep.md)). If one app on one
