@@ -33,7 +33,7 @@ with `--addr 127.0.0.1:7878`.
 dibs ping                                                            # ok now=...
 dibs acquire order/42 --actor ana --kind human --no-wait             # owner ... token=1
 dibs acquire order/42 --actor agent-1 --kind autonomous --no-wait    # busy (exit code 4): owner ana, queue_depth=0
-dibs status order/42                                                 # order/42: held by ana (human), lease ends in ... ms
+dibs status order/42                                                 # order/42: held by ana (human), token 1, lease ends in ... ms
 ```
 
 Without `--no-wait` the second caller would wait in line and be told when it is its turn. `--hold -- COMMAND` runs a
