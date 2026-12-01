@@ -3,8 +3,10 @@
 **Who owns this record right now, who is waiting and in what order, and did it change while I was watching** — for
 systems where humans, AI agents and background jobs edit the same data.
 
+<p align="center"><a href="https://gitlab.com/mstransky/dibs-lock/-/pipelines"><img src="https://gitlab.com/mstransky/dibs-lock/badges/main/pipeline.svg" alt="Pipeline status"></a> <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0"></a> <a href="https://mstransky.gitlab.io/dibs-lock/"><img src="https://img.shields.io/badge/docs-gitlab%20pages-informational" alt="Documentation"></a></p>
 <p align="center"><img src="docs/img/how-dibs-works.svg" alt="Animation: Ana owns a record, an agent and a nightly job queue behind her, Ana finishes and the agent becomes the owner" width="800"></p>
 <p align="center"><img src="docs/img/demo.svg" alt="Terminal recording: one caller takes a record, a second is told it is busy and by whom; two agents editing one record lose an edit without Dibs and keep both with it" width="800"></p>
+<p align="center"><sub>Prefer a story? <a href="https://mstransky.gitlab.io/dibs-lock/a-day-with-dibs.html">A day with Dibs</a> follows one record through a day, in a simple and an advanced version.</sub></p>
 <p align="center"><sub>Real output from the commands in the <a href="docs/quickstart.md">quick start</a> (<code>scripts/make-demo-svg.py</code> regenerates it).</sub></p>
 
 Dibs is a small, fast, in-memory coordination service. An actor *calls dibs*
