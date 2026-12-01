@@ -1,0 +1,59 @@
+site_name: Dibs
+site_description: Who is editing this record, who is next, and did it change while I was watching?
+site_url: https://mstransky.gitlab.io/dibs-lock/
+repo_url: https://gitlab.com/mstransky/dibs-lock
+repo_name: mstransky/dibs-lock
+docs_dir: .site-src
+theme:
+  name: material
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+  features: [navigation.sections, navigation.top, content.code.copy]
+exclude_docs: |
+  going-public.md
+nav:
+  - Home: index.md
+  - Start:
+      - Quick start: quickstart.md
+      - How Dibs works (animated): how-dibs-works.html
+      - Do you need it? : vs-soft-lock.md
+      - Dibs for AI agents: for-agents.md
+  - Use it:
+      - SDKs (TypeScript, Python, Java, C#): sdks.md
+      - Integrate into your app: integrate.md
+      - Deploy: deploy.md
+      - Security: security.md
+  - Compare:
+      - Overview: compare.md
+      - Redis lock: vs-redis-lock.md
+      - Postgres advisory locks: vs-postgres-advisory.md
+      - etcd and ZooKeeper: vs-etcd-zookeeper.md
+  - Reference:
+      - Design rules: design.md
+      - Wire protocol: protocol.md
+      - SDK spec: sdk-spec.md
+      - Decisions:
+        - 0001 Rust core with a deterministic state machine: decisions/0001-rust-core-deterministic-state-machine.md
+        - 0002 In-memory state, HA via embedded Raft (openraft): decisions/0002-in-memory-state-raft-ha.md
+        - 0003 Dibs reports and orders; the caller's version check guarantees correctness: decisions/0003-report-not-gatekeep.md
+        - 0004 Newline-delimited JSON over TCP as the v0 wire protocol: decisions/0004-ndjson-tcp-protocol.md
+        - 0005 One package name, dibs-lock, on every registry: decisions/0005-naming-and-registry-ids.md
+        - 0006 Explicit urgency with aging, set by prefix policy: decisions/0006-urgency-and-aging.md
+        - 0007 Agents reach Dibs through a UTCP manual of CLI call templates: decisions/0007-utcp-manual-over-cli.md
+        - 0008 HA approach — embedded Raft, flush on by default, no-flush option: decisions/0008-ha-approach.md
+        - 0009 Fail closed by default; an app may let chosen actors write without Dibs when it is down: decisions/0009-fail-open-per-actor.md
+        - 0010 A long queue tells only the waiters inside the cut: decisions/0010-queue-event-cut.md
+        - 0011 No advisory level - every hold comes with the caller's version check: decisions/0011-no-advisory-level.md
+  - Examples and background:
+      - Example, React sidecar: example-react-sidecar.md
+      - Prior art: prior-art.md
+      - Scoping a rollout: scoping.md
+      - How agents work on Dibs: agentic-coding.md
+  - Evidence:
+      - Performance: performance.md
+      - Testing: testing.md
+      - Agent evaluation: agent-eval.md
+      - Roadmap: roadmap.md

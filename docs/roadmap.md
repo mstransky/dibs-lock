@@ -8,6 +8,11 @@ check.
 *Updated 2026-11-29. The detail for each item is in its milestone below.*
 
 **Working on now**
+- **The failed 24-hour soak.** The first run (2026-11-29 to 30, three nodes on the laptop) ended with one "two owners of
+  soak/hot" violation in 30.8 million cycles; cause unknown (a machine stall longer than the 2 s lease would look the
+  same, a bug on a leader change would too). `dibs-soak` now reports how long the first owner had been inside; a
+  rerun started 2026-12-01 07:12 and ends 2026-12-02. If it repeats with a short time inside, it is a bug and the first
+  thing to fix. Details in [performance.md](performance.md).
 - Adoption work from the repository review (quick start, demo recording and honest limits are done) and the remaining
   performance checks (see "Missing or open" and "Before going public").
 

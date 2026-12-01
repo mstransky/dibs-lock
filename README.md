@@ -1,6 +1,6 @@
 # Dibs
 
-**Who owns this record right now, who is waiting, and in what order** — for
+**Who owns this record right now, who is waiting and in what order, and did it change while I was watching** — for
 systems where humans, AI agents and background jobs edit the same data.
 
 <p align="center"><img src="docs/img/how-dibs-works.svg" alt="Animation: Ana owns a record, an agent and a nightly job queue behind her, Ana finishes and the agent becomes the owner" width="800"></p>

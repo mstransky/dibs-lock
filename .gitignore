@@ -25,3 +25,5 @@ examples/notes-api-spring/target/
 
 # The Windows service wrapper is source, not build output
 !crates/dibsd/src/bin/
+/public/
+/.site-src/
