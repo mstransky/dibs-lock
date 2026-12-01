@@ -375,6 +375,28 @@ publish-maven:
         (cd "$m" && mvn -B -q install -DskipTests && mvn -B -s "$CI_PROJECT_DIR/sdk/java/settings.xml" deploy -DskipTests -DaltDeploymentRepository="gitlab::${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/maven") || exit 1
       done
 
+# Maven Central (manual, never run). Needs CI/CD variables (masked, protected): CENTRAL_USERNAME and CENTRAL_PASSWORD (a
+# Sonatype Central user token), GPG_PRIVATE_KEY (armored, base64) and GPG_PASSPHRASE. The namespace io.gitlab.mstransky is
+# verified. Each module is uploaded as its own deployment and left waiting in the Central portal ("autoPublish" is off):
+# check the deployments there and press Publish, which cannot be undone.
+publish-maven-central:
+  extends: .publish
+  image: maven:3.9-eclipse-temurin-17
+  script:
+    - apt-get update -qq && apt-get install -y -qq gnupg > /dev/null
+    - echo "$GPG_PRIVATE_KEY" | base64 -d | gpg --batch --import
+    - export MAVEN_GPG_PASSPHRASE="$GPG_PASSPHRASE"
+    - |
+      cat > "$CI_PROJECT_DIR/central-settings.xml" <<EOF
+      <settings><servers><server><id>central</id><username>${CENTRAL_USERNAME}</username><password>${CENTRAL_PASSWORD}</password></server></servers></settings>
+      EOF
+    - cd sdk/java
+    # The client first, installed locally (the others depend on it), then the rest in dependency order.
+    - |
+      for m in . jpa spring junit testcontainers starter starter-test; do
+        (cd "$m" && mvn -B -q install -DskipTests -Dgpg.skip && mvn -B -s "$CI_PROJECT_DIR/central-settings.xml" -Pcentral deploy -DskipTests) || exit 1
+      done
+
 publish-nuget:
   extends: .publish
   image: mcr.microsoft.com/dotnet/sdk:9.0

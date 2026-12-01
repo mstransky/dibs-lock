@@ -14,6 +14,19 @@
       <url>https://www.apache.org/licenses/LICENSE-2.0.txt</url>
     </license>
   </licenses>
+  <url>https://gitlab.com/mstransky/dibs-lock</url>
+  <scm>
+    <connection>scm:git:https://gitlab.com/mstransky/dibs-lock.git</connection>
+    <developerConnection>scm:git:git@gitlab.com:mstransky/dibs-lock.git</developerConnection>
+    <url>https://gitlab.com/mstransky/dibs-lock</url>
+  </scm>
+  <developers>
+    <developer>
+      <id>mstransky</id>
+      <name>Michal Stransky</name>
+      <url>https://gitlab.com/mstransky</url>
+    </developer>
+  </developers>
   <properties>
     <maven.compiler.release>11</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
@@ -63,4 +76,42 @@
       </plugin>
     </plugins>
   </build>
+  <!-- Maven Central: sources and javadoc jars, GPG signatures and the upload. Used only by the manual
+       publish-maven-central job (mvn -Pcentral deploy); a normal build never runs it. -->
+  <profiles>
+    <profile>
+      <id>central</id>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-source-plugin</artifactId>
+            <version>3.3.1</version>
+            <executions><execution><id>attach-sources</id><goals><goal>jar-no-fork</goal></goals></execution></executions>
+          </plugin>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-javadoc-plugin</artifactId>
+            <version>3.6.3</version>
+            <configuration><doclint>none</doclint><quiet>true</quiet></configuration>
+            <executions><execution><id>attach-javadocs</id><goals><goal>jar</goal></goals></execution></executions>
+          </plugin>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-gpg-plugin</artifactId>
+            <version>3.2.7</version>
+            <configuration><gpgArguments><arg>--pinentry-mode</arg><arg>loopback</arg></gpgArguments></configuration>
+            <executions><execution><id>sign-artifacts</id><phase>verify</phase><goals><goal>sign</goal></goals></execution></executions>
+          </plugin>
+          <plugin>
+            <groupId>org.sonatype.central</groupId>
+            <artifactId>central-publishing-maven-plugin</artifactId>
+            <version>0.8.0</version>
+            <extensions>true</extensions>
+            <configuration><publishingServerId>central</publishingServerId><autoPublish>false</autoPublish></configuration>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+  </profiles>
 </project>

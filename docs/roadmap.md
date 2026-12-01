@@ -64,8 +64,7 @@ Things the agents cannot do: they need an account, a credential, a runner, or a 
   the `dibsd` request path, auth and TLS, Raft and snapshots, the CLI and the CI and publish jobs. Every confirmed finding gets
   a fix and a test or a written accepted risk in [security.md](security.md); call it an AI-assisted audit, never an external
   review. (2) The external human review: you ask for it.
-- [ ] Maven Central: verify the namespace `io.gitlab.mstransky` in the Sonatype Central portal (a temporary public GitLab
-  project named with the verification key), then create a publishing token and a GPG key. Then the Central publish job.
+- [ ] Maven Central: the namespace `io.gitlab.mstransky` is verified (2026-12-01). The `publish-maven-central` job and a `central` profile in every Java pom (sources, javadoc, signatures, upload; checked locally with a throwaway key) are written, never run. Still yours: a Central user token and a GPG key (public part to a key server), stored as the masked, protected CI variables `CENTRAL_USERNAME`, `CENTRAL_PASSWORD`, `GPG_PRIVATE_KEY` (base64) and `GPG_PASSPHRASE`. Uploads wait in the portal until you press Publish.
 
 **Decisions**
 - [x] **Conformance runs in the SDKs: decided not to (2026-11-28, option a).** The Rust runner checks the server against the fixtures and each SDK has its own tests against a real `dibsd`; a second runner per language would repeat the server check. Revisit when someone outside the project writes an SDK and wants a conformance kit. The options were: The fixtures (`conformance/*.ndjson`) are ops and expected events, but the SDKs
