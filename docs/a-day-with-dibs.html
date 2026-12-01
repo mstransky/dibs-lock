@@ -75,6 +75,7 @@
     opacity: 0; transition: opacity .4s; }
   .ping.on { opacity: 1; }
 
+  .tabs { margin: 0 0 12px; display: flex; gap: 8px; }
   .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 14px 0; }
   button.c { border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 8px; padding: 6px 14px; font: inherit; font-size: .9rem; cursor: pointer; }
   button.c:hover { border-color: var(--accent); }
@@ -96,8 +97,8 @@
 <button class="themebtn" id="themebtn" type="button">Light / dark</button>
 <div class="wrap">
   <h1>A day with Dibs</h1>
-  <p class="lead">One record, <code>title/42</code>, and five callers: Ann, Ben, a nightly job, a security correction, and Dana who only watches. Press play, or step through. Every move is something Dibs really does
-    (<a href="design.md">design rules</a>, <a href="protocol.md">protocol</a>).</p>
+  <p class="lead">One record, <code>title/42</code>. Start with the <b>simple</b> story (two people and a watcher), then see the <b>advanced</b> one: a nightly job that checks the line and comes back later, a statistics agent that Ann lets go ahead by hand, and an urgent security correction. Every move is something Dibs really does (<a href="design.md">design rules</a>, <a href="protocol.md">protocol</a>).</p>
+  <div class="tabs"><button class="c main" id="tab-simple" type="button">Simple usage</button> <button class="c" id="tab-adv" type="button">Advanced usage</button></div>
 
   <div class="stage" id="stage" aria-label="Animated diagram of who owns the record and who waits">
     <div class="rec"><span>record <b>title/42</b></span><span>version <span class="ver" id="ver">v7</span></span></div>
@@ -110,6 +111,7 @@
     <div class="actor gone" id="ann"><b>Ann</b><small>human</small></div>
     <div class="actor gone" id="ben"><b>Ben</b><small>human</small></div>
     <div class="actor gone" id="job"><b>nightly-reprice</b><small>background job</small></div>
+    <div class="actor gone" id="stat"><b>stats-agent</b><small>statistics agent</small></div>
     <div class="actor gone" id="sec"><b>security-fix</b><small>agent</small><span class="tag">urgent</span></div>
     <div class="actor gone view" id="dana"><b>Dana</b><small>human, watching</small></div>
   </div>
@@ -131,32 +133,51 @@
 
 <script>
 (function () {
-  var Q = [35, 56.5, 78];            // left % of waiting slots (first in line on the left)
-  var OWN = [4.5, 74], SUS = [4.5, 176], QT = 74, VW = [35, 176];
-  var steps = [
-    { h: "A record nobody is editing", p: "<code>title/42</code> is at version v7. Dibs knows it is free.", r: "Nothing is owned, nothing waits.",
-      ver: "v7", pos: {} },
-    { h: "Ann calls dibs", p: "The key is free, so Ann becomes the <b>owner</b> at once. She holds a lease that she renews while she works; if she walks away, it runs out.", r: "Rule 1: acquire a free key and you own it. Event: <code>granted</code> (immediate).",
-      lease: true, pos: { ann: ["own"] } },
-    { h: "Ben calls dibs, and Dana starts watching", p: "Ben is told it is taken and by whom, and joins the line. Dana only wants to see what happens; watching never blocks anyone and she never queues.", r: "Rules 1 and 12: FIFO queue; viewers are separate. Events: <code>queue_changed</code>, <code>viewer_joined</code>.",
-      lease: true, pos: { ann: ["own"], ben: ["q", 0], dana: ["view"] } },
-    { h: "A nightly job joins the line", p: "A background job wants the same record. It waits behind Ben, like everyone else.", r: "The queue is plain first come, first served.",
-      lease: true, pos: { ann: ["own"], ben: ["q", 0], job: ["q", 1], dana: ["view"] } },
-    { h: "Ann lets the job go first", p: "Ann's change depends on the job's, so she hands the key to it. The job owns the record now. Ann is not removed: she keeps her place and her lease is paused. Ben still waits.", r: "Rule 7: delegate. Event: <code>granted</code> with <code>delegated: true</code>.",
-      lease: true, pos: { job: ["own"], ann: ["sus"], ben: ["q", 0], dana: ["view"] } },
-    { h: "The job finishes, and the key goes back to Ann", p: "The job saves its price change and releases. The key returns to Ann, not to Ben, because she only lent it. Dana sees the change arrive without asking.", r: "Event: <code>reverted</code> to Ann; <code>changed</code> to everyone watching.",
-      ver: "v8", ping: "changed: price", lease: true, pos: { ann: ["own"], ben: ["q", 0], job: ["gone"], dana: ["view"] } },
-    { h: "A security correction arrives", p: "It is urgent, so it goes ahead of Ben. It does not throw Ann out: nobody is pushed out of a turn in progress. It waits for her to finish.", r: "Rule 4: highest urgency first, only on release. No mid-session preemption.",
-      lease: true, pos: { ann: ["own"], sec: ["q", 0], ben: ["q", 1], dana: ["view"] } },
-    { h: "Ann saves and releases", p: "Ann's save goes to the database with its version. Dibs then promotes the security correction, not Ben. Ben's place is kept, one step further back than before.", r: "Event: <code>granted</code> (<code>why: urgent</code>); <code>changed</code> to Dana.",
-      ver: "v9", ping: "changed: name", lease: true, pos: { sec: ["own"], ben: ["q", 0], ann: ["gone"], dana: ["view"] } },
-    { h: "The correction is done; Ben is next", p: "After the fix is saved, the normal order resumes: Ben has waited longest, so Ben goes.", r: "Back to arrival order. Event: <code>granted</code> (<code>why: fifo</code>).",
-      ver: "v10", ping: "changed: policy", lease: true, pos: { ben: ["own"], sec: ["gone"], dana: ["view"] } },
-    { h: "Everyone had their turn", p: "Ben saves, and the record is free again. Nobody overwrote anybody, nobody guessed who was in there, and Dana never had to refresh.", r: "Release carries the change; the record goes idle.",
-      ver: "v11", ping: "changed: title", pos: { ben: ["gone"], dana: ["view"] } }
-  ];
+  var Q = [35, 56.5, 78];
+  var OWN = [4.5, 74], SUS = [4.5, 176], QT = 74, VT = 176, VL = [35, 56.5];
+  var STORIES = {
+    simple: [
+      { h: "A record nobody is editing", p: "<code>title/42</code> is at version v7. Dibs knows it is free.", r: "Nothing is owned, nothing waits.",
+        ver: "v7", pos: {} },
+      { h: "Ann calls dibs", p: "The key is free, so Ann becomes the <b>owner</b> at once. She holds a lease that she renews while she works; if she walks away, it runs out.", r: "Rule 1: acquire a free key and you own it. Event: <code>granted</code> (immediate).",
+        lease: true, pos: { ann: ["own"] } },
+      { h: "Ben calls dibs, and Dana watches", p: "Ben is told it is taken and by whom, and joins the line. Dana only wants to see what happens; watching never blocks anyone and she never queues.", r: "FIFO queue; viewers are separate. Events: <code>queue_changed</code>, <code>viewer_joined</code>.",
+        lease: true, pos: { ann: ["own"], ben: ["q", 0], dana: ["view", 0] } },
+      { h: "Ann saves and releases; Ben is next", p: "Ann saves with her version and lets go. Dibs tells Ben at once, and Dana sees the change arrive without asking.", r: "Events: <code>granted</code> (<code>why: fifo</code>) to Ben, <code>changed</code> to Dana.",
+        ver: "v8", ping: "changed: price", lease: true, pos: { ben: ["own"], dana: ["view", 0] } },
+      { h: "Ben saves, and the record is free", p: "Nobody overwrote anybody, nobody guessed who was in there, and Dana never had to refresh.", r: "Release carries the change; the record goes idle.",
+        ver: "v9", ping: "changed: title", pos: { dana: ["view", 0] } }
+    ],
+    adv: [
+      { h: "A record nobody is editing", p: "<code>title/42</code> is at version v7. Dibs knows it is free.", r: "Nothing is owned, nothing waits.",
+        ver: "v7", pos: {} },
+      { h: "Ann calls dibs", p: "The key is free, so Ann becomes the <b>owner</b> at once, with a renewable lease.", r: "Event: <code>granted</code> (immediate).",
+        lease: true, pos: { ann: ["own"] } },
+      { h: "Ben calls dibs, and Dana watches", p: "Ben joins the line. Dana only watches and never queues.", r: "Events: <code>queue_changed</code>, <code>viewer_joined</code>.",
+        lease: true, pos: { ann: ["own"], ben: ["q", 0], dana: ["view", 0] } },
+      { h: "The nightly job looks at the line, and comes back later", p: "The job is not in a hurry. It asks for the status, sees an owner and a person waiting, and decides to try again after the day's work instead of joining. A status look takes no place in the line.", r: "Read only: <code>status</code>. Nothing changes for anyone. This is the job's own choice, not a Dibs rule.",
+        lease: true, pos: { ann: ["own"], ben: ["q", 0], dana: ["view", 0], job: ["view", 1] } },
+      { h: "A statistics agent joins the line", p: "The agent needs the record too, and it takes its place behind Ben.", r: "Plain arrival order. Event: <code>queue_changed</code>.",
+        lease: true, pos: { ann: ["own"], ben: ["q", 0], stat: ["q", 1], dana: ["view", 0], job: ["gone"] } },
+      { h: "Ann lets the statistics agent go ahead, by hand", p: "Ann's change needs the agent's numbers first, so she chooses to hand the key to it. The agent owns the record now. Ann keeps her place and her lease is paused. Ben still waits.", r: "Rule 7: <code>delegate</code>, an owner's own decision. Event: <code>granted</code> with <code>delegated: true</code>.",
+        lease: true, pos: { stat: ["own"], ann: ["sus"], ben: ["q", 0], dana: ["view", 0] } },
+      { h: "The agent finishes, and the key goes back to Ann", p: "The agent saves its figures and releases. The key returns to Ann, not to Ben, because she only lent it. Dana sees the change.", r: "Events: <code>reverted</code> to Ann; <code>changed</code> to everyone watching.",
+        ver: "v8", ping: "changed: stats", lease: true, pos: { ann: ["own"], ben: ["q", 0], stat: ["gone"], dana: ["view", 0] } },
+      { h: "A security correction arrives", p: "It is urgent, so it goes ahead of Ben. It does not throw Ann out: nobody is pushed out of a turn in progress. It waits for her to finish.", r: "Rule 4: highest urgency first, only on release. No mid-session preemption.",
+        lease: true, pos: { ann: ["own"], sec: ["q", 0], ben: ["q", 1], dana: ["view", 0] } },
+      { h: "Ann saves and releases", p: "Ann's save goes to the database with its version. Dibs then promotes the security correction, not Ben. Ben keeps his place.", r: "Event: <code>granted</code> (<code>why: urgent</code>); <code>changed</code> to Dana.",
+        ver: "v9", ping: "changed: name", lease: true, pos: { sec: ["own"], ben: ["q", 0], ann: ["gone"], dana: ["view", 0] } },
+      { h: "The correction is done; Ben is next", p: "Back to arrival order: Ben has waited longest, so Ben goes.", r: "Event: <code>granted</code> (<code>why: fifo</code>).",
+        ver: "v10", ping: "changed: policy", lease: true, pos: { ben: ["own"], sec: ["gone"], dana: ["view", 0] } },
+      { h: "Ben saves, and the record is free again", p: "The line is empty. Nobody overwrote anybody.", r: "Release carries the change; the record goes idle.",
+        ver: "v11", ping: "changed: title", pos: { ben: ["gone"], dana: ["view", 0] } },
+      { h: "The nightly job comes back", p: "Later the job tries again. The key is free, so it becomes the owner at once, with no wait.", r: "Event: <code>granted</code> (immediate).",
+        lease: true, pos: { job: ["own"], dana: ["view", 0] } }
+    ]
+  };
+  var steps = STORIES.simple, mode = "simple";
   var el = function (id) { return document.getElementById(id); };
-  var names = ["ann", "ben", "job", "sec", "dana"];
+  var names = ["ann", "ben", "job", "stat", "sec", "dana"];
   var cur = 0, timer = null, reduce = window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   function place(id, spec) {
@@ -166,7 +187,7 @@
     var l, t;
     if (spec[0] === "own") { l = OWN[0]; t = OWN[1]; a.classList.add("owner"); }
     else if (spec[0] === "sus") { l = SUS[0]; t = SUS[1]; a.classList.add("sus"); }
-    else if (spec[0] === "view") { l = VW[0]; t = VW[1]; }
+    else if (spec[0] === "view") { l = VL[spec[1] || 0]; t = VT; }
     else { l = Q[spec[1]]; t = QT; a.classList.add("wait"); }
     a.style.left = l + "%"; a.style.top = t + "px";
     var tag = a.querySelector(".tag"); if (tag && spec[0] === "own") tag.style.display = "none"; else if (tag) tag.style.display = "";
@@ -182,7 +203,7 @@
     if (s.ping) { pg.textContent = s.ping; setTimeout(function () { pg.classList.add("on"); }, 500); }
     el("say").innerHTML = "<h2>" + (cur + 1) + ". " + s.h + "</h2><p>" + s.p + "</p><p class=\"rule\">" + s.r + "</p>";
     var d = el("dots").children; for (var k = 0; k < d.length; k++) d[k].className = k === cur ? "on" : "";
-    try { history.replaceState(null, "", "#" + (cur + 1)); } catch (e) {}
+    try { history.replaceState(null, "", "#" + (mode === "adv" ? "adv" : "simple") + (cur + 1)); } catch (e) {}
     if (cur === steps.length - 1) stop();
   }
   function play() {
@@ -192,7 +213,16 @@
   }
   function stop() { clearInterval(timer); timer = null; el("play").textContent = "Play"; }
   var dots = el("dots");
-  steps.forEach(function (_, k) { var i = document.createElement("i"); i.title = "Step " + (k + 1); i.onclick = function () { stop(); show(k); }; dots.appendChild(i); });
+  function setMode(m, at) {
+    stop(); mode = m; steps = STORIES[m];
+    el("tab-simple").classList.toggle("main", m === "simple");
+    el("tab-adv").classList.toggle("main", m === "adv");
+    dots.innerHTML = "";
+    steps.forEach(function (_, k) { var i = document.createElement("i"); i.title = "Step " + (k + 1); i.onclick = function () { stop(); show(k); }; dots.appendChild(i); });
+    show(at || 0);
+  }
+  el("tab-simple").onclick = function () { setMode("simple"); };
+  el("tab-adv").onclick = function () { setMode("adv"); };
   el("play").onclick = function () { timer ? stop() : play(); };
   el("next").onclick = function () { stop(); show(cur + 1); };
   el("prev").onclick = function () { stop(); show(cur - 1); };
@@ -201,10 +231,12 @@
     var r = document.documentElement, dark = r.getAttribute("data-theme") === "dark" || (!r.getAttribute("data-theme") && matchMedia("(prefers-color-scheme: dark)").matches);
     r.setAttribute("data-theme", dark ? "light" : "dark");
   };
-  var start = parseInt((location.hash || "").slice(1), 10);
-  show(start >= 1 && start <= steps.length ? start - 1 : 0);
-  if (!reduce && !(start >= 1)) setTimeout(function () { if (!timer && cur === 0) play(); }, 1200);
+  var m = /^#(simple|adv)(\d+)$/.exec(location.hash || "");
+  var at = m ? Math.min(parseInt(m[2], 10), STORIES[m[1]].length) - 1 : 0;
+  setMode(m ? m[1] : "simple", at);
+  if (!reduce && !m) setTimeout(function () { if (!timer && cur === 0) play(); }, 1200);
 })();
+
 </script>
 </body>
 </html>
