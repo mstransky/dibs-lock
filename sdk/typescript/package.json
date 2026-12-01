@@ -11,7 +11,7 @@
     "./api": { "types": "./dist/src/api.d.ts", "default": "./dist/src/api.js" }
   },
   "typesVersions": { "*": { "testing": ["dist/src/testing.d.ts"], "presence": ["dist/src/presence.d.ts"], "api": ["dist/src/api.d.ts"] } },
-  "files": ["dist", "native"],
+  "files": ["dist/src", "native"],
   "engines": { "node": ">=16" },
   "scripts": {
     "build": "tsc",

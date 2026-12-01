@@ -219,8 +219,11 @@ release-windows:
   needs: []
   tags: [saas-windows-medium-amd64]
   allow_failure: true
+  # GitLab's shared Windows runners are not available to every plan; without one this job waits for a runner for
+  # hours ("no matching runners"). Start it by hand where a Windows runner exists.
   rules:
     - if: $CI_COMMIT_TAG
+      when: manual
   variables:
     CARGO_HOME: "$CI_PROJECT_DIR\\.cargo"
   script:
