@@ -4,7 +4,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>dev.dibs</groupId>
   <artifactId>dibs-spring</artifactId>
-  <version>0.1.0</version>
+  <version>0.1.1</version>
   <packaging>jar</packaging>
   <name>Dibs Spring filter</name>
   <description>Servlet filter and Spring Boot auto-configuration: hold a record while a request that changes it runs.</description>
@@ -34,7 +34,7 @@
     <dependency>
       <groupId>dev.dibs</groupId>
       <artifactId>dibs-client</artifactId>
-      <version>0.1.0</version>
+      <version>0.1.1</version>
     </dependency>
     <dependency>
       <groupId>org.springframework</groupId>

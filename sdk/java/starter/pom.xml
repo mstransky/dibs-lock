@@ -4,7 +4,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>dev.dibs</groupId>
   <artifactId>dibs-spring-boot-starter</artifactId>
-  <version>0.1.0</version>
+  <version>0.1.1</version>
   <packaging>jar</packaging>
   <name>Dibs Spring Boot starter</name>
   <description>One dependency for a Spring Boot app: the client, the filter, the @Held annotation, the optional exposed API and the JPA root-version listener.</description>
@@ -18,17 +18,17 @@
     <dependency>
       <groupId>dev.dibs</groupId>
       <artifactId>dibs-client</artifactId>
-      <version>0.1.0</version>
+      <version>0.1.1</version>
     </dependency>
     <dependency>
       <groupId>dev.dibs</groupId>
       <artifactId>dibs-spring</artifactId>
-      <version>0.1.0</version>
+      <version>0.1.1</version>
     </dependency>
     <dependency>
       <groupId>dev.dibs</groupId>
       <artifactId>dibs-jpa</artifactId>
-      <version>0.1.0</version>
+      <version>0.1.1</version>
     </dependency>
   </dependencies>
 </project>
