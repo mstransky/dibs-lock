@@ -32,7 +32,7 @@ check.
 2. **Stress and chaos** (M6): a days-long run. **The first 24-hour run (laptop, 2026-11-30) failed with one "two owners"
    violation; cause unknown, rerun in progress (see [performance.md](performance.md)).** A one-hour soak on a three-node arm64 cluster passed, and so are kills,
    fault injection, partitions, slow disks, reconnect storms and clock steps.
-3. **Security:** an external review (you have to ask for it). No lockout on guessing a secret (accepted risk).
+3. **Security:** an external review (you have to ask for it). No lockout on guessing a secret (accepted risk); an AI-assisted audit with the `security-audit` skill is planned first (see "To do for you").
 4. **Performance checks not done:** open loop at tens of thousands of requests per second (needs a faster generator),
    a leader kill with a client that follows the hint, a baseline from a fixed runner, a snapshot receiver that streams
    to disk, sharded snapshot cloning. Done on Hetzner arm64 (2026-11-29): a 2,000-client run, one node, stall and leader kill.
@@ -58,6 +58,14 @@ Things the agents cannot do: they need an account, a credential, a runner, or a 
 - [ ] A release page for the prebuilt binaries. The tag pipeline now builds Linux x86_64 and aarch64 (static) and pushes the `dibs` image to the registry (`container-image`, kaniko; written, first run on the next tag). The image is now one tag for amd64 and arm64 (a kaniko run per platform, then `manifest-tool`; the Dockerfile has no RUN step so arm64 needs no emulation), and a tag also builds the Windows binaries into a zip and runs the service smoke test on GitLab's Windows runner (`release-windows`), plus a manual `rust-arm64` test job. All written, none run yet: the first tag is the test.
 - [ ] Pipeline schedules in GitLab for the `bench`, `audit` and `fuzz` jobs; they have never run. Look at the first
   pipeline of the current commit, the Windows job in particular (it is allowed to fail until you have seen it pass).
+- [ ] **Security audit, two passes.** (1) An AI-assisted pass with the Cloudflare `security-audit` skill
+  (github.com/cloudflare/security-audit-skill, MIT; read on 2026-12-01: no network code, source-first, needs a no-network
+  sandbox for any execution, so Docker with the network off on this machine). Run it after the 24-hour chaos run, scoped to
+  the `dibsd` request path, auth and TLS, Raft and snapshots, the CLI and the CI and publish jobs. Every confirmed finding gets
+  a fix and a test or a written accepted risk in [security.md](security.md); call it an AI-assisted audit, never an external
+  review. (2) The external human review: you ask for it.
+- [ ] Maven Central: verify the namespace `io.gitlab.mstransky` in the Sonatype Central portal (a temporary public GitLab
+  project named with the verification key), then create a publishing token and a GPG key. Then the Central publish job.
 
 **Decisions**
 - [x] **Conformance runs in the SDKs: decided not to (2026-11-28, option a).** The Rust runner checks the server against the fixtures and each SDK has its own tests against a real `dibsd`; a second runner per language would repeat the server check. Revisit when someone outside the project writes an SDK and wants a conformance kit. The options were: The fixtures (`conformance/*.ndjson`) are ops and expected events, but the SDKs
