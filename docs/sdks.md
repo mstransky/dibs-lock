@@ -143,7 +143,7 @@ It finds `dibsd` in `$DIBSD`, inside the package, in a Dibs checkout's `target/d
 ## 9. Spring Boot in two lines
 
 ```xml
-<dependency><groupId>dev.dibs</groupId><artifactId>dibs-spring-boot-starter</artifactId><version>0.1.1</version></dependency>
+<dependency><groupId>io.gitlab.mstransky</groupId><artifactId>dibs-spring-boot-starter</artifactId><version>0.1.1</version></dependency>
 ```
 
 Set `dibs.endpoint=127.0.0.1:7878`, add `@Held("note/{id}")` to a service method, and mark child entities with
