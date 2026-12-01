@@ -101,7 +101,8 @@ Dibs is young and maintained by one person (replies within about a week). What i
 
 **Missing or open**
 - No production use yet, and no external security review (we will ask for one before a public release).
-- A multi-day chaos run is not done; a one-hour soak on a three-node cluster is.
+- A multi-day chaos run is not done. A one-hour soak on a three-node cluster passed; a 24-hour run on a laptop ended
+  with one "two owners" violation that is not explained yet ([performance.md](docs/performance.md)).
 - The release pipeline (container image, Windows and arm64 builds, package publishing) has not been seen working on a tag.
 - Not measured yet: open loop at tens of thousands of requests a second, and a leader kill with a client that follows the hint.
 - A benchmark baseline from a fixed runner. (Metrics for fail-closed time and snapshot age exist; Dibs does not count version conflicts because your database makes that check.)

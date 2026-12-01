@@ -105,6 +105,12 @@ fn connect(addrs: &[String]) -> Option<Conn> {
 struct Shared {
     /// Token of the worker in the critical section of each key, 0 when none.
     holder: Vec<AtomicU64>,
+    /// When (ms since `t0`) the worker in each key's critical section got in.
+    held_since: Vec<AtomicU64>,
+    t0: Instant,
+    /// A second owner arrived while the first had been inside for longer than its lease: the first one was paused
+    /// (this machine stalled), so its lease ran out as designed. Counted, shown, but not a violation.
+    stalls: AtomicU64,
     /// Highest token ever granted on each key.
     max_token: Vec<AtomicU64>,
     top: AtomicU64,
@@ -157,9 +163,18 @@ fn worker(addrs: &[String], sh: &Shared, i: usize, keys: usize) {
                 }
                 _ => return Ok(()), // busy, rate limited, ...
             };
-            if sh.holder[slot].swap(token, Relaxed) != 0 {
-                eprintln!("VIOLATION: two owners of {key} (token {token})");
-                sh.violations.fetch_add(1, Relaxed);
+            let now_ms = sh.t0.elapsed().as_millis() as u64;
+            let before = sh.holder[slot].swap(token, Relaxed);
+            let since = sh.held_since[slot].swap(now_ms, Relaxed);
+            if before != 0 {
+                let age = now_ms.saturating_sub(since);
+                if age >= 2000 {
+                    eprintln!("STALL: {key} token {before} sat in its critical section for {age} ms (lease 2000 ms); {token} took over");
+                    sh.stalls.fetch_add(1, Relaxed);
+                } else {
+                    eprintln!("VIOLATION: two owners of {key} (token {token}; {before} had been inside for {age} ms of a 2000 ms lease)");
+                    sh.violations.fetch_add(1, Relaxed);
+                }
             }
             sh.top.fetch_max(token, Relaxed);
             // Equal is the same actor taking the claim it already has (a release whose reply was lost, then a retry).
@@ -485,6 +500,9 @@ fn main() {
 
     let sh = Arc::new(Shared {
         holder: (0..=keys).map(|_| AtomicU64::new(0)).collect(),
+        held_since: (0..=keys).map(|_| AtomicU64::new(0)).collect(),
+        t0: Instant::now(),
+        stalls: AtomicU64::new(0),
         max_token: (0..=keys).map(|_| AtomicU64::new(0)).collect(),
         top: AtomicU64::new(0),
         violations: AtomicU64::new(0),
@@ -713,12 +731,13 @@ fn main() {
         growth("data", &kb, (5, 4, 512), &mut failed);
     }
     println!(
-        "done: {} cycles, {} kills, {} cuts, {} reconnects, {} violations",
+        "done: {} cycles, {} kills, {} cuts, {} reconnects, {} violations, {} worker stalls",
         sh.cycles.load(Relaxed),
         kills,
         cuts,
         sh.reconnects.load(Relaxed),
-        v
+        v,
+        sh.stalls.load(Relaxed)
     );
     if failed.is_empty() {
         println!("soak passed");

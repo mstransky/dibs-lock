@@ -287,6 +287,19 @@ slow disks, a node killed every 60 s and down 5 s, 16 workers, 50 keys): 2.2 mil
 reconnects, no violation. Each node held about 90 MB RSS from the first sample to the last (no growth), used 7-10% of a
 core, and its data directory stayed between 0.2 and 2 MB.
 
+**Soak, 24 hours, three nodes on the laptop (2026-11-29 23:40 to 2026-11-30 23:40): FAILED, one violation.**
+`dibs-soak --cluster 3 --secs 86400 --kill-every 60 --down-secs 5 --partition-every 10 --cut-secs 4 --slow-disks` with a
+fault-injection build, 16 workers and 50 keys, on the Core i7-1185G7 laptop above (three nodes, the load generator and
+whatever else Windows ran share it). 30.8 million cycles, 1,316 kills, 7,901 link cuts, 52,692 reconnects. Memory
+stayed flat (about 113 MB per node, middle and last third 117.0 and 116.6 MB) and the data directory stayed between 0.2
+and 0.5 MB. **One check failed: "two owners of soak/hot" at about 23 h 10 min, token 29,793,119.** The tool did not print
+how long the first owner had been inside, so the cause is not known. A pause of the whole machine longer than the 2 s
+lease would look exactly like this (the lease runs out as designed while the worker is stopped); Windows installed a
+Defender definition update from 22:48 to 22:50 that night, but nothing shows a pause, so that is a guess, not a finding.
+It could also be a real bug on a leader change. It counts as a failure until a rerun says otherwise. `dibs-soak` now
+prints how long the first owner had been inside, and counts a takeover after more than the lease as a "worker stall"
+instead of a violation (a shorter time is still a violation). The rerun starts 2026-12-01.
+
 Not done in this round: the open-loop test was a Python generator that holds about 2,000 requests/s. `dibs-bench`
 now has an open-loop mode for higher rates (next section).
 

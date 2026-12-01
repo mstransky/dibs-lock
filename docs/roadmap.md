@@ -24,7 +24,8 @@ check.
 1. **Not yet seen in CI:** the `v0.1.1` tag pipeline result (kaniko and manifest-tool images, `release-windows`,
    `bundle-dibsd`), the scheduled `bench`, `audit`, `soak` and `fuzz` jobs (they need a pipeline schedule) and every
    `publish-*` job.
-2. **Stress and chaos** (M6): a days-long run. A one-hour soak on a three-node arm64 cluster is done, and so are kills,
+2. **Stress and chaos** (M6): a days-long run. **The first 24-hour run (laptop, 2026-11-30) failed with one "two owners"
+   violation; cause unknown, rerun in progress (see [performance.md](performance.md)).** A one-hour soak on a three-node arm64 cluster passed, and so are kills,
    fault injection, partitions, slow disks, reconnect storms and clock steps.
 3. **Security:** an external review (you have to ask for it). No lockout on guessing a secret (accepted risk).
 4. **Performance checks not done:** open loop at tens of thousands of requests per second (needs a faster generator),
