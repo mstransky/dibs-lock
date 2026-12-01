@@ -34,7 +34,7 @@ check.
 5. **Operate** (M5): a reboot check on Windows Server. (Metrics, the Grafana dashboard and alert rules are done; the
    version-conflict rate was dropped on purpose, see M5.)
 6. **Adoption** (not engineering, but it decides whether anyone finds Dibs): a quick start that needs only Docker, a
-   recorded demo, honest limits on the first screen, a docs site (GitLab Pages), a push mirror and registry listings. Written already: the Question issue template, a good
+   recorded demo, honest limits on the first screen, a docs site (the `pages` job is written, never run), a push mirror and registry listings. Written already: the Question issue template, a good
    first issues note, the settings, mirror and launch text ([going-public.md](going-public.md)), comparison pages
    ([compare.md](compare.md)), [for-agents.md](for-agents.md), an examples index and a two-agent demo.
 7. **Registries:** the names are final (`dibs-lock` everywhere, [ADR 0005](decisions/0005-naming-and-registry-ids.md);

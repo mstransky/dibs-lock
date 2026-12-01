@@ -380,3 +380,19 @@ publish-nuget:
     - dotnet pack Dibs.sln -c Release -o nupkg
     - dotnet nuget add source "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/nuget/index.json" --name gitlab --username gitlab-ci-token --password "$CI_JOB_TOKEN" --store-password-in-clear-text
     - dotnet nuget push "nupkg/*.nupkg" --source gitlab
+
+# GitLab Pages: "How Dibs works" (docs/how-dibs-works.html, one self-contained page) as the site's front page.
+# Needs Pages switched on in Settings > General > Visibility, project features, permissions.
+pages:
+  stage: release
+  image: alpine:3.20
+  needs: []
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  script:
+    - mkdir -p public/img
+    - cp docs/how-dibs-works.html public/index.html
+    - cp docs/img/*.svg public/img/
+  artifacts:
+    paths: [public]
+    expire_in: 30 days
