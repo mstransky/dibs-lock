@@ -11,7 +11,10 @@ theme:
       scheme: default
     - media: "(prefers-color-scheme: dark)"
       scheme: slate
+  font: false
   features: [navigation.sections, navigation.top, content.code.copy]
+extra_css:
+  - stylesheets/dibs.css
 exclude_docs: |
   going-public.md
 nav:
@@ -58,3 +61,8 @@ nav:
       - Testing: testing.md
       - Agent evaluation: agent-eval.md
       - Roadmap: roadmap.md
+markdown_extensions:
+  - attr_list
+  - admonition
+  - toc:
+      permalink: false
