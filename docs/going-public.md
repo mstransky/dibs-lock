@@ -23,6 +23,11 @@ A push mirror to a read-only copy gets the project found by search and by lists 
 "Development happens on GitLab: <canonical URL>" at the top of the mirror's description, send issues to GitLab, and
 keep `repository` in the package manifests pointing at GitLab.
 
+**Status (2026-12-01):** the push mirror is set up and syncing to a **private** GitHub repo (fine-grained token, contents
+write on that one repo only, one-year expiry: renew before it ends, an expired token stops the sync silently except for
+a red error on the mirror row). On launch day: make GitLab public first, then GitHub (Settings, Danger zone, Change
+visibility), then add the "Development happens on GitLab" line to the GitHub description and turn its Issues off.
+
 ## Launch post (draft)
 
 **Title:** Dibs: who is editing this record, who is next, and did it change while I was watching?
