@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A Day with Dibs</title>
+<style>
+  :root {
+    --bg: #fbfaf7; --panel: #ffffff; --ink: #1d2433; --muted: #5d6677; --line: #d9d6cc;
+    --accent: #3b5bdb; --accent-soft: #e4e9fc;
+    --owner: #2f9e44; --owner-soft: #dff3e3;
+    --wait: #e8890c; --wait-soft: #fdeed6;
+    --view: #7048e8; --view-soft: #ebe5fc;
+    --bad: #d6336c; --bad-soft: #fbe3ec;
+    --code-bg: #f1efe8;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #14171f; --panel: #1c2030; --ink: #e6e8ee; --muted: #9aa3b5; --line: #343a50;
+      --accent: #8ea2ff; --accent-soft: #232a4d;
+      --owner: #69db7c; --owner-soft: #1d3a27;
+      --wait: #ffb347; --wait-soft: #43321a;
+      --view: #b197fc; --view-soft: #31285a;
+      --bad: #ff8fb3; --bad-soft: #4a2233;
+      --code-bg: #232839;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #14171f; --panel: #1c2030; --ink: #e6e8ee; --muted: #9aa3b5; --line: #343a50;
+    --accent: #8ea2ff; --accent-soft: #232a4d;
+    --owner: #69db7c; --owner-soft: #1d3a27;
+    --wait: #ffb347; --wait-soft: #43321a;
+    --view: #b197fc; --view-soft: #31285a;
+    --bad: #ff8fb3; --bad-soft: #4a2233;
+    --code-bg: #232839;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 17px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .wrap { max-width: 900px; margin: 0 auto; padding: 32px 16px 64px; }
+  h1 { font-size: clamp(1.8rem, 5vw, 2.6rem); margin: 0 0 6px; letter-spacing: -0.02em; }
+  .lead { color: var(--muted); margin: 0 0 20px; max-width: 680px; }
+  .themebtn { position: fixed; top: 10px; right: 10px; border: 1px solid var(--line); background: var(--panel); color: var(--ink);
+    border-radius: 999px; padding: 4px 12px; font: inherit; font-size: .8rem; cursor: pointer; }
+  a { color: var(--accent); }
+
+  .stage { position: relative; height: 330px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+  .rec { position: absolute; left: 2%; top: 14px; width: 96%; display: flex; justify-content: space-between; align-items: baseline; font-size: .85rem; color: var(--muted); }
+  .rec b { color: var(--ink); font-size: 1rem; }
+  .ver { font-family: ui-monospace, Menlo, Consolas, monospace; background: var(--code-bg); padding: 1px 8px; border-radius: 6px; color: var(--ink); transition: background .4s; }
+  .ver.bump { background: var(--owner-soft); }
+  .lane { position: absolute; border: 2px dashed var(--line); border-radius: 12px; }
+  .lane span { position: absolute; top: -10px; left: 10px; background: var(--panel); padding: 0 6px; font-size: .72rem; color: var(--muted); letter-spacing: .04em; text-transform: uppercase; }
+  .lane.own { left: 2%; top: 58px; width: 25%; height: 78px; border-color: var(--owner); }
+  .lane.sus { left: 2%; top: 160px; width: 25%; height: 78px; }
+  .lane.que { left: 33%; top: 58px; width: 65%; height: 78px; border-color: var(--wait); }
+  .lane.view { left: 33%; top: 160px; width: 65%; height: 78px; border-color: var(--view); }
+  .lease { position: absolute; left: 2%; top: 246px; width: 25%; font-size: .72rem; color: var(--muted); }
+  .lease i { display: block; height: 6px; border-radius: 3px; background: var(--owner); margin-top: 3px; transform-origin: left; transition: opacity .3s; }
+  .lease.off i { opacity: .15; }
+  .lease:not(.off) i { animation: drain 6s linear infinite; }
+  @keyframes drain { from { transform: scaleX(1); } to { transform: scaleX(.25); } }
+
+  .actor { position: absolute; left: 100%; top: 74px; width: 20%; height: 54px; border-radius: 10px; padding: 6px 8px; font-size: .8rem; line-height: 1.2;
+    border: 2px solid var(--line); background: var(--panel); transition: left .7s ease, top .7s ease, opacity .5s, background .4s, border-color .4s; z-index: 2; }
+  .actor b { display: block; font-size: .92rem; }
+  .actor small { color: var(--muted); }
+  .actor.owner { background: var(--owner-soft); border-color: var(--owner); }
+  .actor.wait  { background: var(--wait-soft); border-color: var(--wait); }
+  .actor.sus   { border-style: dashed; opacity: .75; }
+  .actor.view  { background: var(--view-soft); border-color: var(--view); }
+  .actor.gone  { opacity: 0; pointer-events: none; }
+  .actor .tag { position: absolute; right: 6px; top: 5px; font-size: .65rem; padding: 0 6px; border-radius: 999px; background: var(--bad); color: #fff; }
+  .actor .tag.n { background: var(--wait); color: #1d2433; }
+  .ping { position: absolute; z-index: 3; left: 58%; top: 190px; font-size: .78rem; padding: 3px 10px; border-radius: 999px; background: var(--view); color: #fff;
+    opacity: 0; transition: opacity .4s; }
+  .ping.on { opacity: 1; }
+
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 14px 0; }
+  button.c { border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 8px; padding: 6px 14px; font: inherit; font-size: .9rem; cursor: pointer; }
+  button.c:hover { border-color: var(--accent); }
+  button.c.main { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .dots { display: flex; gap: 6px; margin-left: auto; }
+  .dots i { width: 10px; height: 10px; border-radius: 50%; background: var(--line); cursor: pointer; }
+  .dots i.on { background: var(--accent); }
+  .say { background: var(--panel); border: 1px solid var(--line); border-left: 5px solid var(--accent); border-radius: 10px; padding: 12px 16px; min-height: 112px; }
+  .say h2 { margin: 0 0 4px; font-size: 1.1rem; }
+  .say p { margin: 4px 0; }
+  .say .rule { color: var(--muted); font-size: .9rem; }
+  code { background: var(--code-bg); padding: 1px 6px; border-radius: 5px; font-size: .86em; }
+  .foot { margin-top: 24px; color: var(--muted); font-size: .92rem; }
+  @media (max-width: 600px) { .actor { font-size: .68rem; padding: 4px 5px; } .actor b { font-size: .78rem; } .actor small { display: none; } .actor { height: 46px; } .stage { height: 300px; } }
+  @media (prefers-reduced-motion: reduce) { .actor, .ver, .ping { transition: none; } .lease i { animation: none !important; } }
+</style>
+</head>
+<body>
+<button class="themebtn" id="themebtn" type="button">Light / dark</button>
+<div class="wrap">
+  <h1>A day with Dibs</h1>
+  <p class="lead">One record, <code>title/42</code>, and five callers: Ann, Ben, a nightly job, a security correction, and Dana who only watches. Press play, or step through. Every move is something Dibs really does
+    (<a href="design.md">design rules</a>, <a href="protocol.md">protocol</a>).</p>
+
+  <div class="stage" id="stage" aria-label="Animated diagram of who owns the record and who waits">
+    <div class="rec"><span>record <b>title/42</b></span><span>version <span class="ver" id="ver">v7</span></span></div>
+    <div class="lane own"><span>owner</span></div>
+    <div class="lane sus"><span>keeps the key for later</span></div>
+    <div class="lane que"><span>waiting, first in line on the left</span></div>
+    <div class="lane view"><span>watching (never blocks)</span></div>
+    <div class="lease off" id="lease">lease<i></i></div>
+    <div class="ping" id="ping">changed: price</div>
+    <div class="actor gone" id="ann"><b>Ann</b><small>human</small></div>
+    <div class="actor gone" id="ben"><b>Ben</b><small>human</small></div>
+    <div class="actor gone" id="job"><b>nightly-reprice</b><small>background job</small></div>
+    <div class="actor gone" id="sec"><b>security-fix</b><small>agent</small><span class="tag">urgent</span></div>
+    <div class="actor gone view" id="dana"><b>Dana</b><small>human, watching</small></div>
+  </div>
+
+  <div class="controls">
+    <button class="c" id="prev" type="button">Back</button>
+    <button class="c main" id="play" type="button">Play</button>
+    <button class="c" id="next" type="button">Next</button>
+    <button class="c" id="restart" type="button">Restart</button>
+    <div class="dots" id="dots"></div>
+  </div>
+
+  <div class="say" id="say" aria-live="polite"></div>
+
+  <p class="foot">Nobody here is trusted to be right. Each writer still sends its version with the save, and the database refuses a stale one
+    (<a href="decisions/0003-report-not-gatekeep.md">ADR 0003</a>). Dibs only decides who goes when, and tells everyone what is happening.
+    <a href="how-dibs-works.html">How Dibs works</a> · <a href="quickstart.md">Quick start</a></p>
+</div>
+
+<script>
+(function () {
+  var Q = [35, 56.5, 78];            // left % of waiting slots (first in line on the left)
+  var OWN = [4.5, 74], SUS = [4.5, 176], QT = 74, VW = [35, 176];
+  var steps = [
+    { h: "A record nobody is editing", p: "<code>title/42</code> is at version v7. Dibs knows it is free.", r: "Nothing is owned, nothing waits.",
+      ver: "v7", pos: {} },
+    { h: "Ann calls dibs", p: "The key is free, so Ann becomes the <b>owner</b> at once. She holds a lease that she renews while she works; if she walks away, it runs out.", r: "Rule 1: acquire a free key and you own it. Event: <code>granted</code> (immediate).",
+      lease: true, pos: { ann: ["own"] } },
+    { h: "Ben calls dibs, and Dana starts watching", p: "Ben is told it is taken and by whom, and joins the line. Dana only wants to see what happens; watching never blocks anyone and she never queues.", r: "Rules 1 and 12: FIFO queue; viewers are separate. Events: <code>queue_changed</code>, <code>viewer_joined</code>.",
+      lease: true, pos: { ann: ["own"], ben: ["q", 0], dana: ["view"] } },
+    { h: "A nightly job joins the line", p: "A background job wants the same record. It waits behind Ben, like everyone else.", r: "The queue is plain first come, first served.",
+      lease: true, pos: { ann: ["own"], ben: ["q", 0], job: ["q", 1], dana: ["view"] } },
+    { h: "Ann lets the job go first", p: "Ann's change depends on the job's, so she hands the key to it. The job owns the record now. Ann is not removed: she keeps her place and her lease is paused. Ben still waits.", r: "Rule 7: delegate. Event: <code>granted</code> with <code>delegated: true</code>.",
+      lease: true, pos: { job: ["own"], ann: ["sus"], ben: ["q", 0], dana: ["view"] } },
+    { h: "The job finishes, and the key goes back to Ann", p: "The job saves its price change and releases. The key returns to Ann, not to Ben, because she only lent it. Dana sees the change arrive without asking.", r: "Event: <code>reverted</code> to Ann; <code>changed</code> to everyone watching.",
+      ver: "v8", ping: "changed: price", lease: true, pos: { ann: ["own"], ben: ["q", 0], job: ["gone"], dana: ["view"] } },
+    { h: "A security correction arrives", p: "It is urgent, so it goes ahead of Ben. It does not throw Ann out: nobody is pushed out of a turn in progress. It waits for her to finish.", r: "Rule 4: highest urgency first, only on release. No mid-session preemption.",
+      lease: true, pos: { ann: ["own"], sec: ["q", 0], ben: ["q", 1], dana: ["view"] } },
+    { h: "Ann saves and releases", p: "Ann's save goes to the database with its version. Dibs then promotes the security correction, not Ben. Ben's place is kept, one step further back than before.", r: "Event: <code>granted</code> (<code>why: urgent</code>); <code>changed</code> to Dana.",
+      ver: "v9", ping: "changed: name", lease: true, pos: { sec: ["own"], ben: ["q", 0], ann: ["gone"], dana: ["view"] } },
+    { h: "The correction is done; Ben is next", p: "After the fix is saved, the normal order resumes: Ben has waited longest, so Ben goes.", r: "Back to arrival order. Event: <code>granted</code> (<code>why: fifo</code>).",
+      ver: "v10", ping: "changed: policy", lease: true, pos: { ben: ["own"], sec: ["gone"], dana: ["view"] } },
+    { h: "Everyone had their turn", p: "Ben saves, and the record is free again. Nobody overwrote anybody, nobody guessed who was in there, and Dana never had to refresh.", r: "Release carries the change; the record goes idle.",
+      ver: "v11", ping: "changed: title", pos: { ben: ["gone"], dana: ["view"] } }
+  ];
+  var el = function (id) { return document.getElementById(id); };
+  var names = ["ann", "ben", "job", "sec", "dana"];
+  var cur = 0, timer = null, reduce = window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  function place(id, spec) {
+    var a = el(id);
+    if (!spec || spec[0] === "gone") { a.classList.add("gone"); return; }
+    a.classList.remove("gone", "owner", "wait", "sus");
+    var l, t;
+    if (spec[0] === "own") { l = OWN[0]; t = OWN[1]; a.classList.add("owner"); }
+    else if (spec[0] === "sus") { l = SUS[0]; t = SUS[1]; a.classList.add("sus"); }
+    else if (spec[0] === "view") { l = VW[0]; t = VW[1]; }
+    else { l = Q[spec[1]]; t = QT; a.classList.add("wait"); }
+    a.style.left = l + "%"; a.style.top = t + "px";
+    var tag = a.querySelector(".tag"); if (tag && spec[0] === "own") tag.style.display = "none"; else if (tag) tag.style.display = "";
+  }
+  function show(i) {
+    cur = Math.max(0, Math.min(steps.length - 1, i));
+    var s = steps[cur];
+    names.forEach(function (n) { place(n, s.pos[n]); });
+    var v = el("ver"), now = "v7"; for (var j = 0; j <= cur; j++) if (steps[j].ver) now = steps[j].ver;
+    if (v.textContent !== now) { v.textContent = now; v.classList.add("bump"); setTimeout(function () { v.classList.remove("bump"); }, 900); }
+    el("lease").classList.toggle("off", !s.lease);
+    var pg = el("ping"); pg.classList.remove("on");
+    if (s.ping) { pg.textContent = s.ping; setTimeout(function () { pg.classList.add("on"); }, 500); }
+    el("say").innerHTML = "<h2>" + (cur + 1) + ". " + s.h + "</h2><p>" + s.p + "</p><p class=\"rule\">" + s.r + "</p>";
+    var d = el("dots").children; for (var k = 0; k < d.length; k++) d[k].className = k === cur ? "on" : "";
+    try { history.replaceState(null, "", "#" + (cur + 1)); } catch (e) {}
+    if (cur === steps.length - 1) stop();
+  }
+  function play() {
+    if (cur >= steps.length - 1) show(0);
+    el("play").textContent = "Pause";
+    timer = setInterval(function () { show(cur + 1); }, 4800);
+  }
+  function stop() { clearInterval(timer); timer = null; el("play").textContent = "Play"; }
+  var dots = el("dots");
+  steps.forEach(function (_, k) { var i = document.createElement("i"); i.title = "Step " + (k + 1); i.onclick = function () { stop(); show(k); }; dots.appendChild(i); });
+  el("play").onclick = function () { timer ? stop() : play(); };
+  el("next").onclick = function () { stop(); show(cur + 1); };
+  el("prev").onclick = function () { stop(); show(cur - 1); };
+  el("restart").onclick = function () { stop(); show(0); };
+  el("themebtn").onclick = function () {
+    var r = document.documentElement, dark = r.getAttribute("data-theme") === "dark" || (!r.getAttribute("data-theme") && matchMedia("(prefers-color-scheme: dark)").matches);
+    r.setAttribute("data-theme", dark ? "light" : "dark");
+  };
+  var start = parseInt((location.hash || "").slice(1), 10);
+  show(start >= 1 && start <= steps.length ? start - 1 : 0);
+  if (!reduce && !(start >= 1)) setTimeout(function () { if (!timer && cur === 0) play(); }, 1200);
+})();
+</script>
+</body>
+</html>

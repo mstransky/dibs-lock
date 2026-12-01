@@ -19,6 +19,7 @@ nav:
   - Start:
       - Quick start: quickstart.md
       - How Dibs works (animated): how-dibs-works.html
+      - A day with Dibs (animated story): a-day-with-dibs.html
       - Do you need it? : vs-soft-lock.md
       - Dibs for AI agents: for-agents.md
   - Use it:

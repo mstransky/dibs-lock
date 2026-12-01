@@ -8,6 +8,7 @@ database's version check stays the guarantee that a write is correct
 ([ADR 0003](decisions/0003-report-not-gatekeep.md)).
 
 [How Dibs works (animated)](how-dibs-works.html){ .md-button .md-button--primary }
+[A day with Dibs (story)](a-day-with-dibs.html){ .md-button }
 [Quick start (5 minutes)](quickstart.md){ .md-button }
 
 ## Where to go
@@ -15,7 +16,7 @@ database's version check stays the guarantee that a write is correct
 | I want to... | Read |
 |---|---|
 | Try it in five minutes | [Quick start](quickstart.md) |
-| See how it works, with animation | [How Dibs works](how-dibs-works.html) |
+| See how it works, with animation | [How Dibs works](how-dibs-works.html), or follow one record through a day in [A day with Dibs](a-day-with-dibs.html) |
 | Decide whether I need it at all | [Dibs or a lock column?](vs-soft-lock.md), [alternatives](compare.md) |
 | Use it from TypeScript, Python, Java or C# | [SDKs](sdks.md) |
 | Add it to a web app | [Integrate](integrate.md) |
