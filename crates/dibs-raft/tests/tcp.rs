@@ -92,16 +92,30 @@ async fn leader(nodes: &BTreeMap<NodeId, Node>, not: Option<NodeId>) -> NodeId {
     panic!("no leader");
 }
 
+/// A node that has just won an election refuses writes (`LeaseExpired`) until its first heartbeats are answered, so a
+/// client retries for a moment, as the real ones do. Gives up after five seconds with the last error.
+async fn write(node: &Node, cmd: Command, now_ms: u64) -> dibs_raft::Response {
+    let mut last = None;
+    for _ in 0..100 {
+        match node
+            .raft
+            .client_write(Request::new(cmd.clone(), now_ms))
+            .await
+        {
+            Ok(r) => return r.data,
+            Err(e) => last = Some(e),
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("write never accepted: {:?}", last.unwrap());
+}
+
 #[tokio::test]
 async fn replicates_over_tcp_and_survives_losing_the_leader() {
     let nodes = start().await;
     let old = leader(&nodes, None).await;
-    let Reply::Owner { token: t1, .. } = nodes[&old]
-        .raft
-        .client_write(Request::new(acquire("k", "alice"), 1_000))
+    let Reply::Owner { token: t1, .. } = write(&nodes[&old], acquire("k", "alice"), 1_000)
         .await
-        .unwrap()
-        .data
         .reply
     else {
         panic!("alice should own k");
@@ -113,13 +127,8 @@ async fn replicates_over_tcp_and_survives_losing_the_leader() {
 
     let new = leader(&nodes, Some(old)).await;
     assert_ne!(new, old);
-    let Reply::Queued { token: t2, .. } = nodes[&new]
-        .raft
-        .client_write(Request::new(acquire("k", "bob"), 1_005))
-        .await
-        .unwrap()
-        .data
-        .reply
+    let Reply::Queued { token: t2, .. } =
+        write(&nodes[&new], acquire("k", "bob"), 1_005).await.reply
     else {
         panic!("bob should queue behind alice");
     };
