@@ -666,3 +666,6 @@ linearizable reads, simultaneous-owner check in the 20-way test (see M3).
    the README "Status" section.
 7. Then go public: mirror, registries, launch posts (drafts in [going-public.md](going-public.md)). Claims stay as in [performance.md](performance.md): numbers with
    hardware and spread, never "production-ready", "faster than Redis" or MCP support.
+8. Release version: **0.2.0** for every package (decided 2026-12-01), tagged `v0.2.0` on the final commit. The `v0.1.1` tag
+   predates the Central profile and the new group id, so it is not used for publishing. `v*` must be a protected tag, or the
+   publish jobs cannot read the protected CI variables.
