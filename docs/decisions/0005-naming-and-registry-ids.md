@@ -8,7 +8,8 @@ timestamp: 2026-10-24
 # 0005 — Naming and registry IDs
 
 ## Status
-Accepted (re-check availability before the first publish).
+Accepted, and confirmed by the maintainer on 2026-12-01. Availability was checked that day (see Consequences); check
+again just before the first publish.
 
 ## Context
 In 2026-10, `dibs` was taken on crates.io (an active Postgres toolkit), and on
@@ -24,8 +25,11 @@ npm (2015) and PyPI (2014), both abandoned. NuGet `Dibs` was free.
 | PyPI | `dibs-lock` (import name `dibs_lock`; a hyphen is not a valid module name) |
 | Maven | artifactId `dibs-lock` |
 | GitHub repo | `dibs-lock` |
+| `dibs` command-line client | binary `dibs`; crate `dibs-cli` is taken on crates.io, so if it is ever published it is `dibs-lock-cli` |
 
 ## Consequences
 The product name stays short. One name to search, install and cite on every platform. Only the language-level
 names differ where the language forces it (C# namespace `Dibs`, Python module
-`dibs_lock`). Re-check NuGet and Maven availability before the first publish.
+`dibs_lock`). Checked on 2026-12-01: `dibs-lock`, `dibs-core`, `dibs-raft`, `dibsd` and `dibs-lock-cli` were free on crates.io, `dibs-lock`
+(plain and `@mstransky`-scoped) on npm, `dibs-lock` on PyPI and NuGet. Maven Central was not checked (its group id comes
+from a domain). No crate is published by the pipeline today, so the CLI crate keeps its name until it is.

@@ -37,7 +37,8 @@ check.
    recorded demo, honest limits on the first screen, a docs site (GitLab Pages), a push mirror and registry listings. Written already: the Question issue template, a good
    first issues note, the settings, mirror and launch text ([going-public.md](going-public.md)), comparison pages
    ([compare.md](compare.md)), [for-agents.md](for-agents.md), an examples index and a two-agent demo.
-7. **Registries:** final names (npm becomes `@mstransky/dibs-lock`) and the publish jobs (written, never run).
+7. **Registries:** the names are final (`dibs-lock` everywhere, [ADR 0005](decisions/0005-naming-and-registry-ids.md);
+   register them soon) and the publish jobs are written but never run.
 
 ## To do for you (only you can do these)
 
@@ -646,7 +647,7 @@ linearizable reads, simultaneous-owner check in the 20-way test (see M3).
 1. Fix whatever the `v0.1.1` tag pipeline showed, and dry-run the publish jobs (they stay manual).
 2. Ask for the external security review and the days-long chaos run; record the result or the accepted risks.
 3. Review the docs against what really works: every command in the quick start and README, on a clean machine.
-4. Pick final registry names (`dibs` is taken on crates.io, npm, PyPI).
+4. Final registry names: done, `dibs-lock` ([ADR 0005](decisions/0005-naming-and-registry-ids.md)); register them.
 5. Set the GitLab project description and topics, enable Pages, add the pipeline schedules (text ready in
    [going-public.md](going-public.md)).
 6. Say plainly what is not proven (no production use, no external review, one maintainer) on the first screen. Done:
