@@ -806,6 +806,18 @@ impl Hub {
         if let Some(k) = keys.into_iter().find(|k| !who.may_use_key(k)) {
             return deny("forbidden", format!("`{}` may not use key `{k}`", who.name));
         }
+        // `set_policy` names a range of keys by `prefix`, not by `key`, so it needs the same scoping: every key under
+        // the prefix must be one the client may use. A missing prefix falls through to the parse error.
+        if op == "set_policy" {
+            if let Some(p) = req.get("prefix").and_then(Value::as_str) {
+                if !who.may_set_policy(p) {
+                    return deny(
+                        "forbidden",
+                        format!("`{}` may not set a policy for prefix `{p}`", who.name),
+                    );
+                }
+            }
+        }
         // A token belongs to the actor it was issued to. Tokens are small sequential numbers, so without this a client
         // could renew, release or hand over another client's claim on a key it may use. A token that is not on the
         // key (ended, or never issued) goes through: the engine answers it as it would anyway.
@@ -1808,7 +1820,11 @@ async fn serve(
                     }
                 }
             }
-            Err(e) => eprintln!("dibsd: accept failed: {e}"),
+            Err(e) => {
+                // Out of descriptors (or similar) fails again at once; without a pause this loop spins a core and floods stderr.
+                eprintln!("dibsd: accept failed: {e}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
         }
     }
 }

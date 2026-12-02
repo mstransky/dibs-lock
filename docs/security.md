@@ -78,6 +78,9 @@ dibsd --listen 0.0.0.0:7878 --data /var/lib/dibs --auth-file /etc/dibs/auth.txt
 - A `token` in `renew`, `release`, `leave` or `delegate` must belong to an actor under the name (the same rule), else
   `forbidden`. A token that is not on the key (ended, never issued) is answered by the engine as usual.
 - Prefixes limit keys: `etl` above can use `import/1` but gets `forbidden` for `orders/1`, in `status_many` too.
+- `set_policy` names a range of keys by `prefix`, so the same rule applies to it: `etl` may set a policy for `import/` or
+  `import/reports/` but gets `forbidden` for `orders/`, for `imp` (it would reach `important/...`) and for the empty
+  prefix. A credential without prefixes may set any.
 - A rotated secret is a new line next to the old one; remove the old line at the next restart once clients have moved.
 
 For a cluster, every node needs the same `--auth-file` (a client may reconnect to any node) and the same
@@ -101,6 +104,8 @@ have a known advisory or be yanked. Two copies of a crate only warn.
 | Client touches other keys | `forbidden` outside its prefixes | Tested |
 | Client uses another client's token number | Tokens are small increasing integers. With `--auth-file`, `renew`, `release`, `leave` and `delegate` are refused (`forbidden`) when the token on that key was issued to an actor outside the caller's name; a token that is not on the key goes to the engine as before. `reprioritize` is open to anyone by design. Without `--auth-file` there is no name to bind to | **Mitigated** with `--auth-file`; the version check still protects the data either way (ADR 0003) |
 | `outcome` reads a result by idempotency key | Not limited by prefix. Keys are your choice: make them unguessable (a UUID) | **Accepted risk** |
+| A release reuses another client's idempotency key | The first outcome for a key stands until it expires (`outcome_ttl_ms`); a later release with the same key does not replace it. The version bump and `changed` event of a release with a token that is not on the key stay as design rule 3 says | Tested (`crates/dibs-core/src/tests.rs`) |
+| Client sets a policy for other tenants' keys | `set_policy` is refused (`forbidden`) unless its prefix lies inside the caller's prefixes | Tested (`crates/dibsd/tests/auth.rs`) |
 | Flooding: huge lines, many keys, a client that stops reading, idle connections | Limits close or refuse them | Tested (`limits.rs`): `--max-connections` (default 10000), `--max-connections-per-ip` and `--max-requests-per-sec` (both off until you set them: they depend on whether clients share an address) |
 | Rogue peer | Without the secret (or, with `--peer-tls-*`, a certificate from the node CA) the connection is closed before any Raft message is read | Tested (`crates/dibs-raft/tests/tcp.rs`, `crates/dibsd/tests/tls.rs`) |
 | Someone on the network path | Without TLS: can read secrets and traffic. With TLS: cannot | Tested (`tls.rs`); on by flag, not by default |

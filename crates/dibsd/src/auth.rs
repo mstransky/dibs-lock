@@ -95,6 +95,13 @@ impl Identity {
     pub fn may_use_key(&self, key: &str) -> bool {
         self.prefixes.is_empty() || self.prefixes.iter().any(|p| key.starts_with(p.as_str()))
     }
+
+    /// A policy prefix selects every key that starts with it, so it is allowed only when all of those keys are
+    /// ones this identity may use: the prefix must start with one of the identity's own prefixes. `d` and the
+    /// empty prefix reach beyond `doc/`, so they are refused.
+    pub fn may_set_policy(&self, prefix: &str) -> bool {
+        self.prefixes.is_empty() || self.prefixes.iter().any(|p| prefix.starts_with(p.as_str()))
+    }
 }
 
 #[cfg(test)]

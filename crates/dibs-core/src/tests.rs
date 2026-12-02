@@ -447,6 +447,63 @@ fn delegation_requires_owner_and_queued_target() {
     );
 }
 
+fn release_with(
+    e: &mut Engine,
+    key: &str,
+    t: Token,
+    version: &str,
+    ik: &str,
+    now: Millis,
+) -> Reply {
+    e.apply(
+        Command::Release {
+            key: key.into(),
+            token: t,
+            change: Some(Change {
+                version: version.into(),
+                fields: vec![],
+            }),
+            idempotency_key: Some(ik.into()),
+        },
+        now,
+    )
+    .0
+}
+
+#[test]
+fn an_outcome_is_not_replaced_by_another_release_with_the_same_idempotency_key() {
+    let mut e = engine();
+    let a = token(&acquire(
+        &mut e,
+        "alice",
+        ActorKind::Code,
+        WorkClass::Short,
+        1000,
+        0,
+    ));
+    assert_eq!(release_with(&mut e, K, a, "v1", "W", 10), Reply::Ok);
+    let first = e.outcome("W").expect("outcome recorded").clone();
+    assert_eq!((first.key.as_str(), first.token), (K, a));
+    // Another client reuses the idempotency key on a key and token of its own: the first answer stays.
+    assert_eq!(
+        release_with(&mut e, "other/1", 999, "v9", "W", 20),
+        Reply::Ok
+    );
+    assert_eq!(e.outcome("W"), Some(&first));
+    // Retrying the same release is still fine and still answers the same.
+    assert_eq!(release_with(&mut e, K, a, "v1", "W", 30), Reply::Ok);
+    assert_eq!(e.outcome("W"), Some(&first));
+    // Once the outcome has expired the key is free again.
+    let ttl = Config::default().outcome_ttl_ms;
+    e.apply(Command::Tick, 10 + ttl + 1);
+    assert!(e.outcome("W").is_none());
+    assert_eq!(
+        release_with(&mut e, "other/1", 999, "v9", "W", 10 + ttl + 2),
+        Reply::Ok
+    );
+    assert_eq!(e.outcome("W").map(|o| o.key.as_str()), Some("other/1"));
+}
+
 #[test]
 fn outcome_is_recorded_even_after_lease_lapsed() {
     let mut e = engine();

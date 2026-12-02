@@ -204,6 +204,40 @@ fn a_client_uses_only_keys_under_its_prefixes() {
 }
 
 #[test]
+fn a_client_sets_policy_only_inside_its_prefixes() {
+    let s = start("policy");
+    let mut alice = Client::new(&s);
+    alice.auth("alice-secret-0123456789");
+    // A prefix that could match keys outside alice's prefixes is refused, set or remove. `d` and `doc` would also
+    // match `doc-other/...` and `data/...`, so they count as outside.
+    for prefix in ["", "d", "doc", "other/", "secret/"] {
+        for policy in [json!({"age_to_high_ms": 1000}), Value::Null] {
+            let r = alice.call(json!({"op": "set_policy", "prefix": prefix, "policy": policy}));
+            assert_eq!(
+                code(&r),
+                "forbidden",
+                "prefix `{prefix}` policy {policy} -> {r}"
+            );
+        }
+    }
+    // A missing prefix is not a way around the check.
+    let r = alice.call(json!({"op": "set_policy", "policy": {"age_to_high_ms": 1000}}));
+    assert_ne!(r["result"], "ok", "{r}");
+    // Inside her prefixes it works, at the prefix itself and below it.
+    for prefix in ["doc/", "doc/sub/", "form/"] {
+        let r = alice.call(
+            json!({"op": "set_policy", "prefix": prefix, "policy": {"age_to_high_ms": 1000}}),
+        );
+        assert_eq!(r["result"], "ok", "prefix `{prefix}` -> {r}");
+    }
+    // A credential without prefixes may set any prefix, the empty one included.
+    let mut bot = Client::new(&s);
+    bot.auth("bot-secret-0123456789ab");
+    let r = bot.call(json!({"op": "set_policy", "prefix": "", "policy": {"age_to_high_ms": 1000}}));
+    assert_eq!(r["result"], "ok", "{r}");
+}
+
+#[test]
 fn a_new_connection_starts_unauthenticated() {
     let s = start("conn");
     let mut a = Client::new(&s);

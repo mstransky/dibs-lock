@@ -20,7 +20,7 @@ A reply is always written before the events it caused.
 | `observe` | `key`, `actor{id,kind,principal?}`, `window_ms`, `fields?` (string[]) | `viewer{token,expires_at}` · `error` |
 | `status` | `key` | `status{record, queue}` (`record` is `null` if idle) |
 | `status_many` | `keys` (string[]) | `status_many{records}` (map key → record; idle keys omitted) |
-| `outcome` | `idempotency_key` | `outcome{outcome}` (`null` if unknown/expired) |
+| `outcome` | `idempotency_key` | `outcome{outcome}` (`null` if unknown/expired). The first release recorded under a key answers until it expires; a later release with the same key does not replace it |
 | `watch` | `key`, `since?` (last event `seq` seen) | `ok` · `gap{seq}` |
 | `unwatch` | `key` | `ok` |
 | `auth` | `token` | `ok{identity}` or `error{unauthorized}`. Only needed when the server runs with `--auth-file` (see [security.md](security.md)) |

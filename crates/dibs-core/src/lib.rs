@@ -1076,15 +1076,15 @@ impl Engine {
         }
         if let Some(ik) = idempotency_key {
             let version = rec.version.clone();
-            self.outcomes.insert(
-                ik,
-                Outcome {
-                    key: key.clone(),
-                    token,
-                    version,
-                    at: now,
-                },
-            );
+            // The first answer for an idempotency key stands until it expires: the map is shared by every client, so
+            // a later release must not rewrite what another client will read back. A retry of the same release
+            // finds its own entry and leaves it as it is.
+            self.outcomes.entry(ik).or_insert(Outcome {
+                key: key.clone(),
+                token,
+                version,
+                at: now,
+            });
         }
         // Release is idempotent: releasing something you no longer hold is Ok.
         self.end(&key, token, EndReason::Released, now, ev);
