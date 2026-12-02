@@ -8,11 +8,11 @@ check.
 *Updated 2026-11-29. The detail for each item is in its milestone below.*
 
 **Working on now**
-- **The failed 24-hour soak.** The first run (2026-11-29 to 30, three nodes on the laptop) ended with one "two owners of
-  soak/hot" violation in 30.8 million cycles; cause unknown (a machine stall longer than the 2 s lease would look the
-  same, a bug on a leader change would too). `dibs-soak` now reports how long the first owner had been inside; a
-  rerun started 2026-12-01 07:12 and ends 2026-12-02. If it repeats with a short time inside, it is a bug and the first
-  thing to fix. Details in [performance.md](performance.md).
+- **The 24-hour soak: one failed, one passed.** The first run (2026-11-29 to 30, three nodes on the laptop) ended with
+  one "two owners of soak/hot" violation in 30.8 million cycles; cause unknown. The rerun (2026-12-01 to 02, same
+  command) passed: 30.1 million cycles, 1,312 kills, 0 violations, 0 worker stalls, memory flat. That does not explain the
+  first failure. `dibs-soak` now reports how long the first owner had been inside, so a repeat with a short time inside
+  would be a bug and the first thing to fix. Details in [performance.md](performance.md).
 - Adoption work from the repository review (quick start, demo recording and honest limits are done) and the remaining
   performance checks (see "Missing or open" and "Before going public").
 
@@ -30,7 +30,7 @@ check.
    `bundle-dibsd`), the scheduled `bench`, `audit`, `soak` and `fuzz` jobs (they need a pipeline schedule) and every
    `publish-*` job.
 2. **Stress and chaos** (M6): a days-long run. **The first 24-hour run (laptop, 2026-11-30) failed with one "two owners"
-   violation; cause unknown, rerun in progress (see [performance.md](performance.md)).** A one-hour soak on a three-node arm64 cluster passed, and so are kills,
+   violation, cause unknown; the rerun (2026-12-02) passed with 0 violations (see [performance.md](performance.md)).** A one-hour soak on a three-node arm64 cluster passed, and so are kills,
    fault injection, partitions, slow disks, reconnect storms and clock steps.
 3. **Security:** an external review (you have to ask for it). No lockout on guessing a secret (accepted risk); an AI-assisted audit with the `security-audit` skill is planned first (see "To do for you").
 4. **Performance checks not done:** open loop at tens of thousands of requests per second (needs a faster generator),

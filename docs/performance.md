@@ -298,7 +298,16 @@ lease would look exactly like this (the lease runs out as designed while the wor
 Defender definition update from 22:48 to 22:50 that night, but nothing shows a pause, so that is a guess, not a finding.
 It could also be a real bug on a leader change. It counts as a failure until a rerun says otherwise. `dibs-soak` now
 prints how long the first owner had been inside, and counts a takeover after more than the lease as a "worker stall"
-instead of a violation (a shorter time is still a violation). The rerun starts 2026-12-01.
+instead of a violation (a shorter time is still a violation).
+
+**Soak, 24 hours, rerun (2026-12-01 07:12 to 2026-12-02 07:12): passed.** The same command, build and laptop as the
+failed run. 30,060,979 cycles, 1,312 kills, 7,904 link cuts, 50,207 reconnects, **0 violations and 0 worker stalls**.
+Memory stayed flat (middle third 117.5 MB, last third 119.0 MB, a few readings dipped to about 76 MB, not explained); the data directory stayed between 0.2 and 0.5 MB (middle third 313 KB, last third 343 KB); the nodes
+installed 2, 5 and 4 snapshots since their last start. What this shows: one 24-hour run of this load did not break
+the rules. What it does not show: why the first run failed. With no record of the first owner's time inside, a
+machine stall and a bug on a leader change cannot be told apart, and one clean rerun does not rule the bug out. Longer
+runs, and runs that report a stall as a stall, are the way to learn more; so far that is two runs, one failed and one
+passed, on one laptop.
 
 Not done in this round: the open-loop test was a Python generator that holds about 2,000 requests/s. `dibs-bench`
 now has an open-loop mode for higher rates (next section).

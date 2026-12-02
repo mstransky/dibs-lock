@@ -49,7 +49,7 @@ visibility), then add the "Development happens on GitLab" line to the GitHub des
 > Dibs one edit is lost, with Dibs both survive.
 >
 > State of the project: young, one maintainer, no production use, no external security review yet. Tested with a
-> deterministic core, fault injection and a soak run: <say exactly what was run, with hardware and duration>.
+> deterministic core, fault injection and a soak run: two 24-hour three-node runs with kills, link cuts and slow disks on a laptop (Core i7-1185G7): the first ended with one unexplained "two owners" violation, the rerun passed with 30 million cycles, 1,312 kills and no violation.
 > Feedback I would value: the wire protocol, the queue rules, and the agent kit.
 
 **Where, spread over about two weeks, one post each, after the release page and the quick start work for someone

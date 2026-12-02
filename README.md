@@ -44,8 +44,7 @@ the cluster handles 12,000-14,500 acquire-and-release cycles a second
 **Not the right choice** for one app on Postgres with low contention (use a
 lock column), for locks that must guarantee correctness (use a transaction or a
 fencing token), or for high-rate locking of a single key (about 150 hand-offs a
-second durable). Dibs is young: no production use, external security review or
-multi-day chaos run yet.
+second durable). Dibs is young: no production use and no external security review yet; the longest chaos run is 24 hours on a laptop.
 
 ## Why not X?
 
@@ -76,7 +75,7 @@ Young: feature-complete for the first release, not yet used in production.
   kills) and a Jepsen-style checker. Measured on a laptop and on three real
   servers: [docs/performance.md](docs/performance.md).
 
-Not done yet: an external security review, a multi-day chaos run and the first
+Not done yet: an external security review, a chaos run longer than 24 hours and the first
 published release. See [docs/roadmap.md](docs/roadmap.md).
 
 ## Add it to your code
@@ -103,8 +102,8 @@ Dibs is young and maintained by one person (replies within about a week). What i
 
 **Missing or open**
 - No production use yet, and no external security review (we will ask for one before a public release).
-- A multi-day chaos run is not done. A one-hour soak on a three-node cluster passed; a 24-hour run on a laptop ended
-  with one "two owners" violation that is not explained yet ([performance.md](docs/performance.md)).
+- No chaos run longer than 24 hours. Two 24-hour runs on a laptop: the first ended with one "two owners" violation that
+  is not explained, the rerun passed with 30 million cycles and 1,312 kills ([performance.md](docs/performance.md)).
 - The release pipeline (container image, Windows and arm64 builds, package publishing) has not been seen working on a tag.
 - Not measured yet: open loop at tens of thousands of requests a second, and a leader kill with a client that follows the hint.
 - A benchmark baseline from a fixed runner. (Metrics for fail-closed time and snapshot age exist; Dibs does not count version conflicts because your database makes that check.)
