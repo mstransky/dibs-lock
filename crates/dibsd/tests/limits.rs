@@ -220,6 +220,30 @@ fn a_key_over_the_size_cap_is_refused_with_limit_exceeded() {
     assert_eq!(r["result"], "owner", "{r}");
 }
 
+#[test]
+fn refuse_behind_turns_away_an_acquire_behind_a_declared_delete() {
+    let s = start(&["--refuse-behind", "delete,purge"]);
+    let mut c = Client::new(&s);
+    let r = c.call(
+        json!({"id": 1, "op": "acquire", "key": "doc/1", "intent": ["delete"],
+        "actor": {"id": "ben", "kind": "human"}, "window_ms": 1000}),
+    );
+    assert_eq!(r["result"], "owner", "{r}");
+    let r = c.call(json!({"id": 2, "op": "acquire", "key": "doc/1",
+        "actor": {"id": "you", "kind": "human"}, "window_ms": 1000}));
+    assert_eq!(r["code"], "intent_refused", "{r}");
+    let r = c.call(json!({"id": 3, "op": "status", "key": "doc/1"}));
+    assert_eq!(r["record"]["owner"]["intent"], json!(["delete"]), "{r}");
+    assert!(
+        r["record"]["queue"].as_array().is_none_or(|q| q.is_empty()),
+        "{r}"
+    );
+    // A different key is not affected, and the flag is off unless given.
+    let r = c.call(json!({"id": 4, "op": "acquire", "key": "doc/2",
+        "actor": {"id": "you", "kind": "human"}, "window_ms": 1000}));
+    assert_eq!(r["result"], "owner", "{r}");
+}
+
 /// splitmix64
 struct Rng(u64);
 

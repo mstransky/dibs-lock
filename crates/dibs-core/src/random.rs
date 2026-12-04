@@ -94,6 +94,7 @@ impl Run {
                     policy: self.rng.chance(70).then(|| Policy {
                         cutin_cap_ms: self.rng.chance(60).then(|| self.rng.below(3_000)),
                         age_to_high_ms: self.rng.chance(80).then(|| self.rng.below(3_000)),
+                        refuse_behind: None,
                     }),
                 };
             }
@@ -212,6 +213,7 @@ impl Run {
                 policy: self.rng.chance(70).then(|| Policy {
                     cutin_cap_ms: Some(self.rng.below(3_000)),
                     age_to_high_ms: Some(self.rng.below(3_000)),
+                    refuse_behind: None,
                 }),
             },
             _ => Command::Tick,

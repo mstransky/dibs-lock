@@ -90,8 +90,8 @@ fn a_snapshot_many_times_the_size_of_a_message_arrives_in_chunks() {
     let behind = (lead + 1) % 3;
     nodes[behind].stop();
 
-    // 300 claims whose actor name is long: the snapshot is well over one 256 KiB chunk.
-    let pad = "x".repeat(8_000);
+    // 300 claims whose actor name is long (1,000 bytes, under the --max-key-bytes cap): the snapshot is well over one 256 KiB chunk.
+    let pad = "x".repeat(1_000);
     let mut last = json!(null);
     for i in 0..300 {
         let actor = json!({"id": format!("{i}-{pad}"), "kind": "code"});

@@ -13,7 +13,7 @@ A reply is always written before the events it caused.
 | `acquire` | `key`, `actor{id,kind,principal?}`, `window_ms`, `class?` (`short`/`long`, default `long`), `urgency?` (`normal`/`high`, default `normal`), `intent?` (string[]), `wait?` (default `true`) | `owner{token,expires_at}` · `queued{token,position}` · `busy{owner,expires_in_ms,queue_depth}` (only with `wait:false`) · `error` |
 | `renew` | `key`, `token` | `owner{token,expires_at}` · `queued{token,position}` · `viewer{token,expires_at}` · `ok` (suspended delegator) · `error` |
 | `reprioritize` | `key`, `token` (a waiter), `urgency`, `actor{id,kind,principal?}` (who asks) | `ok` · `error` (`not_queued`) |
-| `set_policy` | `prefix`, `policy?` (`{cutin_cap_ms?, age_to_high_ms?}`; absent/`null` removes) | `ok` |
+| `set_policy` | `prefix`, `policy?` (`{cutin_cap_ms?, age_to_high_ms?, refuse_behind?}`; absent/`null` removes) | `ok` |
 | `release` | `key`, `token`, `change?{version,fields[]}`, `idempotency_key?` | `ok` |
 | `leave` | `key`, `token` | `ok` · `error` (also ends a viewer) |
 | `delegate` | `key`, `token` (owner), `to` (waiter token) | `ok` · `error` |
@@ -79,7 +79,7 @@ enqueue). Re-`acquire` by a waiting actor is a pure retry and ignores `urgency`.
 no-op (`ok`, no events) when the urgency is unchanged.
 
 `status.queue[]` is the projected order: `{token, actor, class, urgency,
-effective, why}` with `why` ∈ `urgent` · `aged` · `cut_in` · `fifo`. The same
+effective, why, intent?}` with `why` ∈ `urgent` · `aged` · `cut_in` · `fifo`. The same
 shape is in `queue_changed.queue`, which is cut to the first `--event-queue-max` entries (default 20, 0 = no cap) while `depth` stays the full count; `status` always returns the whole line.
 When `depth` is more than the cut, `queue_changed` is sent only to the holder, watchers and viewers, the waiters inside the cut, and the waiters that were inside at the previous event and are not now (one last event). A waiter further back hears nothing about the queue until it is inside the cut; it asks `status` for its rank ([ADR 0010](decisions/0010-queue-event-cut.md)). `queued.position` is the rank in that order, 1-based (1 = next in line).
 A `queue_changed` is also sent when a waiter ages (`bypassed_by.why = aged`)
@@ -92,8 +92,18 @@ global value. `dibsd --policy FILE` (a JSON object `{prefix: policy}`) makes the
 table equal to the file at boot. New server flag: `--age-to-high-ms` (default
 300000).
 
+**Refusing to queue behind a delete (optional, off by default).** `acquire.intent` is a list of words the caller
+chooses, such as `["delete"]` or `["title","price"]`. Dibs reports them: they are in `status` (owner and queue) and
+in each `queue_changed.queue` entry (`intent`), so a screen can say "Ben is deleting this". With
+`--refuse-behind delete,purge`, or a policy `{refuse_behind: ["delete"]}` on a prefix (a list on a prefix replaces the
+global one; `[]` switches it off there), a new `acquire` on a key whose owner or queue holds a claim with one of those
+words is answered `error{intent_refused}`: nothing is queued, no token is issued, and `wait:false` is refused too. An
+actor that already owns or waits for the key still gets its own answer. Claims already in the line keep their place.
+It is a hint to save people a pointless wait, not a guarantee: the version check at the data store stays mandatory,
+and a deleter whose lease expires stops blocking at once. In a cluster, give every node the same flag.
+
 Error codes: `invalid_window`, `queue_full`, `unknown_token`, `not_owner`,
-`not_queued`, `nested_delegation`, `limit_exceeded`, `bad_request`, the limit codes in
+`not_queued`, `nested_delegation`, `limit_exceeded`, `intent_refused`, `bad_request`, the limit codes in
 "Limits" below; on a cluster also `not_leader` and `unavailable` (next section).
 
 ## Cluster
@@ -216,6 +226,7 @@ What one client can make the server hold or read, all set by flags:
 | `--max-list-entries` | 64 | `limit_exceeded` for an `intent` or `observe` field list with more entries. |
 | `--max-viewers` | 1024 | `limit_exceeded` for a new viewer on a key that already has that many. |
 | `--max-records` | 10000000 | `limit_exceeded` for an `acquire` or `observe` that would create a record past it; keys that exist are unaffected. A `release` is never refused for it. About 1 KB of memory per record, so lower it to fit your RAM. 0 = no cap. |
+| `--refuse-behind` | none | Comma-separated intents (for example `delete`). A new `acquire` on a key whose owner or queue declared one gets `intent_refused`. Per-prefix override with `set_policy`. |
 | `--max-outcomes` | 10000000 | A `release` past it still applies, but its idempotency outcome is not recorded (`outcome` answers `null`). 0 = no cap. |
 | `--idle-timeout-ms` | 0 (off) | The connection is closed after this long without a request. Set it above your longest `watch` silence, or have watchers send `ping`. |
 
@@ -278,6 +289,7 @@ generated from `crates/dibs-core/src/errors.rs`.
 | `not_queued` | this token is not waiting in the line (it may already own the key); check status. |
 | `nested_delegation` | a delegate cannot delegate again; release or wait until the key returns to the delegator. |
 | `limit_exceeded` | a size or count cap was hit (--max-key-bytes, --max-list-entries, --max-viewers, --max-records); nothing was changed. Shorten the key, actor id or list, or free some keys. |
+| `intent_refused` | someone ahead of you declared an intent this server will not queue behind (for example delete), so the record is about to change or vanish; nothing was queued. Reload the record and ask again later. |
 | `unauthorized` | this server needs credentials: send an auth request with your token as the first request on the connection. |
 | `forbidden` | your credentials do not allow this actor id, this key or this token (it was issued to another client); see the message for what they allow. |
 | `bad_request` | the request is malformed or the op is unknown; see the message and the op table in docs/protocol.md. |

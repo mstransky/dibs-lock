@@ -218,6 +218,13 @@ fn parse_opts() -> Result<Opts, String> {
             "--max-viewers" => o.config.max_viewers = num(val()?)? as usize,
             "--max-records" => o.config.max_records = num(val()?)? as usize,
             "--max-outcomes" => o.config.max_outcomes = num(val()?)? as usize,
+            "--refuse-behind" => {
+                o.config.refuse_behind = val()?
+                    .split(',')
+                    .filter(|w| !w.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            }
             "--max-connections" => o.limits.max_connections = num(val()?)? as usize,
             "--max-connections-per-ip" => o.limits.max_connections_per_ip = num(val()?)? as usize,
             "--max-requests-per-sec" => o.limits.max_requests_per_sec = num(val()?)?,
@@ -230,7 +237,7 @@ fn parse_opts() -> Result<Opts, String> {
                 println!(
                     "dibsd [--dev [--manual-clock]] [--listen ADDR] [--data DIR] [--tick-ms N] [--snapshot-ms N]\n      \
                      [--cutin-cap-ms N] [--outcome-ttl-ms N] [--max-queue N] [--event-queue-max N]\n      \
-                     [--tls-cert FILE --tls-key FILE [--tls-client-ca FILE]] [--tls-reload-secs N] [--auth-file FILE] [--peer-secret-file FILE] [--peer-tls-cert FILE --peer-tls-key FILE --peer-tls-ca FILE] [--max-window-ms N] [--max-line-bytes N] [--max-status-keys N] [--max-subscriptions N] [--max-outbound-bytes N] [--idle-timeout-ms N] [--first-request-timeout-ms N] [--max-key-bytes N] [--max-list-entries N] [--max-viewers N] [--max-records N] [--max-outcomes N] [--max-connections N] [--max-connections-per-ip N] [--max-requests-per-sec N] [--request-burst N]\n      \
+                     [--tls-cert FILE --tls-key FILE [--tls-client-ca FILE]] [--tls-reload-secs N] [--auth-file FILE] [--peer-secret-file FILE] [--peer-tls-cert FILE --peer-tls-key FILE --peer-tls-ca FILE] [--max-window-ms N] [--max-line-bytes N] [--max-status-keys N] [--max-subscriptions N] [--max-outbound-bytes N] [--idle-timeout-ms N] [--first-request-timeout-ms N] [--max-key-bytes N] [--max-list-entries N] [--max-viewers N] [--max-records N] [--max-outcomes N] [--refuse-behind INTENT,...] [--max-connections N] [--max-connections-per-ip N] [--max-requests-per-sec N] [--request-burst N]\n      \
                      [--change-log-len N] [--change-log-ttl-ms N]\n      \
                      [--age-to-high-ms N] [--policy FILE] [--admin-listen ADDR] [--audit-log FILE|-]\n      \
                      [--node-id N --peers ID=PEER@CLIENT,... --data DIR [--no-flush]]"
@@ -1487,7 +1494,7 @@ async fn start_cluster(hub: &Arc<Mutex<Hub>>, opts: &Opts) {
                     if have.get(prefix) != Some(p) {
                         cmds.push(Command::SetPolicy {
                             prefix: prefix.clone(),
-                            policy: Some(*p),
+                            policy: Some(p.clone()),
                         });
                     }
                 }

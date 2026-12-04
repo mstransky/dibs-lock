@@ -1501,6 +1501,7 @@ fn age_only(age: Millis) -> Option<Policy> {
     Some(Policy {
         cutin_cap_ms: None,
         age_to_high_ms: Some(age),
+        refuse_behind: None,
     })
 }
 
@@ -1968,4 +1969,187 @@ fn leases_that_lapse_together_end_in_key_order() {
     sorted.sort();
     assert_eq!(ended.len(), 60);
     assert_eq!(ended, sorted);
+}
+
+fn del() -> Option<Vec<String>> {
+    Some(vec!["delete".to_string()])
+}
+
+fn refusing(list: &[&str]) -> Engine {
+    Engine::new(Config {
+        refuse_behind: list.iter().map(|w| w.to_string()).collect(),
+        ..Config::default()
+    })
+}
+
+fn refused(r: &Reply) -> bool {
+    matches!(
+        r,
+        Reply::Error {
+            code: ErrorCode::IntentRefused
+        }
+    )
+}
+
+#[test]
+fn nobody_is_refused_when_the_list_is_empty() {
+    let mut e = Engine::new(Config::default());
+    assert!(matches!(
+        acquire_on(&mut e, "k", "ben", del()),
+        Reply::Owner { .. }
+    ));
+    assert!(matches!(
+        acquire_on(&mut e, "k", "you", None),
+        Reply::Queued { .. }
+    ));
+}
+
+#[test]
+fn a_new_acquire_is_refused_behind_an_owner_who_declared_delete() {
+    let mut e = refusing(&["delete"]);
+    assert!(matches!(
+        acquire_on(&mut e, "k", "ben", del()),
+        Reply::Owner { .. }
+    ));
+    assert!(refused(&acquire_on(&mut e, "k", "you", None)));
+    // Nothing was queued, and the intent is on the record for a screen to show.
+    let rec = e.status("k").unwrap();
+    assert!(rec.queue.is_empty());
+    assert_eq!(rec.owner.as_ref().unwrap().intent, del());
+    // Ben's own retry still gets his answer.
+    assert!(matches!(
+        acquire_on(&mut e, "k", "ben", del()),
+        Reply::Owner { .. }
+    ));
+}
+
+#[test]
+fn try_mode_is_refused_too() {
+    let mut e = refusing(&["delete"]);
+    acquire_on(&mut e, "k", "ben", del());
+    let r = e
+        .apply(
+            Command::Acquire {
+                wait: false,
+                key: "k".into(),
+                actor: actor("you", ActorKind::Code),
+                class: WorkClass::Short,
+                urgency: Urgency::Normal,
+                window_ms: 1_000,
+                intent: None,
+            },
+            0,
+        )
+        .0;
+    assert!(refused(&r));
+}
+
+#[test]
+fn a_queued_deleter_also_blocks_newcomers_until_it_is_gone() {
+    let mut e = refusing(&["delete"]);
+    let Reply::Owner { token: anna, .. } = acquire_on(&mut e, "k", "anna", None) else {
+        panic!()
+    };
+    assert!(matches!(
+        acquire_on(&mut e, "k", "ben", del()),
+        Reply::Queued { .. }
+    ));
+    assert!(refused(&acquire_on(&mut e, "k", "you", None)));
+    // Anna leaves, Ben becomes the owner and the refusal holds.
+    e.apply(
+        Command::Release {
+            key: "k".into(),
+            token: anna,
+            change: None,
+            idempotency_key: None,
+        },
+        1,
+    );
+    assert!(refused(&acquire_on(&mut e, "k", "you", None)));
+    let ben = e.status("k").unwrap().owner.as_ref().unwrap().token;
+    e.apply(
+        Command::Release {
+            key: "k".into(),
+            token: ben,
+            change: None,
+            idempotency_key: None,
+        },
+        2,
+    );
+    assert!(matches!(
+        acquire_on(&mut e, "k", "you", None),
+        Reply::Owner { .. }
+    ));
+}
+
+#[test]
+fn other_intents_are_not_refused() {
+    let mut e = refusing(&["delete"]);
+    acquire_on(&mut e, "k", "ben", Some(vec!["title".to_string()]));
+    assert!(matches!(
+        acquire_on(&mut e, "k", "you", None),
+        Reply::Queued { .. }
+    ));
+}
+
+#[test]
+fn a_prefix_policy_sets_or_clears_the_refusal() {
+    let mut e = Engine::new(Config::default());
+    set_policy(
+        &mut e,
+        "doc/",
+        Some(Policy {
+            refuse_behind: Some(vec!["delete".to_string()]),
+            ..Policy::default()
+        }),
+        0,
+    );
+    acquire_on(&mut e, "doc/1", "ben", del());
+    acquire_on(&mut e, "other/1", "ben", del());
+    assert!(refused(&acquire_on(&mut e, "doc/1", "you", None)));
+    assert!(matches!(
+        acquire_on(&mut e, "other/1", "you", None),
+        Reply::Queued { .. }
+    ));
+
+    // An empty list on a prefix turns the global one off there.
+    let mut g = refusing(&["delete"]);
+    set_policy(
+        &mut g,
+        "free/",
+        Some(Policy {
+            refuse_behind: Some(vec![]),
+            ..Policy::default()
+        }),
+        0,
+    );
+    acquire_on(&mut g, "free/1", "ben", del());
+    acquire_on(&mut g, "tight/1", "ben", del());
+    assert!(matches!(
+        acquire_on(&mut g, "free/1", "you", None),
+        Reply::Queued { .. }
+    ));
+    assert!(refused(&acquire_on(&mut g, "tight/1", "you", None)));
+}
+
+#[test]
+fn queue_changed_names_each_waiters_intent() {
+    let mut e = Engine::new(Config::default());
+    acquire_on(&mut e, "k", "anna", None);
+    let (_, ev) = e.apply(
+        Command::Acquire {
+            wait: true,
+            key: "k".into(),
+            actor: actor("ben", ActorKind::Code),
+            class: WorkClass::Short,
+            urgency: Urgency::Normal,
+            window_ms: 1_000,
+            intent: del(),
+        },
+        0,
+    );
+    assert!(ev.iter().any(|v| matches!(
+        v,
+        Event::QueueChanged { queue, .. } if queue.len() == 1 && queue[0].intent == del()
+    )));
 }

@@ -81,13 +81,17 @@ pub enum Why {
 
 /// Per key-prefix overrides of the global [`Config`]. A field left `None`
 /// falls back to the global value (not to a shorter matching prefix).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Policy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cutin_cap_ms: Option<Millis>,
     /// Waiting time after which `Normal` counts as `High`; 0 disables aging.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub age_to_high_ms: Option<Millis>,
+    /// Intents that make a new `acquire` on the key `intent_refused` while a claim declaring one owns or waits.
+    /// `Some(vec![])` turns the global list off for this prefix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refuse_behind: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,6 +144,9 @@ pub struct QueueEntry {
     /// Urgency after aging.
     pub effective: Urgency,
     pub why: Why,
+    /// What the waiter declared it will do (`acquire.intent`), so a screen can say "Ben is deleting".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intent: Option<Vec<String>>,
 }
 
 /// `token` moved ahead of the waiters in `over`, because of `why`.
@@ -271,6 +278,9 @@ pub struct Config {
     pub max_records: usize,
     /// Most retained idempotency outcomes; 0 = no cap.
     pub max_outcomes: usize,
+    /// Intents that make a new `acquire` fail with `intent_refused` while a claim that declared one owns the key or
+    /// waits for it. Empty = off. A prefix policy can replace it.
+    pub refuse_behind: Vec<String>,
 }
 
 impl Default for Config {
@@ -289,6 +299,7 @@ impl Default for Config {
             max_viewers: 1_024,
             max_records: 10_000_000,
             max_outcomes: 10_000_000,
+            refuse_behind: Vec::new(),
         }
     }
 }
@@ -405,6 +416,8 @@ pub enum ErrorCode {
     NestedDelegation,
     /// A size or count cap of [`Config`] would be exceeded; nothing was changed.
     LimitExceeded,
+    /// An owner or waiter ahead declared an intent the server refuses to queue behind (for example `delete`).
+    IntentRefused,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -629,6 +642,22 @@ impl Engine {
                 .and_then(|p| p.age_to_high_ms)
                 .unwrap_or(self.config.age_to_high_ms),
         }
+    }
+
+    /// Intents refused on `key`: its longest matching policy prefix when that sets a list, else the global one.
+    fn refuse_behind(&self, key: &str) -> Vec<String> {
+        // Off (the default): no allocation on the acquire path.
+        if self.config.refuse_behind.is_empty()
+            && self.policies.values().all(|p| p.refuse_behind.is_none())
+        {
+            return Vec::new();
+        }
+        self.policies
+            .iter()
+            .filter(|(prefix, _)| key.starts_with(prefix.as_str()))
+            .max_by_key(|(prefix, _)| prefix.len())
+            .and_then(|(_, p)| p.refuse_behind.clone())
+            .unwrap_or_else(|| self.config.refuse_behind.clone())
     }
 
     /// Records for the keys that are not idle; idle keys are omitted.
@@ -857,6 +886,7 @@ impl Engine {
             };
         }
         let l = self.limits(&key);
+        let refuse = self.refuse_behind(&key);
         let rec = Arc::make_mut(self.records.or_default(&key));
 
         // Retried acquire by an actor already holding or waiting: same answer.
@@ -891,6 +921,19 @@ impl Engine {
             urgency,
             aged: false,
         };
+        let doomed = |c: &Claim| {
+            c.intent
+                .as_deref()
+                .is_some_and(|i| i.iter().any(|w| refuse.contains(w)))
+        };
+        if !refuse.is_empty()
+            && (rec.owner.iter().chain(rec.suspended.iter()).any(doomed)
+                || rec.queue.iter().any(doomed))
+        {
+            return Reply::Error {
+                code: ErrorCode::IntentRefused,
+            };
+        }
         if rec.is_idle() {
             self.next_token += 1;
             claim.expires_at = now.saturating_add(window_ms);
@@ -1470,6 +1513,7 @@ fn entries(rec: &Record, l: Limits, now: Millis, live: bool) -> Vec<QueueEntry> 
                 urgency: c.urgency,
                 effective: eff[i],
                 why,
+                intent: c.intent.clone(),
             }
         })
         .collect()

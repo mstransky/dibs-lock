@@ -200,6 +200,42 @@
     </figure>
   </div>
 
+  <h3>It works with the IDs you ask for</h3>
+  <p>Dibs does not know your records. It only sees the IDs (keys) a screen or agent names, such as <code>title/42</code>. Each ID has its own owner and its own line, so one save can name one ID or several, and Dibs answers for each of them separately.</p>
+
+  <div class="card">
+    <figure>
+      <svg viewBox="0 0 900 250" role="img" aria-label="Two screens edit overlapping records: screen 1 asks for A, B and C, screen 2 asks for B and D; only B is shared">
+        <rect x="30" y="20" width="250" height="70" rx="12" fill="var(--owner-soft)" stroke="var(--owner)" stroke-width="2"/>
+        <text x="155" y="48" text-anchor="middle" font-weight="700" font-size="15">Screen 1 (Alice)</text>
+        <text x="155" y="70" text-anchor="middle" font-size="13" class="muted">edits A, B and C at once</text>
+        <rect x="30" y="160" width="250" height="70" rx="12" fill="var(--wait-soft)" stroke="var(--wait)" stroke-width="2"/>
+        <text x="155" y="188" text-anchor="middle" font-weight="700" font-size="15">Screen 2 (Ben)</text>
+        <text x="155" y="210" text-anchor="middle" font-size="13" class="muted">edits B and D</text>
+        <rect x="400" y="10" width="200" height="44" rx="10" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="2"/>
+        <text x="500" y="38" text-anchor="middle" class="mono" font-size="14">A: Alice owns</text>
+        <rect x="400" y="68" width="200" height="44" rx="10" fill="var(--accent-soft)" stroke="var(--bad)" stroke-width="2.5"/>
+        <text x="500" y="96" text-anchor="middle" class="mono" font-size="14">B: Alice owns, Ben waits</text>
+        <rect x="400" y="126" width="200" height="44" rx="10" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="2"/>
+        <text x="500" y="154" text-anchor="middle" class="mono" font-size="14">C: Alice owns</text>
+        <rect x="400" y="184" width="200" height="44" rx="10" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="2"/>
+        <text x="500" y="212" text-anchor="middle" class="mono" font-size="14">D: Ben owns</text>
+        <text x="630" y="96" font-size="13" font-weight="700">the only overlap</text>
+        <text x="630" y="116" font-size="12" class="muted">Ben can be told exactly</text>
+        <text x="630" y="132" font-size="12" class="muted">which record, and by whom</text>
+      </svg>
+      <figcaption>Two screens overlap on one record. Dibs reports it per ID, so the other screen can say "B is being edited by Alice" and carry on with D.</figcaption>
+    </figure>
+  </div>
+
+  <ul>
+    <li><b>One ID per claim, many in a call to look.</b> A claim (<code>acquire</code>) is for one ID. To edit three records, take three claims, always in sorted ID order so two screens never wait on each other in a circle. To <em>look</em> at many IDs, <code>status_many</code> answers up to 1000 in one call, with owner and line for each.</li>
+    <li><b>Each ID answers on its own.</b> If Ben asks for B and D and Alice already owns B, Ben gets D at once and a place in line for B. Nothing is held back because of the other ID.</li>
+    <li><b>Your screen can explain the overlap.</b> The reply for B names Alice and Ben's position, and <code>queue_changed</code> and <code>changed</code> events say when B moves or is saved. The app decides what to show: "A, C free; B is being edited by Alice, you are next".</li>
+    <li><b>Dibs does not check that the ID exists.</b> It is only a name (see section 7a). Your database says whether the record is there, and the version check says whether it is still the one you read.</li>
+    <li><b>Say what you are about to do.</b> A claim may declare an <code>intent</code> such as <code>["delete"]</code>. It is shown to everyone watching the ID, and a server can be set to refuse new requests behind a declared delete (section 7a).</li>
+  </ul>
+
   <div class="grid">
     <div class="tile"><h4>It orders, it doesn't judge</h4><p>Dibs says who is working and who is next. It never decides whether an edit is <em>correct</em>.</p></div>
     <div class="tile"><h4>Nobody loses work</h4><p>If you walk away, your claim lapses and the line moves on. Your draft stays with you and you rejoin the line when you return.</p></div>
@@ -791,6 +827,14 @@ title/42: held by alice (human), token 7, lease ends in 24s
     <tr><td>4</td><td>You stop</td><td>Dibs does nothing more.</td><td>Show "this title was deleted by Ben" and release with no change. Even if your code tried to write, the version check would give 0 rows, because the delete changed or removed the row. The data stays correct either way.</td></tr>
   </table>
 
+  <h3>Optional: turn away new requests behind a delete</h3>
+  <p>Waiting for a record that is about to disappear is a wasted wait. A caller can declare what it is going to do, <code>acquire(key, intent: ["delete"])</code>. Dibs then shows that intent to everyone on the key ("Ben is deleting this"), in <code>status</code> and in the line's events. If the server was started with <code>--refuse-behind delete</code> (or a per-prefix policy), a <em>new</em> request on that key is answered <code>intent_refused</code> and does not join the line. It is off by default.</p>
+  <ul>
+    <li>Those already in the line keep their place; only newcomers are refused.</li>
+    <li>It is a hint. Someone can delete without declaring it, and a declared delete may be abandoned, so the read and version check above stay mandatory.</li>
+    <li>If the deleter's lease runs out or they leave, the refusal ends at once.</li>
+  </ul>
+
   <div class="callout"><b>Hard or soft delete?</b> Dibs treats them the same. The difference is in your database: after a hard delete the same id can be created again, and if its version counter starts again at 1, an old version number can match a new object. A soft delete (or a version that never restarts) keeps the version check honest, so prefer it for objects that people queue up to edit.</div>
 
   <pre>hold(key = "title/42"):                  # Dibs: your turn
@@ -811,6 +855,7 @@ title/42: held by alice (human), token 7, lease ends in 24s
     <tr><td>Size of names</td><td>1024 bytes (<code>--max-key-bytes</code>), 64 list entries</td><td>A longer key, actor id, idempotency key or <code>intent</code>/field list gets <code>limit_exceeded</code>. Nothing is created.</td></tr>
     <tr><td>How much state</td><td>1024 viewers per key, 10 million records and outcomes</td><td>A new key, viewer or record past the limit gets <code>limit_exceeded</code>; existing keys are untouched. A <code>release</code> of a held key is never refused: if the outcome table is full, only its idempotency answer is dropped.</td></tr>
     <tr><td>Policy per prefix</td><td>with <code>--auth-file</code></td><td>A client limited to <code>doc/</code> may set a policy only for <code>doc/...</code>, never for the empty prefix or for <code>d</code>.</td></tr>
+    <tr><td>Refuse behind a delete</td><td>off (<code>--refuse-behind</code>)</td><td>With <code>--refuse-behind delete</code>, a new <code>acquire</code> behind a claim that declared <code>delete</code> gets <code>intent_refused</code>. A prefix policy can set or clear the list.</td></tr>
     <tr><td>Idempotency answers</td><td>always</td><td>The first answer for a key stands until it expires. Another client's release with the same key does not replace it.</td></tr>
   </table>
   <div class="callout warn"><b>Found by an AI-assisted audit, not an external review.</b> These came from a pass with an AI security-audit skill. An independent review is still planned.</div>
