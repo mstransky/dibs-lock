@@ -438,6 +438,7 @@ The middleware's 400 (`code: "bad_actor_kind"`: `X-Dibs-Actor-Kind` is not one o
 | `not_owner` | only the current owner can do this; check status for who owns the key now. |
 | `not_queued` | this token is not waiting in the line (it may already own the key); check status. |
 | `nested_delegation` | a delegate cannot delegate again; release or wait until the key returns to the delegator. |
+| `limit_exceeded` | a size or count cap was hit (--max-key-bytes, --max-list-entries, --max-viewers, --max-records); nothing was changed. Shorten the key, actor id or list, or free some keys. |
 | `unauthorized` | this server needs credentials: send an auth request with your token as the first request on the connection. |
 | `forbidden` | your credentials do not allow this actor id, this key or this token (it was issued to another client); see the message for what they allow. |
 | `bad_request` | the request is malformed or the op is unknown; see the message and the op table in docs/protocol.md. |

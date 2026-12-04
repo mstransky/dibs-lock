@@ -261,6 +261,16 @@ pub struct Config {
     pub event_queue_max: usize,
     /// Longest lease or presence window a client may ask for; a longer one is `invalid_window`.
     pub max_window_ms: Millis,
+    /// Longest key, actor id, principal and idempotency key, and longest intent entry or observed field, in bytes.
+    pub max_key_bytes: usize,
+    /// Most entries in an `intent` or an `observe` field list.
+    pub max_list_entries: usize,
+    /// Most viewers (`observe`) on one key.
+    pub max_viewers: usize,
+    /// Most records (keys with a claim, a line, a viewer or a retained change log); 0 = no cap.
+    pub max_records: usize,
+    /// Most retained idempotency outcomes; 0 = no cap.
+    pub max_outcomes: usize,
 }
 
 impl Default for Config {
@@ -274,6 +284,11 @@ impl Default for Config {
             age_to_high_ms: 5 * 60_000,
             event_queue_max: 20,
             max_window_ms: 24 * 3_600_000,
+            max_key_bytes: 1_024,
+            max_list_entries: 64,
+            max_viewers: 1_024,
+            max_records: 10_000_000,
+            max_outcomes: 10_000_000,
         }
     }
 }
@@ -388,6 +403,8 @@ pub enum ErrorCode {
     NotOwner,
     NotQueued,
     NestedDelegation,
+    /// A size or count cap of [`Config`] would be exceeded; nothing was changed.
+    LimitExceeded,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -826,6 +843,19 @@ impl Engine {
                 code: ErrorCode::InvalidWindow,
             };
         }
+        if self.over_limit(
+            [
+                key.as_str(),
+                actor.id.as_str(),
+                actor.principal.as_deref().unwrap_or(""),
+            ],
+            &[intent.as_deref().unwrap_or(&[])],
+            Some(&key),
+        ) {
+            return Reply::Error {
+                code: ErrorCode::LimitExceeded,
+            };
+        }
         let l = self.limits(&key);
         let rec = Arc::make_mut(self.records.or_default(&key));
 
@@ -987,6 +1017,20 @@ impl Engine {
                 code: ErrorCode::InvalidWindow,
             };
         }
+        if self.over_limit(
+            [
+                key.as_str(),
+                actor.id.as_str(),
+                actor.principal.as_deref().unwrap_or(""),
+            ],
+            &[&fields],
+            Some(&key),
+        ) {
+            return Reply::Error {
+                code: ErrorCode::LimitExceeded,
+            };
+        }
+        let max_viewers = self.config.max_viewers;
         let rec = Arc::make_mut(self.records.or_default(&key));
         if let Some(v) = rec.viewers.iter_mut().find(|v| v.actor.id == actor.id) {
             v.window_ms = window_ms;
@@ -995,6 +1039,11 @@ impl Engine {
             return Reply::Viewer {
                 token: v.token,
                 expires_at: v.expires_at,
+            };
+        }
+        if rec.viewers.len() >= max_viewers {
+            return Reply::Error {
+                code: ErrorCode::LimitExceeded,
             };
         }
         let token = self.next_token;
@@ -1055,6 +1104,25 @@ impl Engine {
         }
     }
 
+    /// Would a request with these texts or a new record break a cap? Checked before anything is created.
+    fn over_limit<'a>(
+        &self,
+        texts: impl IntoIterator<Item = &'a str>,
+        lists: &[&[String]],
+        new_record_for: Option<&str>,
+    ) -> bool {
+        let c = &self.config;
+        texts.into_iter().any(|t| t.len() > c.max_key_bytes)
+            || lists.iter().any(|l| {
+                l.len() > c.max_list_entries || l.iter().any(|t| t.len() > c.max_key_bytes)
+            })
+            || new_record_for.is_some_and(|k| {
+                c.max_records != 0
+                    && self.records.len() >= c.max_records
+                    && !self.records.contains_key(k)
+            })
+    }
+
     fn release(
         &mut self,
         key: String,
@@ -1064,6 +1132,19 @@ impl Engine {
         now: Millis,
         ev: &mut Vec<Event>,
     ) -> Reply {
+        // A release is never refused for a full table (the claim it ends would otherwise sit until its lease lapses),
+        // only for a key or idempotency key that is too long to have ever been acquired.
+        let held = self.records.contains_key(&key);
+        if self.over_limit(
+            [key.as_str(), idempotency_key.as_deref().unwrap_or("")],
+            &[],
+            None,
+        ) || (!held && self.over_limit([], &[], Some(&key)))
+        {
+            return Reply::Error {
+                code: ErrorCode::LimitExceeded,
+            };
+        }
         let rec = Arc::make_mut(self.records.or_default(&key));
         if let Some(change) = change {
             rec.version = Some(change.version.clone());
@@ -1079,12 +1160,17 @@ impl Engine {
             // The first answer for an idempotency key stands until it expires: the map is shared by every client, so
             // a later release must not rewrite what another client will read back. A retry of the same release
             // finds its own entry and leaves it as it is.
-            self.outcomes.entry(ik).or_insert(Outcome {
-                key: key.clone(),
-                token,
-                version,
-                at: now,
-            });
+            // A full table drops the new answer, never the release.
+            let room =
+                self.config.max_outcomes == 0 || self.outcomes.len() < self.config.max_outcomes;
+            if room || self.outcomes.contains_key(&ik) {
+                self.outcomes.entry(ik).or_insert(Outcome {
+                    key: key.clone(),
+                    token,
+                    version,
+                    at: now,
+                });
+            }
         }
         // Release is idempotent: releasing something you no longer hold is Ok.
         self.end(&key, token, EndReason::Released, now, ev);

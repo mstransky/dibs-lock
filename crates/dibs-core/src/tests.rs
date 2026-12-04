@@ -504,6 +504,140 @@ fn an_outcome_is_not_replaced_by_another_release_with_the_same_idempotency_key()
     assert_eq!(e.outcome("W").map(|o| o.key.as_str()), Some("other/1"));
 }
 
+fn acquire_on(e: &mut Engine, key: &str, id: &str, intent: Option<Vec<String>>) -> Reply {
+    e.apply(
+        Command::Acquire {
+            wait: true,
+            key: key.into(),
+            actor: actor(id, ActorKind::Code),
+            class: WorkClass::Short,
+            urgency: Urgency::Normal,
+            window_ms: 1_000,
+            intent,
+        },
+        0,
+    )
+    .0
+}
+
+fn observe_on(e: &mut Engine, key: &str, id: &str, fields: Vec<String>) -> Reply {
+    e.apply(
+        Command::Observe {
+            key: key.into(),
+            actor: actor(id, ActorKind::Code),
+            window_ms: 1_000,
+            fields,
+        },
+        0,
+    )
+    .0
+}
+
+const LIMIT: Reply = Reply::Error {
+    code: ErrorCode::LimitExceeded,
+};
+
+#[test]
+fn oversize_texts_and_lists_are_refused_and_leave_nothing_behind() {
+    let mut e = Engine::new(Config {
+        max_key_bytes: 16,
+        max_list_entries: 2,
+        ..Config::default()
+    });
+    let long = "k".repeat(17);
+    assert_eq!(acquire_on(&mut e, &long, "a", None), LIMIT);
+    assert_eq!(acquire_on(&mut e, "ok", &long, None), LIMIT);
+    let three: Vec<String> = vec!["a".into(), "b".into(), "c".into()];
+    assert_eq!(acquire_on(&mut e, "ok", "a", Some(three.clone())), LIMIT);
+    assert_eq!(
+        acquire_on(&mut e, "ok", "a", Some(vec![long.clone()])),
+        LIMIT
+    );
+    assert_eq!(observe_on(&mut e, "ok", "a", three), LIMIT);
+    assert_eq!(observe_on(&mut e, &long, "a", vec![]), LIMIT);
+    let (r, _) = e.apply(
+        Command::Release {
+            key: "ok".into(),
+            token: 1,
+            change: None,
+            idempotency_key: Some(long),
+        },
+        0,
+    );
+    assert_eq!(r, LIMIT);
+    assert!(e.is_empty(), "a refused request creates no record");
+    // At the limit is fine.
+    assert!(matches!(
+        acquire_on(
+            &mut e,
+            &"k".repeat(16),
+            "a",
+            Some(vec!["x".into(), "y".into()])
+        ),
+        Reply::Owner { .. }
+    ));
+}
+
+#[test]
+fn the_record_and_viewer_caps_refuse_new_ones_only() {
+    let mut e = Engine::new(Config {
+        max_records: 2,
+        max_viewers: 1,
+        ..Config::default()
+    });
+    assert!(matches!(
+        acquire_on(&mut e, "a", "x", None),
+        Reply::Owner { .. }
+    ));
+    assert!(matches!(
+        observe_on(&mut e, "b", "x", vec![]),
+        Reply::Viewer { .. }
+    ));
+    // A third key is refused, a key that exists is not.
+    assert_eq!(acquire_on(&mut e, "c", "x", None), LIMIT);
+    assert_eq!(observe_on(&mut e, "c", "x", vec![]), LIMIT);
+    assert!(matches!(
+        acquire_on(&mut e, "a", "y", None),
+        Reply::Queued { .. }
+    ));
+    // One viewer per key: a second actor is refused, the first can renew its own.
+    assert_eq!(observe_on(&mut e, "b", "z", vec![]), LIMIT);
+    assert!(matches!(
+        observe_on(&mut e, "b", "x", vec![]),
+        Reply::Viewer { .. }
+    ));
+    // Releasing what is held still works at the cap.
+    let (r, _) = e.apply(
+        Command::Release {
+            key: "a".into(),
+            token: 1,
+            change: None,
+            idempotency_key: None,
+        },
+        1,
+    );
+    assert_eq!(r, Reply::Ok);
+}
+
+#[test]
+fn a_full_outcome_table_drops_the_new_answer_not_the_release() {
+    let mut e = Engine::new(Config {
+        max_outcomes: 1,
+        ..Config::default()
+    });
+    let a = token(&acquire_on(&mut e, "a", "x", None));
+    let b = token(&acquire_on(&mut e, "b", "x", None));
+    assert_eq!(release_with(&mut e, "a", a, "v1", "W1", 1), Reply::Ok);
+    assert_eq!(release_with(&mut e, "b", b, "v1", "W2", 2), Reply::Ok);
+    assert!(e.outcome("W1").is_some());
+    assert!(e.outcome("W2").is_none());
+    // The held claim was still released.
+    assert!(matches!(
+        acquire_on(&mut e, "b", "y", None),
+        Reply::Owner { .. }
+    ));
+}
+
 #[test]
 fn outcome_is_recorded_even_after_lease_lapsed() {
     let mut e = engine();

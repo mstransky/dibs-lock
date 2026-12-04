@@ -42,6 +42,10 @@ pub const ERRORS: &[ErrorInfo] = &[
         hint: "a delegate cannot delegate again; release or wait until the key returns to the delegator.",
     },
     ErrorInfo {
+        code: "limit_exceeded",
+        hint: "a size or count cap was hit (--max-key-bytes, --max-list-entries, --max-viewers, --max-records); nothing was changed. Shorten the key, actor id or list, or free some keys.",
+    },
+    ErrorInfo {
         code: "unauthorized",
         hint: "this server needs credentials: send an auth request with your token as the first request on the connection.",
     },
@@ -98,6 +102,7 @@ impl ErrorCode {
             ErrorCode::NotOwner => "not_owner",
             ErrorCode::NotQueued => "not_queued",
             ErrorCode::NestedDelegation => "nested_delegation",
+            ErrorCode::LimitExceeded => "limit_exceeded",
         };
         info(code).expect("every ErrorCode has a row in ERRORS")
     }
@@ -127,6 +132,7 @@ mod tests {
             ErrorCode::NotOwner,
             ErrorCode::NotQueued,
             ErrorCode::NestedDelegation,
+            ErrorCode::LimitExceeded,
         ] {
             let wire = serde_json::to_value(c).unwrap();
             assert_eq!(wire.as_str(), Some(c.info().code));

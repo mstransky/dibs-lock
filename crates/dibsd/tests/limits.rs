@@ -193,6 +193,33 @@ fn a_silent_connection_is_closed_after_the_idle_timeout() {
     }
 }
 
+#[test]
+fn a_connection_that_never_sends_a_request_is_closed_at_the_first_request_deadline() {
+    let s = start(&["--first-request-timeout-ms", "300"]);
+    let mut silent = Client::new(&s);
+    // A client that speaks in time is not held to the deadline afterwards: it may be a quiet watcher.
+    let mut talker = Client::new(&s);
+    assert_eq!(talker.call(json!({"id": 1, "op": "ping"}))["result"], "ok");
+    std::thread::sleep(Duration::from_millis(900));
+    assert!(
+        silent.next().is_none(),
+        "a silent connection should be closed"
+    );
+    assert_eq!(talker.call(json!({"id": 2, "op": "ping"}))["result"], "ok");
+}
+
+#[test]
+fn a_key_over_the_size_cap_is_refused_with_limit_exceeded() {
+    let s = start(&["--max-key-bytes", "8"]);
+    let mut c = Client::new(&s);
+    let r = c.call(json!({"id": 1, "op": "acquire", "key": "123456789",
+        "actor": {"id": "a", "kind": "code"}, "window_ms": 1000, "wait": false}));
+    assert_eq!(r["code"], "limit_exceeded", "{r}");
+    let r = c.call(json!({"id": 2, "op": "acquire", "key": "12345678",
+        "actor": {"id": "a", "kind": "code"}, "window_ms": 1000, "wait": false}));
+    assert_eq!(r["result"], "owner", "{r}");
+}
+
 /// splitmix64
 struct Rng(u64);
 

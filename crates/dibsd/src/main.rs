@@ -45,6 +45,9 @@ struct Limits {
     max_subscriptions: usize,
     /// Close a connection that sends nothing for this long; 0 = never.
     idle_timeout_ms: u64,
+    /// A connection must send a request (with `--auth-file`: authenticate) within this long of connecting, or it is
+    /// closed. Frees slots held by clients that connect and say nothing. 0 = no deadline.
+    first_request_timeout_ms: u64,
     /// Bytes the server may hold for one connection that is not reading; past it the connection is closed.
     /// 0 = no limit.
     max_outbound_bytes: usize,
@@ -65,6 +68,7 @@ impl Default for Limits {
             max_status_keys: 1_000,
             max_subscriptions: 10_000,
             idle_timeout_ms: 0,
+            first_request_timeout_ms: 15_000,
             max_outbound_bytes: 16 << 20,
             max_connections: 10_000,
             max_connections_per_ip: 0,
@@ -208,6 +212,12 @@ fn parse_opts() -> Result<Opts, String> {
             "--max-subscriptions" => o.limits.max_subscriptions = num(val()?)? as usize,
             "--max-outbound-bytes" => o.limits.max_outbound_bytes = num(val()?)? as usize,
             "--idle-timeout-ms" => o.limits.idle_timeout_ms = num(val()?)?,
+            "--first-request-timeout-ms" => o.limits.first_request_timeout_ms = num(val()?)?,
+            "--max-key-bytes" => o.config.max_key_bytes = num(val()?)? as usize,
+            "--max-list-entries" => o.config.max_list_entries = num(val()?)? as usize,
+            "--max-viewers" => o.config.max_viewers = num(val()?)? as usize,
+            "--max-records" => o.config.max_records = num(val()?)? as usize,
+            "--max-outcomes" => o.config.max_outcomes = num(val()?)? as usize,
             "--max-connections" => o.limits.max_connections = num(val()?)? as usize,
             "--max-connections-per-ip" => o.limits.max_connections_per_ip = num(val()?)? as usize,
             "--max-requests-per-sec" => o.limits.max_requests_per_sec = num(val()?)?,
@@ -220,7 +230,7 @@ fn parse_opts() -> Result<Opts, String> {
                 println!(
                     "dibsd [--dev [--manual-clock]] [--listen ADDR] [--data DIR] [--tick-ms N] [--snapshot-ms N]\n      \
                      [--cutin-cap-ms N] [--outcome-ttl-ms N] [--max-queue N] [--event-queue-max N]\n      \
-                     [--tls-cert FILE --tls-key FILE [--tls-client-ca FILE]] [--tls-reload-secs N] [--auth-file FILE] [--peer-secret-file FILE] [--peer-tls-cert FILE --peer-tls-key FILE --peer-tls-ca FILE] [--max-window-ms N] [--max-line-bytes N] [--max-status-keys N] [--max-subscriptions N] [--max-outbound-bytes N] [--idle-timeout-ms N] [--max-connections N] [--max-connections-per-ip N] [--max-requests-per-sec N] [--request-burst N]\n      \
+                     [--tls-cert FILE --tls-key FILE [--tls-client-ca FILE]] [--tls-reload-secs N] [--auth-file FILE] [--peer-secret-file FILE] [--peer-tls-cert FILE --peer-tls-key FILE --peer-tls-ca FILE] [--max-window-ms N] [--max-line-bytes N] [--max-status-keys N] [--max-subscriptions N] [--max-outbound-bytes N] [--idle-timeout-ms N] [--first-request-timeout-ms N] [--max-key-bytes N] [--max-list-entries N] [--max-viewers N] [--max-records N] [--max-outcomes N] [--max-connections N] [--max-connections-per-ip N] [--max-requests-per-sec N] [--request-burst N]\n      \
                      [--change-log-len N] [--change-log-ttl-ms N]\n      \
                      [--age-to-high-ms N] [--policy FILE] [--admin-listen ADDR] [--audit-log FILE|-]\n      \
                      [--node-id N --peers ID=PEER@CLIENT,... --data DIR [--no-flush]]"
@@ -1127,13 +1137,17 @@ where
     });
     let mut rd = BufReader::new(rd);
     let idle = Duration::from_millis(limits.idle_timeout_ms);
+    let first = Duration::from_millis(limits.first_request_timeout_ms);
+    // Until the connection has shown itself (sent a request; with auth, authenticated) the shorter deadline applies.
+    let mut proven = false;
     let mut bucket = guard::Bucket::new(limits.max_requests_per_sec, limits.request_burst);
     loop {
+        let wait = if proven { idle } else { first };
         let next = async {
-            if idle.is_zero() {
+            if wait.is_zero() {
                 read_line(&mut rd, limits.max_line_bytes).await
             } else {
-                tokio::time::timeout(idle, read_line(&mut rd, limits.max_line_bytes))
+                tokio::time::timeout(wait, read_line(&mut rd, limits.max_line_bytes))
                     .await
                     .unwrap_or(Ok(Line::Eof))
             }
@@ -1167,7 +1181,12 @@ where
             out.send(refusal);
             continue;
         }
-        let reply = hub.lock().unwrap().handle(conn, &line);
+        let reply = {
+            let mut h = hub.lock().unwrap();
+            let reply = h.handle(conn, &line);
+            proven = proven || h.auth.is_none() || h.who.contains_key(&conn);
+            reply
+        };
         if !reply.is_null() {
             out.send(annotate(reply).to_string());
         }

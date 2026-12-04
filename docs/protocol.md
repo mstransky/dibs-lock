@@ -93,7 +93,7 @@ table equal to the file at boot. New server flag: `--age-to-high-ms` (default
 300000).
 
 Error codes: `invalid_window`, `queue_full`, `unknown_token`, `not_owner`,
-`not_queued`, `nested_delegation`, `bad_request`, the limit codes in
+`not_queued`, `nested_delegation`, `limit_exceeded`, `bad_request`, the limit codes in
 "Limits" below; on a cluster also `not_leader` and `unavailable` (next section).
 
 ## Cluster
@@ -211,6 +211,12 @@ What one client can make the server hold or read, all set by flags:
 | `--max-connections-per-ip` | 0 (off) | The same, for one remote address. Off by default: behind a proxy or NAT every client shares an address. |
 | `--max-requests-per-sec` | 0 (off) | One connection may send this many requests a second, with `--request-burst` (default: one second's worth) at once. A request over it is not run: it gets `error{rate_limited}` with `retry_after_ms`, and the connection stays open. Counted in `dibs_rate_limited_total`. Every request counts, `ping` and a failed `auth` too, so it also slows down guessing a secret on one connection. |
 | `--max-queue` | 1024 | `queue_full` (or `busy` with `wait:false`). |
+| `--first-request-timeout-ms` | 15000 | A connection that has sent no request in this long (with `--auth-file`: has not authenticated) is closed without a reply. It frees slots held by clients that connect and say nothing; once a connection has shown itself the deadline no longer applies, so a quiet `watch` is safe. Without `--auth-file` any request, `ping` included, counts, so use `--idle-timeout-ms` too if you need more. 0 = no deadline. |
+| `--max-key-bytes` | 1024 | `error{limit_exceeded}` for an `acquire`, `observe` or `release` whose `key`, `actor.id`, `actor.principal` or `idempotency_key` is longer, or whose `intent` entry or `observe` field is longer. Nothing is created. |
+| `--max-list-entries` | 64 | `limit_exceeded` for an `intent` or `observe` field list with more entries. |
+| `--max-viewers` | 1024 | `limit_exceeded` for a new viewer on a key that already has that many. |
+| `--max-records` | 10000000 | `limit_exceeded` for an `acquire` or `observe` that would create a record past it; keys that exist are unaffected. A `release` is never refused for it. About 1 KB of memory per record, so lower it to fit your RAM. 0 = no cap. |
+| `--max-outcomes` | 10000000 | A `release` past it still applies, but its idempotency outcome is not recorded (`outcome` answers `null`). 0 = no cap. |
 | `--idle-timeout-ms` | 0 (off) | The connection is closed after this long without a request. Set it above your longest `watch` silence, or have watchers send `ping`. |
 
 ## Authentication
@@ -271,6 +277,7 @@ generated from `crates/dibs-core/src/errors.rs`.
 | `not_owner` | only the current owner can do this; check status for who owns the key now. |
 | `not_queued` | this token is not waiting in the line (it may already own the key); check status. |
 | `nested_delegation` | a delegate cannot delegate again; release or wait until the key returns to the delegator. |
+| `limit_exceeded` | a size or count cap was hit (--max-key-bytes, --max-list-entries, --max-viewers, --max-records); nothing was changed. Shorten the key, actor id or list, or free some keys. |
 | `unauthorized` | this server needs credentials: send an auth request with your token as the first request on the connection. |
 | `forbidden` | your credentials do not allow this actor id, this key or this token (it was issued to another client); see the message for what they allow. |
 | `bad_request` | the request is malformed or the op is unknown; see the message and the op table in docs/protocol.md. |
