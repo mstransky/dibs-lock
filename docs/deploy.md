@@ -22,6 +22,54 @@ the tests and the conformance scenarios on Linux (Rust 1.88, the minimum
 pipeline shows the runner setup works). A schedule adds the benchmark and
 `cargo audit`. The pipeline has not run on a real runner yet.
 
+## Configuration
+
+`dibsd` is configured **only by command-line flags**. It reads no environment variables and has no config file of its
+own. Two flags point at files with their own content: `--auth-file` (secrets, names and key prefixes, see
+[security.md](security.md)) and `--policy` (per-prefix policies as JSON). Flags go where your platform starts the
+process: the `ExecStart` line of the systemd unit, the arguments after the image name in Docker, `extraArgs` in the
+Helm values, or the service's binary path on Windows.
+
+```sh
+dibsd --listen 0.0.0.0:7878 --data /var/lib/dibs --admin-listen 127.0.0.1:9090 \
+      --auth-file /etc/dibs/auth --refuse-behind delete          # systemd, Docker: same flags
+```
+
+```yaml
+# Helm values.yaml
+extraArgs: ["--auth-file", "/etc/dibs/auth", "--refuse-behind", "delete"]
+```
+
+`dibsd --help` prints the list below in short form. Every flag takes a value unless it says "switch". A wrong or unknown
+flag stops the start with a message. In a cluster, give every node the same queue, limit and policy flags, since they
+decide how the shared state behaves.
+
+| Group | Flag | Default | What it does |
+|---|---|---|---|
+| Listening | `--listen ADDR` | `127.0.0.1:7878` | Client port. Use `0.0.0.0:7878` to accept other hosts (then also set `--auth-file` and TLS). |
+| | `--admin-listen ADDR` | off | Metrics, `/healthz` and debug pages. Keep it on localhost or a private network. |
+| | `--audit-log FILE\|-` | off | One line per decision, to a file or to stdout (`-`). |
+| Storage | `--data DIR` | none (memory only) | Snapshots, and the Raft log in a cluster. |
+| | `--snapshot-ms N`, `--snapshot-every N` | 1000, 5000 | How often a single node writes a snapshot, by time and by number of changes. |
+| | `--no-flush` (switch) | off | Cluster only: skip the disk flush for speed; risks the newest claims on a crash. |
+| Time | `--tick-ms N` | 50 | How often leases and waits are checked. |
+| Queue rules | `--cutin-cap-ms N` | 2000 | How long short jobs may cut in ahead of a key's line. |
+| | `--age-to-high-ms N` | 300000 | A normal waiter counts as high urgency after this long; 0 = never. |
+| | `--max-queue N` | 1024 | Longest line per key. |
+| | `--refuse-behind WORD,...` | none | Refuse new requests behind a claim that declared one of these intents, such as `delete`. |
+| | `--policy FILE` | none | JSON `{prefix: {cutin_cap_ms, age_to_high_ms, refuse_behind}}` that overrides the above per key prefix. |
+| | `--max-window-ms N`, `--outcome-ttl-ms N` | 86400000 each | Longest lease a client may ask for; how long an idempotency answer is kept. |
+| Events | `--event-queue-max N` | 20 | Entries in a `queue_changed` event. |
+| | `--change-log-len N`, `--change-log-ttl-ms N` | 64, 600000 | How many changes per key, and for how long, a reconnecting watcher can replay. |
+| Limits | `--max-*`, `--idle-timeout-ms`, `--first-request-timeout-ms`, `--request-burst` | see [protocol.md](protocol.md#limits) | Size, count, connection and rate caps. |
+| Security | `--auth-file FILE` | off | Who may connect and which key prefixes they may use. |
+| | `--tls-cert FILE --tls-key FILE [--tls-client-ca FILE]` | off | TLS, and client certificates. `--tls-reload-secs N` (30) re-reads them. |
+| Cluster | `--node-id N --peers ID=PEER@CLIENT,...` | none | Run as a Raft node (needs `--data`). See HA below. |
+| | `--peer-secret-file FILE`, `--peer-tls-cert/--peer-tls-key/--peer-tls-ca` | off | Authenticate and encrypt traffic between nodes. |
+| Development | `--dev`, `--manual-clock` (switches) | off | In-memory test server on a random port; never for production. |
+
+A change to a flag needs a restart. Per-prefix policies can also be changed while running with the `set_policy` request.
+
 ## Container
 
 The repo's `Dockerfile` builds a static musl `dibsd` and the `dibs` CLI into a
