@@ -144,7 +144,7 @@ Using it from TypeScript, Python, Java or C#: [docs/sdks.md](docs/sdks.md). Full
 
 ## Origin
 
-The idea came about while I was building a system for a system for a collective rights management organization, where humans and AI agents edit the same records. Dibs is a separate, generic component, and none
+The idea came about while I was building a system for a collective rights management organization, where humans and AI agents edit the same records. Dibs is a separate, generic component, and none
 of that system's code or data is part of it.
 
 ## License
