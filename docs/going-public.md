@@ -48,7 +48,7 @@ visibility), then add the "Development happens on GitLab" line to the GitHub des
 > Try it in five minutes: [quickstart.md](quickstart.md). The runnable demo has two agents editing one file: without
 > Dibs one edit is lost, with Dibs both survive.
 >
-> State of the project: young, one maintainer, no production use, no external security review yet. Tested with a
+> State of the project: young, one maintainer, no production use, no external security review yet (an AI-assisted audit found and fixed four issues; see docs/security.md). Tested with a
 > deterministic core, fault injection and a soak run: two 24-hour three-node runs with kills, link cuts and slow disks on a laptop (Core i7-1185G7): the first ended with one unexplained "two owners" violation, the rerun passed with 30 million cycles, 1,312 kills and no violation.
 > Feedback I would value: the wire protocol, the queue rules, and the agent kit.
 
