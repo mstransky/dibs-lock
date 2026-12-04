@@ -1,5 +1,14 @@
 <Project>
   <PropertyGroup>
-    <Version>0.2.0</Version>
+    <Version>0.2.1</Version>
+    <Authors>Michal Stransky</Authors>
+    <PackageTags>lock;queue;ownership;concurrency;ai-agents;fifo;optimistic-locking</PackageTags>
+    <PackageProjectUrl>https://mstransky.gitlab.io/dibs-lock/</PackageProjectUrl>
+    <RepositoryUrl>https://gitlab.com/mstransky/dibs-lock.git</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
+  <ItemGroup>
+    <None Include="$(MSBuildThisFileDirectory)README.md" Pack="true" PackagePath="\" Visible="false" />
+  </ItemGroup>
 </Project>

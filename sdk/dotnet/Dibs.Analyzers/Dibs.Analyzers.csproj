@@ -4,11 +4,12 @@
     <LangVersion>12.0</LangVersion>
     <Nullable>enable</Nullable>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <Description>Roslyn analyzers for code that uses Dibs: a write endpoint needs a hold, a hold needs a version check, a lost lease must be observed.</Description>
     <PackageId>dibs-lock-analyzers</PackageId>
     <IncludeBuildOutput>false</IncludeBuildOutput>
     <DevelopmentDependency>true</DevelopmentDependency>
     <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
-    <NoWarn>$(NoWarn);RS2008;RS1032</NoWarn>
+    <NoWarn>$(NoWarn);RS2008;RS1032;NU5128</NoWarn>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.8.0" PrivateAssets="all" />

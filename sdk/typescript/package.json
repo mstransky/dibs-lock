@@ -1,6 +1,6 @@
 {
   "name": "@mstransky/dibs-lock",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Client for Dibs: ownership and a FIFO queue for records edited by people, AI agents and jobs.",
   "main": "dist/src/index.js",
   "types": "dist/src/index.d.ts",
@@ -17,6 +17,10 @@
     "build": "tsc",
     "test": "tsc && node dist/test/dibs.test.js && node dist/test/testing.test.js && node dist/test/presence.test.js && node dist/test/api.test.js && node dist/test/docs.test.js"
   },
+  "repository": { "type": "git", "url": "git+https://gitlab.com/mstransky/dibs-lock.git", "directory": "sdk/typescript" },
+  "homepage": "https://mstransky.gitlab.io/dibs-lock/",
+  "bugs": { "url": "https://gitlab.com/mstransky/dibs-lock/-/issues" },
+  "keywords": ["lock","queue","ownership","concurrency","ai-agents","fifo","optimistic-locking"],
   "license": "Apache-2.0",
   "devDependencies": { "@types/node": "^16.18.0", "typescript": "^5.4.0" }
 }

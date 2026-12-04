@@ -1,5 +1,7 @@
 # Dibs for Python
 
+Part of [Dibs](https://gitlab.com/mstransky/dibs-lock) · [Documentation](https://mstransky.gitlab.io/dibs-lock/) · [Changelog](https://gitlab.com/mstransky/dibs-lock/-/blob/main/CHANGELOG.md) · [Report an issue](https://gitlab.com/mstransky/dibs-lock/-/issues)
+
 Standard library only, Python 3.9+. Two lines get you in:
 
 ```python
@@ -151,7 +153,7 @@ dibs.connect("db.internal:7878", token="...", tls="/etc/dibs/ca.pem")   # tls=Tr
 ```
 
 Without arguments the secret comes from `$DIBS_SECRET` and TLS from `$DIBS_TLS_CA` (a CA file). A wrong secret raises
-`DibsProtocolError` (`unauthorized`). See [docs/security.md](../../docs/security.md).
+`DibsProtocolError` (`unauthorized`). See [docs/security.md](https://gitlab.com/mstransky/dibs-lock/-/blob/main/docs/security.md).
 
 ## Failure
 
@@ -174,4 +176,4 @@ with DibsTestServer() as server:          # a private in-memory dibsd on a free 
 The binary comes from `$DIBSD`, else `target/debug/dibsd` of a Dibs checkout above this file, else the PATH. Extra
 flags are arguments (`DibsTestServer("--auth-file", path)`); `stop()` then `start()` is a restart that forgets state.
 
-How this SDK works inside: [INSIDE.md](INSIDE.md).
+How this SDK works inside: [INSIDE.md](https://gitlab.com/mstransky/dibs-lock/-/blob/main/sdk/python/INSIDE.md).

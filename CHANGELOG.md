@@ -3,6 +3,18 @@
 Versions are git tags. Until 1.0 the wire protocol (`docs/protocol.md`) and the SDK APIs may still change; every change
 to the protocol is listed here.
 
+## 0.2.1 (2026-12-04)
+
+Packaging only: no change to the server, the protocol or any SDK behaviour.
+
+- The pages on PyPI, npm and NuGet now link to the documentation, the source, the issue tracker and the changelog (project
+  URLs in `pyproject.toml`, `repository`/`homepage`/`bugs` in both `package.json` files, project and repository URLs in the
+  .NET packages). They also carry keywords and an author.
+- The SDK READMEs use absolute links, so "How this SDK works inside" and the `docs/` references work on the registry pages,
+  and each README starts with a line of links.
+- The .NET packages carry a readme and a description each.
+- All SDK packages are 0.2.1. `dibsd` and the Rust crates stay 0.2.0.
+
 ## 0.2.0 (2026-12-04)
 
 - Protocol additions (see `docs/protocol.md`): the error codes `limit_exceeded` and `intent_refused`; `intent` on

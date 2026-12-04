@@ -6,6 +6,7 @@
     <RootNamespace>Dibs</RootNamespace>
     <AssemblyName>Dibs.Client</AssemblyName>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <Description>Client for Dibs: ownership and a FIFO queue for records edited by people, AI agents and jobs. Hold a record, check its version, release.</Description>
     <PackageId>dibs-lock</PackageId>
     <LangVersion>12.0</LangVersion>
   </PropertyGroup>

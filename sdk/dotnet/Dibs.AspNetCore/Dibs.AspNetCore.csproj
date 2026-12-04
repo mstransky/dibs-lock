@@ -6,6 +6,7 @@
     <RootNamespace>Dibs.AspNetCore</RootNamespace>
     <AssemblyName>Dibs.AspNetCore</AssemblyName>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <Description>ASP.NET Core integration for Dibs: a one-line .WithDibs("note/{id}") guard that holds a record while a request that changes it runs.</Description>
     <PackageId>dibs-lock-aspnetcore</PackageId>
     <LangVersion>12.0</LangVersion>
   </PropertyGroup>

@@ -6,6 +6,7 @@
     <RootNamespace>Dibs.Testing</RootNamespace>
     <AssemblyName>Dibs.Testing</AssemblyName>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <Description>Test helper for Dibs: DibsTestServer starts a private in-memory dibsd on a free port for your tests.</Description>
     <PackageId>dibs-lock-testing</PackageId>
     <LangVersion>12.0</LangVersion>
   </PropertyGroup>

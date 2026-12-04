@@ -1,5 +1,7 @@
 # Dibs for Java
 
+Part of [Dibs](https://gitlab.com/mstransky/dibs-lock) · [Documentation](https://mstransky.gitlab.io/dibs-lock/) · [Changelog](https://gitlab.com/mstransky/dibs-lock/-/blob/main/CHANGELOG.md) · [Report an issue](https://gitlab.com/mstransky/dibs-lock/-/issues)
+
 Java 11+, no dependencies (it carries its own small JSON reader), package `dev.dibs`.
 
 ```java
@@ -40,8 +42,8 @@ it from `dibs.rules` automatically (the servlet filter and the exposed API are s
 ## One dependency for Spring Boot
 
 ```xml
-<dependency><groupId>io.gitlab.mstransky</groupId><artifactId>dibs-spring-boot-starter</artifactId><version>0.2.0</version></dependency>
-<dependency><groupId>io.gitlab.mstransky</groupId><artifactId>dibs-spring-boot-starter-test</artifactId><version>0.2.0</version><scope>test</scope></dependency>
+<dependency><groupId>io.gitlab.mstransky</groupId><artifactId>dibs-spring-boot-starter</artifactId><version>0.2.1</version></dependency>
+<dependency><groupId>io.gitlab.mstransky</groupId><artifactId>dibs-spring-boot-starter-test</artifactId><version>0.2.1</version><scope>test</scope></dependency>
 ```
 
 The first brings the client, the filter, `@Held`, the optional exposed API and the JPA root-version listener; the
@@ -152,7 +154,7 @@ Dibs dibs = Dibs.connect(new String[] {"db.internal:7878"}, actor, Duration.ofSe
 ```
 
 The shorter `connect` calls use `Security.fromEnv()`: the secret from `$DIBS_SECRET`, TLS from `$DIBS_TLS_CA` (a CA
-file). A wrong secret throws `DibsException.Protocol` (`unauthorized`). See [docs/security.md](../../docs/security.md).
+file). A wrong secret throws `DibsException.Protocol` (`unauthorized`). See [docs/security.md](https://gitlab.com/mstransky/dibs-lock/-/blob/main/docs/security.md).
 
 ## Failure
 
@@ -219,4 +221,4 @@ new DibsExtension("--manual-clock")`, then `d.server().advanceClock(31_000)` end
 
 Not yet: Testcontainers, a Spring Data JPA sample app, a `@Held` method annotation.
 
-How this SDK works inside: [INSIDE.md](INSIDE.md).
+How this SDK works inside: [INSIDE.md](https://gitlab.com/mstransky/dibs-lock/-/blob/main/sdk/java/INSIDE.md).

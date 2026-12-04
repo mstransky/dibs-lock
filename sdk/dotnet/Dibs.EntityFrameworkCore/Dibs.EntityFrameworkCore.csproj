@@ -5,6 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>Dibs.EntityFrameworkCore</RootNamespace>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <Description>Entity Framework Core integration for Dibs: raises the root record's version when only a child row changed, so a stale write still fails.</Description>
     <PackageId>dibs-lock-efcore</PackageId>
     <LangVersion>12.0</LangVersion>
   </PropertyGroup>

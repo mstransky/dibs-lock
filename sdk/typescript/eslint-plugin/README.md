@@ -1,6 +1,8 @@
 # eslint-plugin-dibs-lock
 
-Three ESLint rules for code that uses [Dibs](../../../README.md), so an agent or a person editing an Express-style API
+Part of [Dibs](https://gitlab.com/mstransky/dibs-lock) · [Documentation](https://mstransky.gitlab.io/dibs-lock/) · [Changelog](https://gitlab.com/mstransky/dibs-lock/-/blob/main/CHANGELOG.md) · [Report an issue](https://gitlab.com/mstransky/dibs-lock/-/issues)
+
+Three ESLint rules for code that uses [Dibs](https://gitlab.com/mstransky/dibs-lock/-/blob/main/README.md), so an agent or a person editing an Express-style API
 gets a lint message instead of a silent gap. They do nothing in files that do not import `dibs-lock`.
 
 | Rule | Fires when |
@@ -29,4 +31,4 @@ app.post("/api/notes/:id/claim", ...)
 ```
 
 `npm test` runs the rule tests, then lints the sample servers in `examples/notes-sidecar-react-ts` and checks that they
-fail once their version check or their hold is removed. See [docs/integrate.md](../../../docs/integrate.md#eslint).
+fail once their version check or their hold is removed. See [docs/integrate.md](https://gitlab.com/mstransky/dibs-lock/-/blob/main/docs/integrate.md#eslint).

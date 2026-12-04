@@ -1,5 +1,7 @@
 # Dibs for Node / TypeScript
 
+Part of [Dibs](https://gitlab.com/mstransky/dibs-lock) · [Documentation](https://mstransky.gitlab.io/dibs-lock/) · [Changelog](https://gitlab.com/mstransky/dibs-lock/-/blob/main/CHANGELOG.md) · [Report an issue](https://gitlab.com/mstransky/dibs-lock/-/issues)
+
 Node 16+, no runtime dependencies.
 
 ```ts
@@ -105,7 +107,7 @@ const dibs = await connect({ endpoints: ["db.internal:7878"], token: "...", tls:
 
 `tls: true` trusts the system CAs; add `cert` and `key` for a client certificate. Without options the secret comes
 from `$DIBS_SECRET` and TLS from `$DIBS_TLS_CA` (a CA file). A wrong secret rejects with `DibsProtocolError`
-(`unauthorized`). See [docs/security.md](../../docs/security.md).
+(`unauthorized`). See [docs/security.md](https://gitlab.com/mstransky/dibs-lock/-/blob/main/docs/security.md).
 
 ## Poll for changes
 
@@ -167,4 +169,4 @@ flags go in `{ args: [...] }`; `stop()` then `restart()` forgets state.
 
 `cargo build -p dibsd`, then `npm install && npm test`.
 
-How this SDK works inside: [INSIDE.md](INSIDE.md).
+How this SDK works inside: [INSIDE.md](https://gitlab.com/mstransky/dibs-lock/-/blob/main/sdk/typescript/INSIDE.md).

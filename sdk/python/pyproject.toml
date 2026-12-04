@@ -4,12 +4,27 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dibs-lock"
-version = "0.2.0"
+version = "0.2.1"
 license = { text = "Apache-2.0" }
 readme = "README.md"
 description = "Client for Dibs: ownership and a FIFO queue for records edited by people, AI agents and jobs."
 requires-python = ">=3.9"
+authors = [{ name = "Michal Stransky" }]
+keywords = ["lock", "queue", "ownership", "concurrency", "ai-agents", "fifo", "optimistic-locking"]
+classifiers = [
+  "License :: OSI Approved :: Apache Software License",
+  "Programming Language :: Python :: 3",
+  "Operating System :: OS Independent",
+  "Topic :: Software Development :: Libraries",
+]
 dependencies = []
+
+[project.urls]
+Homepage = "https://mstransky.gitlab.io/dibs-lock/"
+Documentation = "https://mstransky.gitlab.io/dibs-lock/"
+Source = "https://gitlab.com/mstransky/dibs-lock"
+Issues = "https://gitlab.com/mstransky/dibs-lock/-/issues"
+Changelog = "https://gitlab.com/mstransky/dibs-lock/-/blob/main/CHANGELOG.md"
 
 [tool.setuptools]
 packages = ["dibs_lock"]

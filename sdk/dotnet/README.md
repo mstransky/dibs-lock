@@ -1,5 +1,7 @@
 # Dibs .NET client
 
+Part of [Dibs](https://gitlab.com/mstransky/dibs-lock) · [Documentation](https://mstransky.gitlab.io/dibs-lock/) · [Changelog](https://gitlab.com/mstransky/dibs-lock/-/blob/main/CHANGELOG.md) · [Report an issue](https://gitlab.com/mstransky/dibs-lock/-/issues)
+
 `net8.0`, BCL only (`System.Text.Json`). Two calls cover almost everything:
 `HoldAsync` (take a record while you edit it) and `StatusAsync` (see who has it).
 
@@ -84,13 +86,13 @@ var dibs = await DibsClient.ConnectAsync(new DibsClientOptions
 
 `new DibsTls()` trusts the system CAs; `ClientCertificate` sends one. The defaults read `$DIBS_SECRET` and `$DIBS_TLS_CA`
 (a CA file). A wrong secret keeps the client from connecting (`DibsUnavailableException`). See
-[docs/security.md](../../docs/security.md).
+[docs/security.md](https://gitlab.com/mstransky/dibs-lock/-/blob/main/docs/security.md).
 
 ## Web apps
 
 `Dibs.AspNetCore` (`dibs-lock-aspnetcore`) wraps all of the above as `AddDibs` plus
-`.WithDibs("note/{id}")` per endpoint; see [docs/integrate.md](../../docs/integrate.md)
-section A and [examples/notes-api-dotnet](../../examples/notes-api-dotnet/).
+`.WithDibs("note/{id}")` per endpoint; see [docs/integrate.md](https://gitlab.com/mstransky/dibs-lock/-/blob/main/docs/integrate.md)
+section A and [examples/notes-api-dotnet](https://gitlab.com/mstransky/dibs-lock/-/tree/main/examples/notes-api-dotnet/).
 
 **Let a page, an agent or a script use all of it over HTTP** (off by default). Set `Expose` and map the routes:
 
@@ -101,7 +103,7 @@ app.MapDibsApi()?.RequireAuthorization();                        // /dibs/status
 
 `Read` serves ping, status, status-many, queue, outcome, poll and the `observe` event stream; `All` adds `hold` (the
 lease is kept alive for you and released when the caller stops sending heartbeats), `reprioritize` and `policy`. The
-routes, bodies and events are in [docs/sdk-spec.md](../../docs/sdk-spec.md) ("Exposed API"). Your own authentication
+routes, bodies and events are in [docs/sdk-spec.md](https://gitlab.com/mstransky/dibs-lock/-/blob/main/docs/sdk-spec.md) ("Exposed API"). Your own authentication
 goes in front: Dibs does not check who may call these routes.
 
 ## Test your own code
@@ -148,8 +150,8 @@ Errors: `DibsUnavailableException` (fail closed), `DibsWaitTimeoutException`,
 client underneath.
 
 **EF Core.** `Dibs.EntityFrameworkCore` (`dibs-lock-efcore`) raises the root's version when only a
-child row changed, so a stale write still fails; see [docs/integrate.md](../../docs/integrate.md) 3c.
+child row changed, so a stale write still fails; see [docs/integrate.md](https://gitlab.com/mstransky/dibs-lock/-/blob/main/docs/integrate.md) 3c.
 
 Tests: `cargo build -p dibsd`, then `dotnet test Dibs.Client.Tests` (starts a private copy of `target/debug/dibsd`).
 
-How this SDK works inside: [INSIDE.md](INSIDE.md).
+How this SDK works inside: [INSIDE.md](https://gitlab.com/mstransky/dibs-lock/-/blob/main/sdk/dotnet/INSIDE.md).
