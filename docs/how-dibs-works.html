@@ -135,6 +135,8 @@
     <a href="#data">5 Data model</a>
     <a href="#queue">6 Who is working, who is next, can I jump the queue?</a>
     <a href="#write">7 A safe write</a>
+    <a href="#ids">7a Your IDs, deleted objects</a>
+    <a href="#limits">7b Limits</a>
     <a href="#time">8 Time and leases</a>
     <a href="#events">9 Events and presence</a>
     <a href="#ha">10 High availability</a>
@@ -765,6 +767,53 @@ title/42: held by alice (human), token 7, lease ends in 24s
   </div>
 
   <div class="callout warn"><b>Lost the reply?</b> If the connection drops after step 5, ask <code>outcome(idempotency_key)</code>. It tells you whether the write already went through, so you never write twice.</div>
+</section>
+
+<!-- ============================================================ 7a -->
+<section id="ids">
+  <h2><span class="num">7a</span>Your IDs, and objects that no longer exist</h2>
+  <p class="sub">Dibs works at the back-end level. It sees names, never your objects.</p>
+
+  <div class="grid">
+    <div class="tile"><h4>A key is only a name</h4><p>Usually <code>type/id</code>, such as <code>title/42</code>. Dibs does not look it up in your database. It will happily give you the key <code>title/999999</code> although no such title exists, because from its side there is nothing to check.</p></div>
+    <div class="tile"><h4>So existence is your check</h4><p>Dibs answers "who may edit <code>title/42</code> now". Whether the title exists, is deleted or has changed is answered by your database, <em>after</em> you hold the key, in the same read that gives you the current version.</p></div>
+    <div class="tile"><h4>Dibs never deletes anything</h4><p>It does not remove your object and it does not cancel the claims on its key. A key lives only while someone holds or waits for it, then it disappears on its own. Deleting a parent does not touch keys of its children (<code>title/42/chapter/3</code> is another key).</p></div>
+  </div>
+
+  <h3>What happens when the person ahead of me deletes the object?</h3>
+  <p>You asked to edit <code>title/42</code> and were told <code>queued, position 2</code>: Anna is editing (the owner), Ben waits at position 1, and you are second in the queue, third in line. Ben gets the key and deletes the whole title, hard or soft.</p>
+
+  <table>
+    <tr><th>#</th><th>Who</th><th>What Dibs does</th><th>What the application does</th></tr>
+    <tr><td>1</td><td>Anna finishes</td><td>She releases. Ben is called; you move to position 1.</td><td>You see "1 person ahead".</td></tr>
+    <tr><td>2</td><td>Ben deletes</td><td>Nothing special. Ben is only the owner of the key. His <code>release</code> ends his claim (<code>released</code>) and Dibs calls you.</td><td><b>Hard delete:</b> the row is gone. <b>Soft delete:</b> the row stays with a deleted mark and a new version. Ben releases with that change, so watchers get a <code>changed</code> event and can refresh.</td></tr>
+    <tr><td>3</td><td>You are called</td><td>Dibs has no idea the object is gone, so it grants you the key as usual and starts the ack timer.</td><td>Your hold starts. The first thing inside it is the read: it finds no row (hard) or a deleted row with a newer version (soft).</td></tr>
+    <tr><td>4</td><td>You stop</td><td>Dibs does nothing more.</td><td>Show "this title was deleted by Ben" and release with no change. Even if your code tried to write, the version check would give 0 rows, because the delete changed or removed the row. The data stays correct either way.</td></tr>
+  </table>
+
+  <div class="callout"><b>Hard or soft delete?</b> Dibs treats them the same. The difference is in your database: after a hard delete the same id can be created again, and if its version counter starts again at 1, an old version number can match a new object. A soft delete (or a version that never restarts) keeps the version check honest, so prefer it for objects that people queue up to edit.</div>
+
+  <pre>hold(key = "title/42"):                  # Dibs: your turn
+    row = db.read("title/42")            # your database answers "does it exist"
+    if row is None or row.deleted:
+        return "deleted by someone else" # release with no change
+    db.update(... WHERE id=42 AND row_version = row.version)</pre>
+</section>
+
+<!-- ============================================================ 7b -->
+<section id="limits">
+  <h2><span class="num">7b</span>Limits and safe defaults</h2>
+  <p class="sub">What one client can make Dibs hold. All are flags, listed in <code>docs/protocol.md</code> and <code>docs/security.md</code>.</p>
+
+  <table>
+    <tr><th>Protection</th><th>Default</th><th>What happens</th></tr>
+    <tr><td>Silent connections</td><td>15 s (<code>--first-request-timeout-ms</code>)</td><td>A connection that sends no request (with <code>--auth-file</code>: does not authenticate) is closed. Once it has, a quiet <code>watch</code> may stay silent. <code>--idle-timeout-ms</code> is still off by default.</td></tr>
+    <tr><td>Size of names</td><td>1024 bytes (<code>--max-key-bytes</code>), 64 list entries</td><td>A longer key, actor id, idempotency key or <code>intent</code>/field list gets <code>limit_exceeded</code>. Nothing is created.</td></tr>
+    <tr><td>How much state</td><td>1024 viewers per key, 10 million records and outcomes</td><td>A new key, viewer or record past the limit gets <code>limit_exceeded</code>; existing keys are untouched. A <code>release</code> of a held key is never refused: if the outcome table is full, only its idempotency answer is dropped.</td></tr>
+    <tr><td>Policy per prefix</td><td>with <code>--auth-file</code></td><td>A client limited to <code>doc/</code> may set a policy only for <code>doc/...</code>, never for the empty prefix or for <code>d</code>.</td></tr>
+    <tr><td>Idempotency answers</td><td>always</td><td>The first answer for a key stands until it expires. Another client's release with the same key does not replace it.</td></tr>
+  </table>
+  <div class="callout warn"><b>Found by an AI-assisted audit, not an external review.</b> These came from a pass with an AI security-audit skill. An independent review is still planned.</div>
 </section>
 
 <!-- ============================================================ 8 -->
