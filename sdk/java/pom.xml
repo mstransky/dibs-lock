@@ -4,7 +4,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>io.gitlab.mstransky</groupId>
   <artifactId>dibs-client</artifactId>
-  <version>0.1.1</version>
+  <version>0.2.0</version>
   <packaging>jar</packaging>
   <name>Dibs client</name>
   <description>Client for Dibs: ownership and a FIFO queue for records edited by people, AI agents and jobs.</description>

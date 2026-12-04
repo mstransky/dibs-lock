@@ -40,8 +40,8 @@ it from `dibs.rules` automatically (the servlet filter and the exposed API are s
 ## One dependency for Spring Boot
 
 ```xml
-<dependency><groupId>io.gitlab.mstransky</groupId><artifactId>dibs-spring-boot-starter</artifactId><version>0.1.1</version></dependency>
-<dependency><groupId>io.gitlab.mstransky</groupId><artifactId>dibs-spring-boot-starter-test</artifactId><version>0.1.1</version><scope>test</scope></dependency>
+<dependency><groupId>io.gitlab.mstransky</groupId><artifactId>dibs-spring-boot-starter</artifactId><version>0.2.0</version></dependency>
+<dependency><groupId>io.gitlab.mstransky</groupId><artifactId>dibs-spring-boot-starter-test</artifactId><version>0.2.0</version><scope>test</scope></dependency>
 ```
 
 The first brings the client, the filter, `@Held`, the optional exposed API and the JPA root-version listener; the

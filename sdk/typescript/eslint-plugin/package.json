@@ -1,6 +1,6 @@
 {
   "name": "eslint-plugin-dibs-lock",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "ESLint rules for code that uses Dibs: a write route needs a hold, a hold needs a version check, a lease must be checked for loss.",
   "main": "index.js",
   "files": ["index.js", "lib.js", "README.md"],

@@ -3,6 +3,23 @@
 Versions are git tags. Until 1.0 the wire protocol (`docs/protocol.md`) and the SDK APIs may still change; every change
 to the protocol is listed here.
 
+## 0.2.0 (2026-12-04)
+
+- Protocol additions (see `docs/protocol.md`): the error codes `limit_exceeded` and `intent_refused`; `intent` on
+  `queue_changed` entries; a `refuse_behind` field in `set_policy` policies. All are new, nothing was removed.
+- Optional refusal behind a declared intent: `--refuse-behind delete` (or a per-prefix policy) answers a new `acquire`
+  with `intent_refused` while a claim ahead declared that intent. Off by default.
+- Security audit fixes (an AI-assisted audit, not an external review):
+  - `set_policy` is limited to the caller's own key prefixes when `--auth-file` is used.
+  - The first outcome for an idempotency key stands; another client's `release` can no longer replace it.
+  - Caps on key, actor and list sizes and on record, viewer and outcome counts (`--max-key-bytes`, `--max-list-entries`,
+    `--max-viewers`, `--max-records`, `--max-outcomes`). A `release` is never refused.
+  - A connection that sends no request (or does not authenticate) is closed after `--first-request-timeout-ms`
+    (default 15000). The accept loop pauses after an accept error. Secret comparison is length-safe.
+- Docs: a Configuration section in `docs/deploy.md`; sections on IDs, deleted objects and limits in the "How Dibs works"
+  page.
+- All packages are 0.2.0 (`dibs-cli` keeps its own number, 0.2.1).
+
 ## 0.1.1 (2026-11-29)
 
 - Container image for linux/amd64 and linux/arm64 (`FROM scratch`, about 9 MB, runs as an unprivileged user), published

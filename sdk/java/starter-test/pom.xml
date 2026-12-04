@@ -4,7 +4,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>io.gitlab.mstransky</groupId>
   <artifactId>dibs-spring-boot-starter-test</artifactId>
-  <version>0.1.1</version>
+  <version>0.2.0</version>
   <packaging>jar</packaging>
   <name>Dibs Spring Boot test starter</name>
   <description>Add with test scope: the JUnit 5 extension that starts a private dibsd for your tests.</description>
@@ -31,7 +31,7 @@
     <dependency>
       <groupId>io.gitlab.mstransky</groupId>
       <artifactId>dibs-junit</artifactId>
-      <version>0.1.1</version>
+      <version>0.2.0</version>
     </dependency>
   </dependencies>
   <!-- Maven Central: sources and javadoc jars, GPG signatures and the upload. Used only by the manual

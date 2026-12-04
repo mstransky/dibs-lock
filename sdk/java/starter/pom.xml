@@ -4,7 +4,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>io.gitlab.mstransky</groupId>
   <artifactId>dibs-spring-boot-starter</artifactId>
-  <version>0.1.1</version>
+  <version>0.2.0</version>
   <packaging>jar</packaging>
   <name>Dibs Spring Boot starter</name>
   <description>One dependency for a Spring Boot app: the client, the filter, the @Held annotation, the optional exposed API and the JPA root-version listener.</description>
@@ -31,17 +31,17 @@
     <dependency>
       <groupId>io.gitlab.mstransky</groupId>
       <artifactId>dibs-client</artifactId>
-      <version>0.1.1</version>
+      <version>0.2.0</version>
     </dependency>
     <dependency>
       <groupId>io.gitlab.mstransky</groupId>
       <artifactId>dibs-spring</artifactId>
-      <version>0.1.1</version>
+      <version>0.2.0</version>
     </dependency>
     <dependency>
       <groupId>io.gitlab.mstransky</groupId>
       <artifactId>dibs-jpa</artifactId>
-      <version>0.1.1</version>
+      <version>0.2.0</version>
     </dependency>
   </dependencies>
   <!-- Maven Central: sources and javadoc jars, GPG signatures and the upload. Used only by the manual
