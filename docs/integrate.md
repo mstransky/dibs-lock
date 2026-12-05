@@ -35,7 +35,6 @@ Without Docker: `cargo run --release -p dibsd` (in memory, `127.0.0.1:7878`).
 | `DibsTestServer` (all four SDKs, see [testing.md](testing.md)) | ready |
 | JPA module `dibs-jpa` (`@DibsScope`, `@DibsRoot`, `@DibsExempt`; child-row edits bump the root `@Version`), Spring filter `dibs-spring`, JUnit 5 `dibs-junit` | ready, see [sdk/java/README.md](../sdk/java/README.md) |
 | UTCP manual for agents (`utcp/dibs-manual.json`, tools over the `dibs` CLI, [ADR 0007](decisions/0007-utcp-manual-over-cli.md)) | ready, checked with the Python `utcp` client. Allow the `cli` protocol and set `<manual name>_DIBS_ADDR` |
-| Java, TypeScript, Python clients | planned. Until then, speak the [wire protocol](protocol.md) or shell out to `dibs --hold` |
 
 ## A. Fastest path: ASP.NET middleware
 

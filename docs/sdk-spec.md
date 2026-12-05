@@ -176,9 +176,9 @@ strict mode) · `DibsProtocolException(code)` for server error codes.
 - Module `dibs-jpa`: `@DibsScope`/`@DibsRoot`/`@DibsExempt`, key resolver,
   and a Hibernate event listener that applies
   `LockModeType.OPTIMISTIC_FORCE_INCREMENT` to the root when a child changes.
-- Module `dibs-spring-boot-starter` (later): auto-config plus a `@Held`
+- Module `dibs-spring-boot-starter`: auto-config plus a `@Held`
   method annotation.
-- `DibsTestServer` (class `dev.dibs.DibsTestServer`; a separate `dibs-testing` module with a JUnit 5 extension later).
+- `DibsTestServer` (class `dev.dibs.DibsTestServer`; the `dibs-junit` module is the JUnit 5 extension).
 
 ## Done when (per SDK)
 

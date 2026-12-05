@@ -134,8 +134,8 @@ Start-Service dibsd
 
 - Only backends connect. Browsers and end-user clients never do; they go
   through the app's backend (and its WebSocket for live updates).
-- Planned for v1: an auth token on connect, and optional TLS. Until then,
-  keep it on a private network segment.
+- Use `--auth-file` (a secret per client) and TLS (`--tls-cert`, `--tls-key`) on any network you do not fully
+  control; see [security.md](security.md). Without them, keep it on a private network segment.
 
 ## HA (milestone 3)
 

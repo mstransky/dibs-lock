@@ -185,8 +185,8 @@ How it works, so you can reason about failures:
 - **`ok: false` or `404 unknown_lease`:** the lease was released, timed out or lost (for example the connection to Dibs
   was down for a whole lease window). Hold again, and re-read the record before you write.
 - **Who may use a lease:** only the actor that took it (`403 not_your_lease` otherwise). The actor is the authenticated
-  user (`getRemoteUser()`), else the `X-Dibs-Actor` header, and `X-Dibs-Actor-Kind` (`human` by default, or `agent`,
-  `job`...) says what it is. Dibs does not authenticate anyone. Put Spring Security (or your gateway) in front of
+  user (`getRemoteUser()`), else the `X-Dibs-Actor` header, and `X-Dibs-Actor-Kind` (`human` by default; or `assisted`,
+  `autonomous`, `code`; anything else is a `400`) says what it is. Dibs does not authenticate anyone. Put Spring Security (or your gateway) in front of
   `/dibs`, and never let a browser choose `X-Dibs-Actor` itself: set it at the gateway.
 - **Errors:** `423 locked` (with `owner`, `expires_in_ms`, `queue_depth` and `Retry-After`), `423 wait_timeout`,
   `503 dibs_unavailable` (fail closed), `400 bad_request`, `403 not_exposed` (a write in `read` mode).
@@ -282,7 +282,5 @@ children. Hibernate 5.6 (`javax.persistence`); having the jar on the classpath i
 **`junit/` (`dibs-junit`): a server per test class.** `@ExtendWith(DibsExtension.class)` starts a private in-memory
 `dibsd`; test methods take `Dibs` and `DibsTestServer` parameters. For flags, `@RegisterExtension static DibsExtension d =
 new DibsExtension("--manual-clock")`, then `d.server().advanceClock(31_000)` ends a 30 s lease with no sleeping.
-
-Not yet: Testcontainers, a Spring Data JPA sample app, a `@Held` method annotation.
 
 How this SDK works inside: [INSIDE.md](https://gitlab.com/mstransky/dibs-lock/-/blob/main/sdk/java/INSIDE.md).
