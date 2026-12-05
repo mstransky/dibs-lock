@@ -512,7 +512,8 @@ struct Hub {
     /// `Some(t)` in `--manual-clock` mode: the server time, moved only by `advance`.
     manual: Option<Millis>,
     dirty: bool,
-    /// Whether state survives a restart (`--data` or a cluster). Reservations need it.
+    /// Whether state survives a restart (`--data` or a cluster), or the server is `--dev` and throwaway by intent, so
+    /// tests can use reservations. Reservations need it.
     durable: bool,
     next_conn: ConnId,
     conns: HashMap<ConnId, Outbox>,
@@ -900,7 +901,7 @@ impl Hub {
         }
         if matches!(op, "reserve" | "extend") && !self.durable {
             return json!({"id": id, "result": "error", "code": "bad_request",
-                "message": "a reservation must survive a restart: start dibsd with --data (or as a cluster node)"});
+                "message": "a reservation must survive a restart: start dibsd with --data (or as a cluster node; --dev is for tests)"});
         }
         if matches!(op, "watch" | "acquire" | "observe") {
             if let Some(k) = &key {
@@ -1635,7 +1636,7 @@ dibsd: restore the snapshot or delete it to start empty (tokens then restart at 
         auth: opts.auth.clone(),
         audit: open_audit(&opts, Some(&engine)),
         engine,
-        durable: opts.data.is_some(),
+        durable: opts.data.is_some() || opts.dev,
         manual: opts.manual_clock.then_some(0),
         ..Default::default()
     }));

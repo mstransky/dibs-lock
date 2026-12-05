@@ -79,6 +79,13 @@ fingerprint is the same text in every SDK: `o<owner token>|s<delegator token>|q<
 (`-` for none), without the lease clocks, so a renewal is not a change. It returns `changed` (key to record, or null
 when the key went idle) and `state` (key to fingerprint, idle keys left out) to pass back as `last`. No server support.
 
+**Offline reservations** (ADR 0012). `lease.reserve(duration)` turns a held lease into a reservation and stops that lease's
+heartbeat and release (closing it keeps the reservation); it returns `{key, token, expiresAt}`. The caller stores `key` and
+`token`, and later calls `extend(key, token, duration)` and `release(key, token)` from any device of the same actor. `break` is
+an administrator call. `reservation(key)` returns the reservation with `firstAt` and the time left (`remaining`, from the
+server clock), or nothing when the key is free or held by a plain lease. A duration of zero or less is refused before it is
+sent. `setPolicy` takes `reserveMaxTotal`. The exposed HTTP API does not cover reservations yet.
+
 `retryConflicts(fn, attempts, baseMs, capMs)` handles the caller's
 version-check failures. It uses full-jitter backoff and checks `outcome()`
 before retrying a write whose ack was lost.
@@ -105,6 +112,11 @@ resuming an observation, the secret on every connection).
 | `reprioritize` | `reprioritize` | `reprioritize` | `reprioritize` | `ReprioritizeAsync` |
 | `set_policy` | `setPolicy` | `set_policy` | `setPolicy` | `SetPolicyAsync` |
 | `delegate` | `lease.delegate` | `lease.delegate` | `lease.delegate` | `lease.DelegateAsync` |
+| `reserve` | `lease.reserve` | `lease.reserve` | `lease.reserve` | `lease.ReserveAsync` |
+| `extend` | `extend` | `extend` | `extend` | `ExtendAsync` |
+| `release` from a stored token | `release(key, token)` | `release(key, token)` | `release(key, token)` | `ReleaseAsync(key, token)` |
+| `break` | `break` | `break_` | `breakReservation` | `BreakAsync` |
+| `status` (the reservation and time left) | `reservation` | `reservation` | `reservation` | `ReservationAsync` |
 | `outcome` | `outcome` | `outcome` | `outcome` | `OutcomeAsync` |
 | `ping` | `ping` | `ping` | `ping` | `PingAsync` |
 | `advance` (test server only) | `advanceClock` | `advance_clock` | `advanceClock` | `AdvanceClockAsync` |

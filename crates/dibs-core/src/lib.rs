@@ -460,6 +460,8 @@ pub enum ErrorCode {
     IntentRefused,
     /// The owner is not a reservation (nothing to extend or break).
     NotReserved,
+    /// The owner is an offline reservation, which cannot be delegated (hand-over is by release).
+    Reserved,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1447,6 +1449,11 @@ impl Engine {
         if rec.owner.as_ref().is_none_or(|o| o.token != token) {
             return Reply::Error {
                 code: ErrorCode::NotOwner,
+            };
+        }
+        if rec.owner.as_ref().is_some_and(|o| o.reservation.is_some()) {
+            return Reply::Error {
+                code: ErrorCode::Reserved,
             };
         }
         if rec.suspended.is_some() {

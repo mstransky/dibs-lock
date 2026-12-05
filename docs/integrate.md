@@ -453,6 +453,7 @@ The middleware's 400 (`code: "bad_actor_kind"`: `X-Dibs-Actor-Kind` is not one o
 | `unauthorized` | this server needs credentials: send an auth request with your token as the first request on the connection. |
 | `forbidden` | your credentials do not allow this actor id, this key or this token (it was issued to another client); see the message for what they allow. |
 | `not_reserved` | the key is not held as an offline reservation: reserve it first, or there is nothing to extend or break. |
+| `reserved` | the key is held as an offline reservation, which cannot be delegated: the holder releases it, or an administrator breaks it. |
 | `bad_request` | the request is malformed or the op is unknown; see the message and the op table in docs/protocol.md. |
 | `too_many_keys` | status_many takes at most --max-status-keys keys per request; split the list and ask again. |
 | `too_many_subscriptions` | this connection already follows --max-subscriptions keys; leave or unwatch some, or use another connection. |

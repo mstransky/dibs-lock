@@ -760,6 +760,69 @@ class LimitTests(unittest.TestCase):
         self.assertLess(c._refused_until - time.monotonic(), 5.01)
 
 
+class ReservationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = DibsTestServer("--manual-clock", exe=EXE)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.stop()
+
+    def test_a_reservation_needs_no_heartbeat_and_a_waiter_queues_behind_it(self):
+        ed, bo = self.server.client("ed"), self.server.client("bo")
+        lease = ed.hold("res/1", window=10)
+        res = lease.reserve(3600)            # an hour offline
+        self.assertEqual((res.key, res.token), ("res/1", lease.token))
+        lease.release()                       # a no-op now: the reservation outlives the object
+        self.server.advance_clock(3_000_000)  # 50 minutes, far beyond the 10 s window
+        got = ed.reservation("res/1")
+        self.assertIsNotNone(got)
+        self.assertGreater(got.remaining, 500)
+        self.assertEqual(ed.status("res/1")["owner"]["token"], res.token)
+        with self.assertRaises(dibs.DibsBusy):
+            bo.hold("res/1", queue=False)
+        # the holder comes back: extend never shortens, then release frees the key
+        again = ed.extend("res/1", res.token, 60)
+        self.assertGreaterEqual(again.expires_at, res.expires_at)
+        ed.release("res/1", res.token, version=7)
+        self.assertIsNone(ed.reservation("res/1"))
+        self.assertIsNone(ed.status("res/1")["owner"] if ed.status("res/1") else None)
+
+    def test_it_ends_at_its_time_and_can_be_broken(self):
+        ed, bo = self.server.client("ed2"), self.server.client("bo2")
+        res = ed.hold("res/2", window=10).reserve(60)
+        self.server.advance_clock(61_000)
+        self.assertIsNone(bo.reservation("res/2"))
+        res = ed.hold("res/3", window=10).reserve(60)
+        with self.assertRaises(dibs.DibsProtocolError) as c:
+            ed.break_("res/none")
+        self.assertEqual(c.exception.code, "unknown_token")
+        ed.break_("res/3")
+        self.assertIsNone(ed.status("res/3"))
+
+    def test_a_plain_lease_is_not_a_reservation_and_cannot_be_extended(self):
+        ed = self.server.client("ed3")
+        with ed.hold("res/4") as lease:
+            self.assertIsNone(ed.reservation("res/4"))
+            with self.assertRaises(dibs.DibsProtocolError) as c:
+                ed.extend("res/4", lease.token, 60)
+            self.assertEqual(c.exception.code, "not_reserved")
+            with self.assertRaises(ValueError):
+                lease.reserve(0)
+
+    def test_the_total_limit_is_a_policy(self):
+        ed = self.server.client("ed4")
+        ed.set_policy("res/short/", reserve_max_total_ms=5_000)
+        res = ed.hold("res/short/1", window=2).reserve(3600)       # asks for an hour, gets the 5 s total
+        first = ed.reservation("res/short/1").first_at
+        self.assertEqual(res.expires_at, first + 5_000)
+        self.server.advance_clock(4_000)
+        self.assertEqual(ed.extend("res/short/1", res.token, 3600).expires_at, first + 5_000)   # no later than the total
+        self.server.advance_clock(2_000)
+        self.assertIsNone(ed.reservation("res/short/1"))
+
+
 if __name__ == "__main__":
     unittest.main()
 

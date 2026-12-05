@@ -119,6 +119,17 @@ reconnect the client renews what it holds, and a dropped connection shorter than
 If a write gets `unavailable`, Dibs may or may not have applied it: ask `outcome(idempotency_key)` before you retry.
 A new leader is normally ready in about 1.5 s. See [docs/deploy.md](https://gitlab.com/mstransky/dibs-lock/-/blob/main/docs/deploy.md) (HA).
 
+## Keep a key for offline work
+
+```csharp
+var res = await lease.ReserveAsync(TimeSpan.FromHours(8));   // the heartbeat stops, others queue behind it
+// store res.Key and res.Token with the draft; later, from any device of the same actor:
+await dibs.ExtendAsync(res.Key, res.Token, TimeSpan.FromHours(4));
+await dibs.ReleaseAsync(res.Key, res.Token, new DibsChange(saved, []));
+```
+
+`ReservationAsync(key)` tells a waiter who is ahead of them (`Remaining`). `BreakAsync(key)` is for administrators (`+break`); `ReserveAsync` and `ExtendAsync` need `+reserve` when the server uses an auth file. Your save still checks the version. See [ADR 0012](https://gitlab.com/mstransky/dibs-lock/-/blob/main/docs/decisions/0012-offline-reservations.md).
+
 ## Who is calling
 
 `new DibsClientOptions { Actor = new DibsActor("nightly-sync", "code") }`. Kinds: `human`, `assisted` (an AI drafting for a present person), `autonomous` (an AI on its own), `code` (jobs and integrations). Without an actor the client uses a random `dibs-client-...` id of kind `code`, so two instances never count as the same actor.

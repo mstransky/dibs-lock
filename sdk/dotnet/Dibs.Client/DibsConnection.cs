@@ -235,6 +235,17 @@ public sealed class DibsConnection : IAsyncDisposable
     public Task LeaveAsync(string key, long token, CancellationToken ct = default) =>
         RequestAsync(new JsonObject { ["op"] = "leave", ["key"] = key, ["token"] = token }, ct);
 
+    public async Task<long> ReserveAsync(string op, string key, long token, TimeSpan duration, CancellationToken ct = default)
+    {
+        if (duration <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(duration), "duration must be positive");
+        var r = await RequestAsync(new JsonObject { ["op"] = op, ["key"] = key, ["token"] = token,
+            ["duration_ms"] = Math.Max(1L, (long)duration.TotalMilliseconds) }, ct);
+        return r.GetProperty("expires_at").GetInt64();
+    }
+
+    public Task BreakAsync(string key, CancellationToken ct = default) =>
+        RequestAsync(new JsonObject { ["op"] = "break", ["key"] = key }, ct);
+
     public Task DelegateAsync(string key, long ownerToken, long toToken, CancellationToken ct = default) =>
         RequestAsync(new JsonObject { ["op"] = "delegate", ["key"] = key, ["token"] = ownerToken, ["to"] = toToken }, ct);
 
@@ -284,7 +295,7 @@ public sealed class DibsConnection : IAsyncDisposable
     public Task ReprioritizeAsync(string key, long token, string urgency, DibsActor by, CancellationToken ct = default) =>
         RequestAsync(new JsonObject { ["op"] = "reprioritize", ["key"] = key, ["token"] = token, ["urgency"] = urgency, ["actor"] = ActorJson(by) }, ct);
 
-    public Task SetPolicyAsync(string prefix, long? cutinCapMs, long? ageToHighMs, bool remove, CancellationToken ct = default)
+    public Task SetPolicyAsync(string prefix, long? cutinCapMs, long? ageToHighMs, bool remove, CancellationToken ct = default, long? reserveMaxTotalMs = null)
     {
         var req = new JsonObject { ["op"] = "set_policy", ["prefix"] = prefix };
         if (!remove)
@@ -292,6 +303,7 @@ public sealed class DibsConnection : IAsyncDisposable
             var p = new JsonObject();
             if (cutinCapMs is { } c) p["cutin_cap_ms"] = c;
             if (ageToHighMs is { } a) p["age_to_high_ms"] = a;
+            if (reserveMaxTotalMs is { } t) p["reserve_max_total_ms"] = t;
             req["policy"] = p;
         }
         return RequestAsync(req, ct);

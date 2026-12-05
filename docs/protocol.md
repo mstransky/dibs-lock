@@ -127,7 +127,8 @@ Design and reasons: [ADR 0012](decisions/0012-offline-reservations.md).
   queue behind it as behind any owner; the queue is not refused (`423` does not apply).
 - The holder `release`s as usual. `break` is for an administrator and ends it with the reason `broken`.
 - It is a replicated write and is saved with the other state, so it survives a restart. `dibsd` without `--data`
-  refuses `reserve` and `extend` (`bad_request`); a cluster needs a quorum to grant one.
+  refuses `reserve` and `extend` (`bad_request`), except under `--dev` (a throwaway server for tests); a cluster
+  needs a quorum to grant one. `delegate` on a reservation answers `reserved`.
 - Its time runs only while the service does. If no command reaches the engine for more than 30 s (a restart, a full
   outage), the end of every reservation moves later by that gap, so a long outage does not eat a reservation. Leases
   are not moved.
@@ -327,6 +328,7 @@ generated from `crates/dibs-core/src/errors.rs`.
 | `unauthorized` | this server needs credentials: send an auth request with your token as the first request on the connection. |
 | `forbidden` | your credentials do not allow this actor id, this key or this token (it was issued to another client); see the message for what they allow. |
 | `not_reserved` | the key is not held as an offline reservation: reserve it first, or there is nothing to extend or break. |
+| `reserved` | the key is held as an offline reservation, which cannot be delegated: the holder releases it, or an administrator breaks it. |
 | `bad_request` | the request is malformed or the op is unknown; see the message and the op table in docs/protocol.md. |
 | `too_many_keys` | status_many takes at most --max-status-keys keys per request; split the list and ask again. |
 | `too_many_subscriptions` | this connection already follows --max-subscriptions keys; leave or unwatch some, or use another connection. |

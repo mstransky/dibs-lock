@@ -141,6 +141,45 @@ public class TestServerTests
     }
 
     [Fact]
+    public async Task A_reservation_outlives_its_heartbeat_queues_others_and_ends_at_its_time()
+    {
+        using var server = new DibsTestServer("--manual-clock");
+        var ed = await server.ConnectAsync("ed");
+        var bo = await server.ConnectAsync("bo");
+        var lease = await ed.HoldAsync("res/1", new HoldOptions { Window = TimeSpan.FromSeconds(10) });
+        var res = await lease.ReserveAsync(TimeSpan.FromHours(1));
+        Assert.Equal(lease.Token, res.Token);
+        await lease.DisposeAsync(); // keeps the reservation
+        await server.AdvanceClockAsync(TimeSpan.FromSeconds(3000));
+        var got = await bo.ReservationAsync("res/1");
+        Assert.NotNull(got);
+        Assert.True(got!.Remaining > TimeSpan.FromSeconds(500));
+        var again = await ed.ExtendAsync("res/1", res.Token, TimeSpan.FromMinutes(1));
+        Assert.True(again.ExpiresAt >= res.ExpiresAt);
+        await server.AdvanceClockAsync(TimeSpan.FromSeconds(700));
+        Assert.Null(await bo.ReservationAsync("res/1"));
+        await (await bo.HoldAsync("res/1", new HoldOptions { Queue = false })).DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Extend_needs_a_reservation_and_release_and_break_work_from_a_stored_token()
+    {
+        using var server = new DibsTestServer("--manual-clock");
+        var ed = await server.ConnectAsync("ed");
+        var lease = await ed.HoldAsync("res/2");
+        var e = await Assert.ThrowsAsync<DibsProtocolException>(() => ed.ExtendAsync("res/2", lease.Token, TimeSpan.FromSeconds(1)));
+        Assert.Equal("not_reserved", e.Code);
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => lease.ReserveAsync(TimeSpan.Zero));
+        var res = await lease.ReserveAsync(TimeSpan.FromMinutes(1));
+        await ed.ReleaseAsync(res.Key, res.Token, new DibsChange("7", Array.Empty<string>()));
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, (await ed.StatusAsync("res/2")).ValueKind);
+        var l3 = await ed.HoldAsync("res/3");
+        await ed.ReserveAsync("res/3", l3.Token, TimeSpan.FromMinutes(1));
+        await ed.BreakAsync("res/3");
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, (await ed.StatusAsync("res/3")).ValueKind);
+    }
+
+    [Fact]
     public async Task Ping_reports_the_server_clock()
     {
         using var server = new DibsTestServer("--manual-clock");

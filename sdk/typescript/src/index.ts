@@ -242,6 +242,21 @@ export class Lease {
    */
   async delegate(toToken: number): Promise<void> { await this.client.delegate(this.key, this.token, toToken); }
 
+  /**
+   * Keep this key for `durationMs` of offline work and stop the heartbeat. Dibs holds it with no renewals (capped by the
+   * server's `reserve_max_ms` and the total limit); others queue behind it. Store the returned `key` and `token`; come back
+   * with `client.extend` and finish with `client.release`. After this the lease no longer renews or releases: leaving
+   * `hold` keeps the reservation. The save still needs your own version check. Needs the `+reserve` capability when the
+   * server uses an auth file.
+   */
+  async reserve(durationMs: number): Promise<Reservation> {
+    const res = await this.client.reserve(this.key, this.token, durationMs);
+    this.stop();
+    this.released = true; // the reservation outlives this object
+    this.client.forget(this.token);
+    return res;
+  }
+
   async release() {
     if (this.released) return;
     this.released = true;
@@ -252,6 +267,9 @@ export class Lease {
     try { await this.client.send(req); } catch (e) { if (!(e instanceof DibsProtocolError)) throw e; /* already ended: the version check decides */ }
   }
 }
+
+/** A key held for offline work: no heartbeat, ends at `expiresAt` (server epoch ms) unless extended. Keep `key` and `token`: they are all you need to come back. */
+export interface Reservation { key: string; token: number; expiresAt: number; firstAt?: number; /** ms left, when known (`client.reservation`) */ remainingMs?: number }
 
 export interface PollResult { changed: Record<string, Msg | null>; state: Record<string, string> }
 
@@ -539,15 +557,51 @@ export class Client {
    * you leave out use the server's value). `null` removes the override. This is an operator action: in your app, check
    * who may call it.
    */
-  async setPolicy(prefix: string, policy: { cutinCapMs?: number; ageToHighMs?: number } | null): Promise<void> {
+  async setPolicy(prefix: string, policy: { cutinCapMs?: number; ageToHighMs?: number; reserveMaxTotalMs?: number } | null): Promise<void> {
     const req: Msg = { op: "set_policy", prefix };
     if (policy) {
       req.policy = {};
       if (policy.cutinCapMs !== undefined) req.policy.cutin_cap_ms = policy.cutinCapMs;
       if (policy.ageToHighMs !== undefined) req.policy.age_to_high_ms = policy.ageToHighMs;
+      if (policy.reserveMaxTotalMs !== undefined) req.policy.reserve_max_total_ms = policy.reserveMaxTotalMs;
     }
     await this.send(req);
   }
+
+  /** Make the lease `token` on `key` an offline reservation of `durationMs` (see `Lease.reserve`). */
+  async reserve(key: string, token: number, durationMs: number): Promise<Reservation> {
+    return this.reservationOf(key, await this.send({ op: "reserve", key, token, duration_ms: this.ms(durationMs) }));
+  }
+
+  /**
+   * Move the end of a reservation to `durationMs` from now. It never moves earlier and is cut at the total limit
+   * (`DibsProtocolError` code `limit_exceeded` when that is used up). Call it when you come back. Only the actor the
+   * token was issued to may use it, from any device.
+   */
+  async extend(key: string, token: number, durationMs: number): Promise<Reservation> {
+    return this.reservationOf(key, await this.send({ op: "extend", key, token, duration_ms: this.ms(durationMs) }));
+  }
+
+  /** Give the key back from a stored `key` and `token` (a reservation you come back to). Pass the version you saved so watchers see it. */
+  async release(key: string, token: number, change?: { version: string | number; fields?: string[] }): Promise<void> {
+    const req: Msg = { op: "release", key, token };
+    if (change) req.change = { version: String(change.version), fields: change.fields ?? [] };
+    await this.send(req);
+  }
+
+  /** End the offline reservation on `key` whoever holds it (the next waiter goes ahead). An administrator action: needs `+break`; `not_reserved` when the holder has a plain lease. */
+  async break(key: string): Promise<void> { await this.send({ op: "break", key }); }
+
+  /** The offline reservation on `key` with the time left, or null when it is free or held by a plain lease. Use it to tell a waiter "reserved for offline editing, N minutes left". */
+  async reservation(key: string): Promise<Reservation | null> {
+    const o = (await this.status(key))?.owner;
+    if (!o?.reservation) return null;
+    const now = (await this.ping()).now;
+    return { key, token: o.token, expiresAt: o.expires_at, firstAt: o.reservation.first_at, remainingMs: typeof now === "number" ? Math.max(o.expires_at - now, 0) : undefined };
+  }
+
+  private ms(d: number): number { if (!(d > 0)) throw new RangeError("duration is in milliseconds and must be positive"); return Math.max(1, Math.round(d)); }
+  private reservationOf(key: string, r: Msg): Reservation { return { key, token: r.token, expiresAt: r.expires_at }; }
 
   /** Hand the key you hold (`token`) to the waiter `to` until it releases. Prefer `lease.delegate(to)`. */
   async delegate(key: string, token: number, to: number): Promise<void> {

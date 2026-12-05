@@ -94,7 +94,7 @@ fn dir(tag: &str) -> std::path::PathBuf {
 
 #[test]
 fn a_server_without_data_refuses_to_reserve() {
-    let s = start(&["--dev"]);
+    let s = start(&["--listen", "127.0.0.1:0"]);
     let mut c = Client::new(&s, None);
     let t = c.call(acquire("doc/1", "ed"))["token"].clone();
     let r = c.call(json!({"op": "reserve", "key": "doc/1", "token": t, "duration_ms": 60000}));

@@ -160,6 +160,17 @@ A new leader is normally ready in about 1.5 s. See [docs/deploy.md](https://gitl
 
 `connect({ actor: { id: "nightly-sync", kind: "code" } })`, or `connect(endpoint, actor)`. Kinds: `human`, `assisted` (an AI drafting for a present person), `autonomous` (an AI on its own), `code` (jobs and integrations). Without an actor the name comes from `$DIBS_ACTOR` (kind `$DIBS_ACTOR_KIND`, default `code`), else `<process>-<pid>`.
 
+## Keep a key for offline work
+
+```ts
+const res = await lease.reserve(8 * 3_600_000);      // ms; the heartbeat stops, others queue behind it
+// store res.key and res.token with the draft; later, from any device of the same actor:
+await client.extend(res.key, res.token, 4 * 3_600_000);
+await client.release(res.key, res.token, { version: saved });
+```
+
+`client.reservation(key)` tells a waiter who is ahead of them (`remainingMs`). `client.break(key)` is for administrators (`+break`); `reserve` and `extend` need `+reserve` when the server uses an auth file. Your save still checks the version. See [ADR 0012](https://gitlab.com/mstransky/dibs-lock/-/blob/main/docs/decisions/0012-offline-reservations.md).
+
 ## See who has it
 
 <!-- docs:status-ts -->

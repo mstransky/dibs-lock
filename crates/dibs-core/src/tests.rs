@@ -2538,3 +2538,40 @@ fn the_gap_rule_survives_a_snapshot_and_can_be_turned_off() {
     off.apply(Command::Tick, 100_000);
     assert_eq!(owner(&off), None);
 }
+
+#[test]
+fn a_reservation_cannot_be_delegated() {
+    let mut e = reserving_engine();
+    let a = token(&acquire(
+        &mut e,
+        "a",
+        ActorKind::Human,
+        WorkClass::Long,
+        1_000,
+        0,
+    ));
+    let b = token(&acquire(
+        &mut e,
+        "b",
+        ActorKind::Autonomous,
+        WorkClass::Long,
+        1_000,
+        0,
+    ));
+    reserve_cmd(&mut e, a, 8_000, 0);
+    let (r, _) = e.apply(
+        Command::Delegate {
+            key: K.into(),
+            token: a,
+            to: b,
+        },
+        10,
+    );
+    assert!(matches!(
+        r,
+        Reply::Error {
+            code: ErrorCode::Reserved
+        }
+    ));
+    assert_eq!(owner(&e), Some(a));
+}

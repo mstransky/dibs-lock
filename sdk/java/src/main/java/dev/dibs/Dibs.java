@@ -255,8 +255,71 @@ public final class Dibs implements AutoCloseable {
         send(map("op", "set_policy", "prefix", prefix, "policy", policy));
     }
 
+    /** Like {@link #setPolicy(String, Long, Long)}, with the longest total time of one offline reservation under {@code prefix}. */
+    public void setPolicy(String prefix, Long cutinCapMs, Long ageToHighMs, Long reserveMaxTotalMs) {
+        Map<String, Object> policy = new java.util.LinkedHashMap<>();
+        if (cutinCapMs != null) policy.put("cutin_cap_ms", cutinCapMs);
+        if (ageToHighMs != null) policy.put("age_to_high_ms", ageToHighMs);
+        if (reserveMaxTotalMs != null) policy.put("reserve_max_total_ms", reserveMaxTotalMs);
+        send(map("op", "set_policy", "prefix", prefix, "policy", policy));
+    }
+
     /** Remove the override for {@code prefix}. */
     public void removePolicy(String prefix) { send(map("op", "set_policy", "prefix", prefix)); }
+
+    private static long millis(Duration d) {
+        if (d == null || d.isZero() || d.isNegative()) throw new IllegalArgumentException("duration must be positive");
+        return Math.max(1, d.toMillis());
+    }
+
+    private static Reservation reservationOf(String key, Map<String, Object> r) {
+        return new Reservation(key, ((Number) r.get("token")).longValue(), ((Number) r.get("expires_at")).longValue(), null, null);
+    }
+
+    /** Make the lease {@code token} on {@code key} an offline reservation of {@code duration} (see {@link Lease#reserve}). */
+    public Reservation reserve(String key, long token, Duration duration) {
+        return reservationOf(key, send(map("op", "reserve", "key", key, "token", token, "duration_ms", millis(duration))));
+    }
+
+    /**
+     * Move the end of a reservation to {@code duration} from now. It never moves earlier and is cut at the total limit
+     * ({@link DibsException.Protocol} code {@code limit_exceeded} when that is used up). Call it when you come back. Only the
+     * actor the token was issued to may use it, from any device.
+     */
+    public Reservation extend(String key, long token, Duration duration) {
+        return reservationOf(key, send(map("op", "extend", "key", key, "token", token, "duration_ms", millis(duration))));
+    }
+
+    /** Give the key back from a stored {@code key} and {@code token} (a reservation you come back to). */
+    public void release(String key, long token) { send(map("op", "release", "key", key, "token", token)); }
+
+    /** Like {@link #release(String, long)}, telling watchers the version you saved. */
+    public void release(String key, long token, Object version, String... fields) {
+        Map<String, Object> change = map("version", String.valueOf(version), "fields", List.of(fields));
+        send(map("op", "release", "key", key, "token", token, "change", change));
+    }
+
+    /**
+     * End the offline reservation on {@code key} whoever holds it (the next waiter goes ahead). An administrator action:
+     * needs the {@code +break} capability; code {@code not_reserved} when the holder has a plain lease.
+     */
+    public void breakReservation(String key) { send(map("op", "break", "key", key)); }
+
+    /** The offline reservation on {@code key} with the time left, or {@code null} when it is free or held by a plain lease. */
+    @SuppressWarnings("unchecked")
+    public Reservation reservation(String key) {
+        Map<String, Object> rec = status(key);
+        Object o = rec == null ? null : rec.get("owner");
+        if (!(o instanceof Map)) return null;
+        Map<String, Object> owner = (Map<String, Object>) o;
+        Object r = owner.get("reservation");
+        if (!(r instanceof Map)) return null;
+        long end = ((Number) owner.get("expires_at")).longValue();
+        Object now = ping().get("now");
+        Duration left = now instanceof Number ? Duration.ofMillis(Math.max(end - ((Number) now).longValue(), 0)) : null;
+        Object first = ((Map<String, Object>) r).get("first_at");
+        return new Reservation(key, ((Number) owner.get("token")).longValue(), end, first instanceof Number ? ((Number) first).longValue() : null, left);
+    }
 
     /** Hand the key you hold ({@code token}) to the waiter {@code to} until it releases. Prefer {@link Lease#delegate}. */
     public void delegate(String key, long token, long to) {
