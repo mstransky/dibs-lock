@@ -292,6 +292,7 @@ generated from `crates/dibs-core/src/errors.rs`.
 | `intent_refused` | someone ahead of you declared an intent this server will not queue behind (for example delete), so the record is about to change or vanish; nothing was queued. Reload the record and ask again later. |
 | `unauthorized` | this server needs credentials: send an auth request with your token as the first request on the connection. |
 | `forbidden` | your credentials do not allow this actor id, this key or this token (it was issued to another client); see the message for what they allow. |
+| `not_reserved` | the key is not held as an offline reservation: reserve it first, or there is nothing to extend or break. |
 | `bad_request` | the request is malformed or the op is unknown; see the message and the op table in docs/protocol.md. |
 | `too_many_keys` | status_many takes at most --max-status-keys keys per request; split the list and ask again. |
 | `too_many_subscriptions` | this connection already follows --max-subscriptions keys; leave or unwatch some, or use another connection. |

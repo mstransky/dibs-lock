@@ -148,6 +148,17 @@ impl Audit {
                     json!({"event": "reprioritized", "key": key, "seq": seq, "token": token,
                            "actor": actor(*token), "from": from, "to": to, "by": by.id}),
                 ),
+                Event::Reserved {
+                    seq,
+                    key,
+                    token,
+                    expires_at,
+                    first_at,
+                } => self.line(
+                    ts,
+                    json!({"event": "reserved", "key": key, "seq": seq, "token": token,
+                           "actor": actor(*token), "expires_at": expires_at, "first_at": first_at}),
+                ),
                 Event::ViewerLeft { token, .. } => {
                     self.actors.lock().unwrap().remove(token);
                 }

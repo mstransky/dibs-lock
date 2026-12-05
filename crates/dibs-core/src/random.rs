@@ -95,6 +95,7 @@ impl Run {
                         cutin_cap_ms: self.rng.chance(60).then(|| self.rng.below(3_000)),
                         age_to_high_ms: self.rng.chance(80).then(|| self.rng.below(3_000)),
                         refuse_behind: None,
+                        reserve_max_total_ms: None,
                     }),
                 };
             }
@@ -214,8 +215,20 @@ impl Run {
                     cutin_cap_ms: Some(self.rng.below(3_000)),
                     age_to_high_ms: Some(self.rng.below(3_000)),
                     refuse_behind: None,
+                    reserve_max_total_ms: None,
                 }),
             },
+            89..=91 => Command::Reserve {
+                key,
+                token: self.token(),
+                duration_ms: 1 + self.rng.below(4_000),
+            },
+            92..=93 => Command::Extend {
+                key,
+                token: self.token(),
+                duration_ms: 1 + self.rng.below(4_000),
+            },
+            94 => Command::Break { key },
             _ => Command::Tick,
         }
     }
