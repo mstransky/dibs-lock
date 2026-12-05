@@ -299,11 +299,65 @@ public final class Dibs implements AutoCloseable {
         send(map("op", "release", "key", key, "token", token, "change", change));
     }
 
+    /** Same as {@link #breakHold(String, Long)} without naming who goes next. */
+    public void breakReservation(String key) { breakHold(key, null); }
+
     /**
-     * End the offline reservation on {@code key} whoever holds it (the next waiter goes ahead). An administrator action:
-     * needs the {@code +break} capability; code {@code not_reserved} when the holder has a plain lease.
+     * End the hold on {@code key}, a lease or a reservation, whoever holds it. {@code then} (a queued token) goes next;
+     * {@code null} keeps the usual order. An administrator action: needs the {@code +break} capability; code
+     * {@code unknown_token} when nobody holds the key, {@code not_queued} when {@code then} is not waiting. The audit log
+     * names who broke it.
      */
-    public void breakReservation(String key) { send(map("op", "break", "key", key)); }
+    public void breakHold(String key, Long then) {
+        Map<String, Object> req = map("op", "break", "key", key);
+        if (then != null) req.put("then", then);
+        send(req);
+    }
+
+    /**
+     * A waiter asks the owner for a turn (ADR 0013). {@code token} is the waiter's own (from {@link #queue}). Nothing is
+     * taken from anyone: the owner accepts with {@code lease.delegate} or declines with {@link #declineTurn}, and a silent
+     * owner lets it lapse. {@code reason} and {@code need} may be {@code null}. One open request per claim; a new one
+     * replaces it after the server's gap (code {@code limit_exceeded} if too soon or the reason is too long).
+     */
+    public void requestTurn(String key, long token, String reason, Duration need) { requestTurn(key, token, reason, need, actor); }
+
+    /** Like {@link #requestTurn(String, long, String, Duration)}, for {@code by}: a human may ask for an agent. */
+    public void requestTurn(String key, long token, String reason, Duration need, Actor by) {
+        Map<String, Object> req = map("op", "request_turn", "key", key, "token", token, "actor", by.json());
+        if (reason != null) req.put("reason", reason);
+        if (need != null) req.put("need_ms", millis(need));
+        send(req);
+    }
+
+    /** The owner ({@code token}) declines the request of the waiter {@code to}, with an optional {@code note} the waiter sees. */
+    public void declineTurn(String key, long token, long to, String note) {
+        Map<String, Object> req = map("op", "decline_turn", "key", key, "token", token, "to", to);
+        if (note != null) req.put("note", note);
+        send(req);
+    }
+
+    /** Open requests for turns on keys under {@code prefix} ({@code null}: all keys), oldest first. An administrator call: needs {@code +break}. */
+    @SuppressWarnings("unchecked")
+    public List<OpenRequest> requests(String prefix) {
+        Map<String, Object> req = map("op", "requests");
+        if (prefix != null) req.put("prefix", prefix);
+        Object list = send(req).get("requests");
+        List<OpenRequest> out = new java.util.ArrayList<>();
+        if (!(list instanceof List)) return out;
+        for (Object o : (List<Object>) list) {
+            Map<String, Object> q = (Map<String, Object>) o;
+            Map<String, Object> t = (Map<String, Object>) q.get("request");
+            Object need = t.get("need_ms");
+            Object left = q.get("reserved_ms_left");
+            TurnRequest tr = new TurnRequest((String) t.get("actor"), (String) t.get("reason"),
+                need instanceof Number ? Duration.ofMillis(((Number) need).longValue()) : null,
+                ((Number) t.get("at")).longValue(), ((Number) t.get("expires_at")).longValue());
+            out.add(new OpenRequest((String) q.get("key"), ((Number) q.get("token")).longValue(), (String) q.get("waiter"), tr,
+                (String) q.get("owner"), left instanceof Number ? Duration.ofMillis(((Number) left).longValue()) : null));
+        }
+        return out;
+    }
 
     /** The offline reservation on {@code key} with the time left, or {@code null} when it is free or held by a plain lease. */
     @SuppressWarnings("unchecked")

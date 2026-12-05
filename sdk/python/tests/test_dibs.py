@@ -778,6 +778,50 @@ class LimitTests(unittest.TestCase):
         self.assertLess(c._refused_until - time.monotonic(), 5.01)
 
 
+class RequestTurnTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = DibsTestServer("--manual-clock", "--request-gap-ms", "0", exe=EXE)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.stop()
+
+    def test_ask_decline_list_and_break_then(self):
+        ed, bo, cy = self.server.client("ed"), self.server.client("bo"), self.server.client("cy")
+        lease = ed.hold("req/1")
+        held = {}
+        threads = [threading.Thread(target=lambda c=c, n=n: held.__setitem__(n, c.hold("req/1"))) for n, c in (("bo", bo), ("cy", cy))]
+        for i, t in enumerate(threads, 1):
+            t.start()
+            for _ in range(200):
+                if len(ed.status("req/1")["queue"]) >= i:
+                    break
+                time.sleep(0.02)
+        q = {w["actor"]["id"]: w["token"] for w in ed.status("req/1")["queue"]}
+        bo.request_turn("req/1", q["bo"], reason="release deadline", need=600)
+        open_ = ed.requests("req/")
+        self.assertEqual(len(open_), 1)
+        r = open_[0]
+        self.assertEqual((r.waiter, r.owner, r.request.reason, r.request.need), ("bo", "ed", "release deadline", 600))
+        with self.assertRaises(dibs.DibsProtocolError) as c:
+            ed.request_turn("req/1", lease.token)
+        self.assertEqual(c.exception.code, "not_queued")
+        ed.decline_turn("req/1", lease.token, q["bo"], note="after lunch")
+        self.assertEqual(ed.requests(), [])
+        cy.request_turn("req/1", q["cy"], reason="on call")
+        ed.break_("req/1", q["cy"])
+        self.assertEqual(ed.status("req/1")["owner"]["actor"]["id"], "cy")
+        with self.assertRaises(dibs.DibsProtocolError) as c:
+            ed.break_("req/1", 999999)
+        self.assertEqual(c.exception.code, "not_queued")
+        lease.release()
+        threads[1].join(5)
+        held["cy"].release()
+        threads[0].join(5)
+        held["bo"].release()
+
+
 class ReservationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

@@ -86,6 +86,8 @@ an administrator call. `reservation(key)` returns the reservation with `firstAt`
 server clock), or nothing when the key is free or held by a plain lease. A duration of zero or less is refused before it is
 sent. `setPolicy` takes `reserveMaxTotal`. Over HTTP they are part of the exposed API (below), so they exist only when it is switched on. `break` is deliberately not served over HTTP: it is an administrator action, so use the CLI or the SDK call.
 
+**Request for turn** (ADR 0013). A waiter calls `requestTurn(key, token, reason?, need?)` with its own token from `queue(key)`; `by` names who asks (a human may ask for an agent). The owner accepts with `lease.delegate` or calls `declineTurn(key, token, to, note?)`. `requests(prefix?)` lists the open ones for an administrator (`+break`) as `{key, token, waiter, request{actor, reason, need, at, expiresAt}, owner?, reservedLeft?}`. `break(key, then)` now ends a plain lease as well as a reservation and serves `then` next. Durations follow each SDK's usual unit (TypeScript ms, Python seconds, Java `Duration`, .NET `TimeSpan`).
+
 `retryConflicts(fn, attempts, baseMs, capMs)` handles the caller's
 version-check failures. It uses full-jitter backoff and checks `outcome()`
 before retrying a write whose ack was lost.
@@ -115,7 +117,10 @@ resuming an observation, the secret on every connection).
 | `reserve` | `lease.reserve` | `lease.reserve` | `lease.reserve` | `lease.ReserveAsync` |
 | `extend` | `extend` | `extend` | `extend` | `ExtendAsync` |
 | `release` from a stored token | `release(key, token)` | `release(key, token)` | `release(key, token)` | `ReleaseAsync(key, token)` |
-| `break` | `break` | `break_` | `breakReservation` | `BreakAsync` |
+| `break` (`then` names who goes next) | `break(key, then?)` | `break_(key, then=None)` | `breakHold(key, then)` (`breakReservation(key)` kept) | `BreakAsync(key, then)` |
+| `request_turn` | `requestTurn(key, token, {reason, needMs, by})` | `request_turn(key, token, reason, need, by)` | `requestTurn(key, token, reason, need[, by])` | `RequestTurnAsync(key, token, reason, need, by)` |
+| `decline_turn` | `declineTurn(key, token, to, note?)` | `decline_turn(key, token, to, note)` | `declineTurn(key, token, to, note)` | `DeclineTurnAsync(key, token, to, note)` |
+| `requests` | `requests(prefix?)` | `requests(prefix)` | `requests(prefix)` | `RequestsAsync(prefix)` |
 | `status` (the reservation and time left) | `reservation` | `reservation` | `reservation` | `ReservationAsync` |
 | `outcome` | `outcome` | `outcome` | `outcome` | `OutcomeAsync` |
 | `ping` | `ping` | `ping` | `ping` | `PingAsync` |

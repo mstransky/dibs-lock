@@ -133,7 +133,7 @@ dibs.extend(res.key, res.token, 4 * 3600)
 dibs.release(res.key, res.token, version=saved)
 ```
 
-`dibs.reservation(key)` tells a waiter who is ahead of them (`remaining`). `dibs.break_(key)` is for administrators (`+break`); `reserve` and `extend` need `+reserve` when the server uses an auth file. Your save still checks the version. See [ADR 0012](https://gitlab.com/mstransky/dibs-lock/-/blob/main/docs/decisions/0012-offline-reservations.md).
+`dibs.reservation(key)` tells a waiter who is ahead of them (`remaining`). `dibs.break_(key, then=None)` is for administrators (`+break`; it ends a plain lease too, and `then` names who goes next); `reserve` and `extend` need `+reserve` when the server uses an auth file. Your save still checks the version. See [ADR 0012](https://gitlab.com/mstransky/dibs-lock/-/blob/main/docs/decisions/0012-offline-reservations.md).
 
 ## See who has it
 

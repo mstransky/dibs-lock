@@ -37,9 +37,21 @@ public interface IDibsClient : IAsyncDisposable
     Task<DibsReservation> ExtendAsync(string key, long token, TimeSpan duration, CancellationToken ct = default);
     /// <summary>Give the key back from a stored key and token (a reservation you come back to). Pass the version you saved so watchers see it.</summary>
     Task ReleaseAsync(string key, long token, DibsChange? change = null, CancellationToken ct = default);
-    /// <summary>End the offline reservation on <paramref name="key"/> whoever holds it (the next waiter goes ahead). An administrator
-    /// action: needs the +break capability; code not_reserved when the holder has a plain lease.</summary>
+    /// <summary>End the hold on <paramref name="key"/>, a lease or a reservation, whoever holds it. An administrator action: needs the
+    /// +break capability; code unknown_token when nobody holds the key. The audit log names who broke it.</summary>
     Task BreakAsync(string key, CancellationToken ct = default);
+    /// <summary>Like <see cref="BreakAsync(string, CancellationToken)"/>, and <paramref name="then"/> (a queued token) goes next, not the first in line
+    /// (null: the usual order). Code not_queued when it is not waiting.</summary>
+    Task BreakAsync(string key, long? then, CancellationToken ct = default);
+    /// <summary>A waiter asks the owner for a turn (ADR 0013). <paramref name="token"/> is the waiter's own (from <see cref="QueueAsync"/>).
+    /// Nothing is taken from anyone: the owner accepts with the lease's delegate call or declines with <see cref="DeclineTurnAsync"/>, and a
+    /// silent owner lets it lapse. One open request per claim; a new one replaces it after the server's gap (code limit_exceeded if too soon or
+    /// the reason is too long). <paramref name="by"/> is who asks: a human may ask for an agent.</summary>
+    Task RequestTurnAsync(string key, long token, string? reason = null, TimeSpan? need = null, DibsActor? by = null, CancellationToken ct = default);
+    /// <summary>The owner (<paramref name="token"/>) declines the request of the waiter <paramref name="to"/>, with an optional note the waiter sees.</summary>
+    Task DeclineTurnAsync(string key, long token, long to, string? note = null, CancellationToken ct = default);
+    /// <summary>Open requests for turns on keys under <paramref name="prefix"/> (null: all keys), oldest first. An administrator call: needs +break.</summary>
+    Task<IReadOnlyList<DibsOpenRequest>> RequestsAsync(string? prefix = null, CancellationToken ct = default);
     /// <summary>The offline reservation on <paramref name="key"/> with the time left, or null when it is free or held by a plain lease.</summary>
     Task<DibsReservation?> ReservationAsync(string key, CancellationToken ct = default);
     /// <summary>Change a waiter's urgency (any caller may; <paramref name="token"/> comes from <see cref="QueueAsync"/>).
@@ -400,7 +412,19 @@ public sealed class DibsClient : IDibsClient
         CallAsync(c => c.ReleaseAsync(key, token, change, null, ct), _opt.ConnectTimeout, ct);
 
     public Task BreakAsync(string key, CancellationToken ct = default) =>
-        CallAsync(c => c.BreakAsync(key, ct), _opt.ConnectTimeout, ct);
+        CallAsync(c => c.BreakAsync(key, null, ct), _opt.ConnectTimeout, ct);
+
+    public Task BreakAsync(string key, long? then, CancellationToken ct = default) =>
+        CallAsync(c => c.BreakAsync(key, then, ct), _opt.ConnectTimeout, ct);
+
+    public Task RequestTurnAsync(string key, long token, string? reason = null, TimeSpan? need = null, DibsActor? by = null, CancellationToken ct = default) =>
+        CallAsync(c => c.RequestTurnAsync(key, token, by ?? Actor, reason, need, ct), _opt.ConnectTimeout, ct);
+
+    public Task DeclineTurnAsync(string key, long token, long to, string? note = null, CancellationToken ct = default) =>
+        CallAsync(c => c.DeclineTurnAsync(key, token, to, note, ct), _opt.ConnectTimeout, ct);
+
+    public Task<IReadOnlyList<DibsOpenRequest>> RequestsAsync(string? prefix = null, CancellationToken ct = default) =>
+        CallAsync(c => c.RequestsAsync(prefix, ct), _opt.ConnectTimeout, ct);
 
     public async Task<DibsReservation?> ReservationAsync(string key, CancellationToken ct = default)
     {

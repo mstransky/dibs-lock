@@ -271,6 +271,12 @@ export class Lease {
 /** A key held for offline work: no heartbeat, ends at `expiresAt` (server epoch ms) unless extended. Keep `key` and `token`: they are all you need to come back. */
 export interface Reservation { key: string; token: number; expiresAt: number; firstAt?: number; /** ms left, when known (`client.reservation`) */ remainingMs?: number }
 
+/** A waiter's request for a turn (ADR 0013): who asks, why, how long they need. Times are server epoch ms. */
+export interface TurnRequest { actor: string; reason?: string; needMs?: number; at: number; expiresAt: number }
+
+/** An open request as an administrator sees it (`client.requests`). `reservedMsLeft` is set when the owner holds an offline reservation, which cannot be delegated. */
+export interface OpenRequest { key: string; token: number; waiter: string; request: TurnRequest; owner?: string; reservedMsLeft?: number }
+
 export interface PollResult { changed: Record<string, Msg | null>; state: Record<string, string> }
 
 /** Who owns, waits, views and the version, without the lease clocks that change on every renewal. Same text in every SDK. */
@@ -589,8 +595,45 @@ export class Client {
     await this.send(req);
   }
 
-  /** End the offline reservation on `key` whoever holds it (the next waiter goes ahead). An administrator action: needs `+break`; `not_reserved` when the holder has a plain lease. */
-  async break(key: string): Promise<void> { await this.send({ op: "break", key }); }
+  /**
+   * End the hold on `key`, a lease or a reservation, whoever holds it. `then` (a queued token) goes next; without it the
+   * usual order applies. An administrator action: needs `+break`; `unknown_token` when nobody holds the key, `not_queued`
+   * when `then` is not waiting. The audit log names who broke it.
+   */
+  async break(key: string, then?: number): Promise<void> {
+    const req: Msg = { op: "break", key };
+    if (then !== undefined) req.then = then;
+    await this.send(req);
+  }
+
+  /**
+   * A waiter asks the owner for a turn (ADR 0013); `token` is the waiter's own, from `status(key).queue[]`. Nothing is
+   * taken from anyone: the owner accepts with `lease.delegate` or declines with `declineTurn`, and a silent owner lets it lapse.
+   * One open request per claim; a new one replaces it after the server's gap (`limit_exceeded` if too soon or `reason` is
+   * too long). `by` is who asks, a human may ask for an agent.
+   */
+  async requestTurn(key: string, token: number, opts: { reason?: string; needMs?: number; by?: Actor } = {}): Promise<void> {
+    const req: Msg = { op: "request_turn", key, token, actor: opts.by ?? this.actor };
+    if (opts.reason !== undefined) req.reason = opts.reason;
+    if (opts.needMs !== undefined) req.need_ms = opts.needMs;
+    await this.send(req);
+  }
+
+  /** The owner (`token`) declines the request of the waiter `to`, with an optional `note` the waiter sees. */
+  async declineTurn(key: string, token: number, to: number, note?: string): Promise<void> {
+    const req: Msg = { op: "decline_turn", key, token, to };
+    if (note !== undefined) req.note = note;
+    await this.send(req);
+  }
+
+  /** Open requests for turns on keys under `prefix` (all keys when omitted), oldest first. An administrator call: needs `+break`. */
+  async requests(prefix?: string): Promise<OpenRequest[]> {
+    const r = await this.send(prefix === undefined ? { op: "requests" } : { op: "requests", prefix });
+    return (r.requests ?? []).map((q: any): OpenRequest => ({
+      key: q.key, token: q.token, waiter: q.waiter, owner: q.owner ?? undefined, reservedMsLeft: q.reserved_ms_left ?? undefined,
+      request: { actor: q.request.actor, reason: q.request.reason ?? undefined, needMs: q.request.need_ms ?? undefined, at: q.request.at, expiresAt: q.request.expires_at },
+    }));
+  }
 
   /** The offline reservation on `key` with the time left, or null when it is free or held by a plain lease. Use it to tell a waiter "reserved for offline editing, N minutes left". */
   async reservation(key: string): Promise<Reservation | null> {

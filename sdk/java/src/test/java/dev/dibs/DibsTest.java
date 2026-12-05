@@ -638,6 +638,44 @@ public final class DibsTest {
                 }
             });
 
+            test("a waiter asks, the owner declines, an administrator breaks and names who goes next", () -> {
+                try (DibsTestServer server = DibsTestServer.start("--manual-clock", "--request-gap-ms", "0")) {
+                    Dibs ed = server.connect("ed", "human");
+                    Dibs bo = server.connect("bo", "human");
+                    Dibs cy = server.connect("cy", "human");
+                    Lease lease = ed.hold("req/1");
+                    Lease[] got = new Lease[2];
+                    Thread tb = new Thread(() -> got[0] = bo.hold("req/1"));
+                    tb.start();
+                    for (int i = 0; i < 100 && ed.queue("req/1").size() < 1; i++) sleep(20);
+                    Thread tc = new Thread(() -> got[1] = cy.hold("req/1"));
+                    tc.start();
+                    for (int i = 0; i < 100 && ed.queue("req/1").size() < 2; i++) sleep(20);
+                    long boToken = ((Number) ed.queue("req/1").get(0).get("token")).longValue();
+                    long cyToken = ((Number) ed.queue("req/1").get(1).get("token")).longValue();
+                    bo.requestTurn("req/1", boToken, "release deadline", Duration.ofMinutes(10));
+                    List<OpenRequest> open = ed.requests("req/");
+                    check(open.size() == 1, "one open request");
+                    check("bo".equals(open.get(0).waiter()) && "ed".equals(open.get(0).owner()), "waiter and owner");
+                    check("release deadline".equals(open.get(0).request().reason()), "reason");
+                    check(Duration.ofMinutes(10).equals(open.get(0).request().need()), "need");
+                    try { ed.requestTurn("req/1", lease.token(), null, null); check(false, "should fail"); }
+                    catch (DibsException.Protocol e) { check("not_queued".equals(e.code()), e.code()); }
+                    ed.declineTurn("req/1", lease.token(), boToken, "after lunch");
+                    check(ed.requests(null).isEmpty(), "declined");
+                    cy.requestTurn("req/1", cyToken, "on call", null);
+                    ed.breakHold("req/1", cyToken);
+                    check("cy".equals(((Map<?, ?>) ((Map<?, ?>) ed.status("req/1").get("owner")).get("actor")).get("id")), "cy goes next");
+                    try { ed.breakHold("req/1", 999999L); check(false, "should fail"); }
+                    catch (DibsException.Protocol e) { check("not_queued".equals(e.code()), e.code()); }
+                    lease.close();
+                    try { tc.join(5000); } catch (InterruptedException ie) { throw new RuntimeException(ie); }
+                    got[1].close();
+                    try { tb.join(5000); } catch (InterruptedException ie) { throw new RuntimeException(ie); }
+                    got[0].close();
+                }
+            });
+
             test("ping reports the server clock", () -> {
                 try (DibsTestServer server = DibsTestServer.start("--manual-clock")) {
                     Dibs a = server.connect("alice", "human");
