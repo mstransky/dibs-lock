@@ -84,7 +84,7 @@ heartbeat and release (closing it keeps the reservation); it returns `{key, toke
 `token`, and later calls `extend(key, token, duration)` and `release(key, token)` from any device of the same actor. `break` is
 an administrator call. `reservation(key)` returns the reservation with `firstAt` and the time left (`remaining`, from the
 server clock), or nothing when the key is free or held by a plain lease. A duration of zero or less is refused before it is
-sent. `setPolicy` takes `reserveMaxTotal`. The exposed HTTP API does not cover reservations yet.
+sent. `setPolicy` takes `reserveMaxTotal`. Over HTTP they are part of the exposed API (below), so they exist only when it is switched on. `break` is deliberately not served over HTTP: it is an administrator action, so use the CLI or the SDK call.
 
 `retryConflicts(fn, attempts, baseMs, capMs)` handles the caller's
 version-check failures. It uses full-jitter backoff and checks `outcome()`
@@ -143,9 +143,13 @@ Dibs. Setting `dibs.expose` (or the SDK's equivalent) to `off` (default), `read`
 | all | `POST /leases/{id}/heartbeat` | `{ok, lost, reason}` (a heartbeat is one protocol `renew`) |
 | all | `POST /leases/{id}/report` `{version, fields}` | sent with the release |
 | all | `POST /leases/{id}/delegate` `{to}` | |
+| all | `POST /leases/{id}/reserve` `{duration_ms}` | `{key, token, expires_at}`; the lease is gone from the adapter, the reservation stays on Dibs |
+| read | `GET /reservation?key=` | `{reservation: {key, token, expires_at, first_at, remaining_ms} \| null}` |
+| all | `POST /reservations/extend` `{key, token, duration_ms}` | `{key, token, expires_at}` |
+| all | `POST /reservations/release` `{key, token, version?, fields?}` | `{released}` |
 | all | `DELETE /leases/{id}` | release |
 | all | `POST /reprioritize` `{key, token, urgency}` | |
-| all | `PUT /policy` `{prefix, cutin_cap_ms?, age_to_high_ms?}`, `DELETE /policy?prefix=` | |
+| all | `PUT /policy` `{prefix, cutin_cap_ms?, age_to_high_ms?, reserve_max_total_ms?}`, `DELETE /policy?prefix=` | |
 
 A lease taken over HTTP lives in the adapter; the adapter renews it with Dibs, and releases it when the caller stops
 sending heartbeats for `leaseTtl` (default 30 s) or the lease is lost. Only the actor that took it may use it. The

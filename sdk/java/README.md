@@ -161,6 +161,9 @@ dibs.lease-ttl=30s
 | `POST /dibs/leases/{lease}/heartbeat` | "I am still here"; answers `{ok, lost, reason}` |
 | `POST /dibs/leases/{lease}/report` `{version, fields}` | the version you saved, sent with the release |
 | `POST /dibs/leases/{lease}/delegate` `{to}` | hand the key to another actor |
+| `POST /dibs/leases/{lease}/reserve` `{duration_ms}` | keep the key for offline work: answers `{key, token, expires_at}` and ends this lease |
+| `GET /dibs/reservation?key=` | the reservation and `remaining_ms`, or `null` |
+| `POST /dibs/reservations/extend` `{key, token, duration_ms}`, `POST /dibs/reservations/release` `{key, token, version?}` | come back to a reservation (only the actor it was issued to) |
 | `DELETE /dibs/leases/{lease}` | release |
 | `POST /dibs/reprioritize`, `PUT /dibs/policy` | operator actions: put these behind your own role check |
 

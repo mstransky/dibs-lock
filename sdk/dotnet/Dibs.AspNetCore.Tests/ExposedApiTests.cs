@@ -114,6 +114,29 @@ public sealed class ExposedApiTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_reservation_over_http()
+    {
+        var (_, h) = await Call(_a, HttpMethod.Post, "/dibs/hold", body: "{\"key\":\"api/res\"}");
+        var id = h["lease"]!.GetValue<string>();
+        Assert.Equal(HttpStatusCode.BadRequest, (await Call(_a, HttpMethod.Post, $"/dibs/leases/{id}/reserve", body: "{\"duration_ms\":0}")).Item1);
+        var (s, r) = await Call(_a, HttpMethod.Post, $"/dibs/leases/{id}/reserve", body: "{\"duration_ms\":3600000}");
+        Assert.Equal(HttpStatusCode.OK, s);
+        var token = r["token"]!.GetValue<long>();
+        Assert.Equal(HttpStatusCode.NotFound, (await Call(_a, HttpMethod.Post, $"/dibs/leases/{id}/heartbeat", body: "{}")).Item1); // the lease is gone, the reservation is not
+        var (_, seen) = await Call(_a, HttpMethod.Get, "/dibs/reservation?key=api%2Fres", "bob");
+        Assert.Equal(token, seen["reservation"]!["token"]!.GetValue<long>());
+        Assert.True(seen["reservation"]!["remaining_ms"]!.GetValue<long>() > 0);
+        var ext = $"{{\"key\":\"api/res\",\"token\":{token},\"duration_ms\":7200000}}";
+        Assert.Equal(HttpStatusCode.Forbidden, (await Call(_a, HttpMethod.Post, "/dibs/reservations/extend", "mallory", ext)).Item1);
+        Assert.Equal(HttpStatusCode.OK, (await Call(_a, HttpMethod.Post, "/dibs/reservations/extend", body: ext)).Item1);
+        var rel = $"{{\"key\":\"api/res\",\"token\":{token},\"version\":\"9\"}}";
+        Assert.Equal(HttpStatusCode.OK, (await Call(_a, HttpMethod.Post, "/dibs/reservations/release", body: rel)).Item1);
+        var (_, gone) = await Call(_a, HttpMethod.Get, "/dibs/reservation?key=api%2Fres", "bob");
+        Assert.Null(gone["reservation"]);
+        Assert.Equal(HttpStatusCode.NotFound, (await Call(_a, HttpMethod.Post, "/dibs/reservations/release", body: rel)).Item1);
+    }
+
+    [Fact]
     public async Task A_busy_record_answers_423_with_the_owner()
     {
         await using var bob = await _server.ConnectAsync("bob");

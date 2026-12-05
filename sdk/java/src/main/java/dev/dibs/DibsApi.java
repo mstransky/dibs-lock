@@ -102,7 +102,7 @@ public final class DibsApi implements AutoCloseable {
         int slash = first.indexOf('/');
         switch (slash < 0 ? first : first.substring(0, slash)) {
             case "ping": case "status": case "status-many": case "queue": case "outcome": case "poll": case "observe":
-            case "hold": case "leases": case "reprioritize": case "policy":
+            case "hold": case "leases": case "reservation": case "reservations": case "reprioritize": case "policy":
                 return true;
             default:
                 return false;
@@ -152,6 +152,11 @@ public final class DibsApi implements AutoCloseable {
             case "queue": return get(method, () -> ok(Dibs.map("queue", dibs.queue(one(q, "key")))));
             case "outcome": return get(method, () -> ok(Dibs.map("outcome", dibs.outcome(one(q, "idempotency_key")))));
             case "observe": return get(method, () -> observe(one(q, "key"), q, actor));
+            case "reservation": return get(method, () -> {
+                Reservation x = dibs.reservation(one(q, "key"));
+                return ok(Dibs.map("reservation", x == null ? null : Dibs.map("key", x.key(), "token", x.token(), "expires_at", x.expiresAt(),
+                        "first_at", x.firstAt(), "remaining_ms", x.remaining() == null ? null : x.remaining().toMillis())));
+            });
             case "poll": {
                 if (!method.equals("POST")) return wrongMethod("POST");
                 Map<String, Object> b = json(body);
@@ -167,6 +172,7 @@ public final class DibsApi implements AutoCloseable {
                 return hold(json(body), actor);
             }
             case "leases": return lease(method, p, json(body), actor);
+            case "reservations": return reservations(method, p, json(body), actor);
             case "reprioritize": {
                 if (!method.equals("POST")) return wrongMethod("POST");
                 Map<String, Object> b = json(body);
@@ -176,7 +182,7 @@ public final class DibsApi implements AutoCloseable {
             case "policy": {
                 if (method.equals("PUT")) {
                     Map<String, Object> b = json(body);
-                    dibs.setPolicy(str(b, "prefix"), optNum(b, "cutin_cap_ms"), optNum(b, "age_to_high_ms"));
+                    dibs.setPolicy(str(b, "prefix"), optNum(b, "cutin_cap_ms"), optNum(b, "age_to_high_ms"), optNum(b, "reserve_max_total_ms"));
                     return ok(Dibs.map("ok", true));
                 }
                 if (method.equals("DELETE")) {
@@ -230,6 +236,11 @@ public final class DibsApi implements AutoCloseable {
                     h.lease.report(v, strings(b.get("fields")).toArray(new String[0]));
                     return ok(Dibs.map("ok", true));
                 }
+                case "reserve": {
+                    Reservation res = h.lease.reserve(Duration.ofMillis(num(b, "duration_ms")));
+                    leases.remove(p[1]); // the reservation outlives this adapter lease
+                    return ok(Dibs.map("key", res.key(), "token", res.token(), "expires_at", res.expiresAt()));
+                }
                 case "delegate":
                     h.lease.delegate(num(b, "to"));
                     return ok(Dibs.map("ok", true));
@@ -237,6 +248,27 @@ public final class DibsApi implements AutoCloseable {
             }
         }
         return error(404, "not_found", "no such lease route");
+    }
+
+    /** A stored reservation has no lease here: the token plus the actor it was issued to is the proof, from any device. */
+    @SuppressWarnings("unchecked")
+    private Reply reservations(String method, String[] p, Map<String, Object> b, Actor actor) {
+        if (!method.equals("POST") || p.length != 2 || !(p[1].equals("extend") || p[1].equals("release")))
+            return error(404, "not_found", "no such reservation route");
+        String key = str(b, "key");
+        long token = num(b, "token");
+        Map<String, Object> rec = dibs.status(key);
+        Object o = rec == null ? null : rec.get("owner");
+        if (!(o instanceof Map) || ((Number) ((Map<String, Object>) o).get("token")).longValue() != token)
+            return error(404, "unknown_token", "that token does not hold this key any more; it ended or was released.");
+        if (!actor.id.equals(ownerOf(rec))) return error(403, "not_your_lease", "only the actor the reservation was issued to may use it.");
+        if (p[1].equals("extend")) {
+            Reservation res = dibs.extend(key, token, Duration.ofMillis(num(b, "duration_ms")));
+            return ok(Dibs.map("key", key, "token", token, "expires_at", res.expiresAt()));
+        }
+        if (b.get("version") == null) dibs.release(key, token);
+        else dibs.release(key, token, b.get("version"), strings(b.get("fields")).toArray(new String[0]));
+        return ok(Dibs.map("released", true));
     }
 
     private Reply observe(String key, Map<String, List<String>> q, Actor actor) {

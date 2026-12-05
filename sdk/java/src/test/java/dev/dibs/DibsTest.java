@@ -569,6 +569,29 @@ public final class DibsTest {
                 } finally { server.close(); }
             });
 
+            test("a reservation over the exposed API", () -> {
+                try (DibsTestServer server = DibsTestServer.start("--manual-clock")) {
+                    DibsApi api = new DibsApi(server.connect("alice", "human"), DibsApi.Mode.ALL);
+                    Actor alice = new Actor("alice", "human"), mallory = new Actor("mallory", "human");
+                    Map<String, List<String>> none = Map.of();
+                    String id = (String) api.handle("POST", "/hold", none, "{\"key\":\"api/res\"}", alice).body.get("lease");
+                    check(api.handle("POST", "/leases/" + id + "/reserve", none, "{\"duration_ms\":0}", alice).status == 400, "zero is refused");
+                    DibsApi.Reply r = api.handle("POST", "/leases/" + id + "/reserve", none, "{\"duration_ms\":3600000}", alice);
+                    check(r.status == 200, "reserved " + r.body);
+                    long token = ((Number) r.body.get("token")).longValue();
+                    check(api.handle("POST", "/leases/" + id + "/heartbeat", none, "{}", alice).status == 404, "the lease is gone");
+                    Map<String, Object> seen = (Map<String, Object>) api.handle("GET", "/reservation", Map.of("key", List.of("api/res")), null, mallory).body.get("reservation");
+                    check(((Number) seen.get("token")).longValue() == token && ((Number) seen.get("remaining_ms")).longValue() > 0, "visible");
+                    String ext = "{\"key\":\"api/res\",\"token\":" + token + ",\"duration_ms\":7200000}";
+                    check(api.handle("POST", "/reservations/extend", none, ext, mallory).status == 403, "not yours");
+                    check(api.handle("POST", "/reservations/extend", none, ext, alice).status == 200, "extended");
+                    String rel = "{\"key\":\"api/res\",\"token\":" + token + ",\"version\":\"9\"}";
+                    check(api.handle("POST", "/reservations/release", none, rel, alice).status == 200, "released");
+                    check(api.handle("GET", "/reservation", Map.of("key", List.of("api/res")), null, mallory).body.get("reservation") == null, "free");
+                    check(api.handle("POST", "/reservations/release", none, rel, alice).status == 404, "gone");
+                }
+            });
+
             test("advanceClock ends a lease without waiting", () -> {
                 try (DibsTestServer server = DibsTestServer.start("--manual-clock")) {
                     Dibs a = server.connect("alice", "human");

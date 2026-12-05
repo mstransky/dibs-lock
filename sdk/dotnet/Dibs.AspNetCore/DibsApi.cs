@@ -109,6 +109,15 @@ public static class DibsApiExtensions
             Ok(new JsonObject { ["queue"] = Node(await c.QueueAsync(Need(h, "key"), h.RequestAborted)) })));
         g.MapGet("/outcome", async Task<IResult> (HttpContext h) => await Guarded(h, async (c, a) =>
             Ok(new JsonObject { ["outcome"] = Node(await c.OutcomeAsync(Need(h, "idempotency_key"), h.RequestAborted)) })));
+        g.MapGet("/reservation", async Task<IResult> (HttpContext h) => await Guarded(h, async (c, a) =>
+        {
+            var x = await c.ReservationAsync(Need(h, "key"), h.RequestAborted);
+            return Ok(new JsonObject { ["reservation"] = x is null ? null : new JsonObject
+            {
+                ["key"] = x.Key, ["token"] = x.Token, ["expires_at"] = x.ExpiresAt, ["first_at"] = x.FirstAt,
+                ["remaining_ms"] = x.Remaining is { } r ? (long)r.TotalMilliseconds : null,
+            } });
+        }));
         g.MapPost("/poll", async Task<IResult> (HttpContext h) => await Guarded(h, async (c, a) =>
         {
             var b = await Body(h);
@@ -146,6 +155,7 @@ public static class DibsApiExtensions
             }));
             g.MapPost("/leases/{id}/{action}", async Task<IResult> (HttpContext h, string id, string action) => await OnLease(h, id, action));
             g.MapDelete("/leases/{id}", async Task<IResult> (HttpContext h, string id) => await OnLease(h, id, null));
+            g.MapPost("/reservations/{action}", async Task<IResult> (HttpContext h, string action) => await OnReservation(h, action));
             g.MapPost("/reprioritize", async Task<IResult> (HttpContext h) => await Guarded(h, async (c, a) =>
             {
                 var b = await Body(h);
@@ -157,7 +167,8 @@ public static class DibsApiExtensions
                 var b = await Body(h);
                 await c.SetPolicyAsync(Str(b, "prefix"),
                     b["cutin_cap_ms"] is { } cap ? TimeSpan.FromMilliseconds(cap.GetValue<long>()) : null,
-                    b["age_to_high_ms"] is { } age ? TimeSpan.FromMilliseconds(age.GetValue<long>()) : null, h.RequestAborted);
+                    b["age_to_high_ms"] is { } age ? TimeSpan.FromMilliseconds(age.GetValue<long>()) : null, h.RequestAborted,
+                    b["reserve_max_total_ms"] is { } tot ? TimeSpan.FromMilliseconds(tot.GetValue<long>()) : null);
                 return Ok(new JsonObject { ["ok"] = true });
             }));
             g.MapDelete("/policy", async Task<IResult> (HttpContext h) => await Guarded(h, async (c, a) =>
@@ -195,6 +206,12 @@ public static class DibsApiExtensions
                 held.Lease.Report(b["version"]?.ToString() ?? throw new ArgumentException("'version' is required"), Strings(b["fields"]));
                 return Ok(new JsonObject { ["ok"] = true });
             }
+            case "reserve":
+            {
+                var res = await held.Lease.ReserveAsync(Duration(await Body(h)), h.RequestAborted);
+                await leases.RemoveAsync(id); // the reservation outlives this adapter lease (disposing the lease is now a no-op)
+                return Ok(new JsonObject { ["key"] = res.Key, ["token"] = res.Token, ["expires_at"] = res.ExpiresAt });
+            }
             case "delegate":
                 await held.Lease.DelegateAsync(Long(await Body(h), "to"), h.RequestAborted);
                 return Ok(new JsonObject { ["ok"] = true });
@@ -202,6 +219,32 @@ public static class DibsApiExtensions
                 return Error(404, "not_found", "no such lease route");
         }
     });
+
+    /// <summary>A stored reservation has no lease here: the token plus the actor it was issued to is the proof, from any device.</summary>
+    private static Task<IResult> OnReservation(HttpContext h, string action) => Guarded(h, async (c, a) =>
+    {
+        if (action is not ("extend" or "release")) return Error(404, "not_found", "no such reservation route");
+        var b = await Body(h);
+        var key = Str(b, "key");
+        var token = Long(b, "token");
+        var rec = await c.StatusAsync(key, h.RequestAborted);
+        if (rec.ValueKind != JsonValueKind.Object || !rec.TryGetProperty("owner", out var o) || o.ValueKind != JsonValueKind.Object
+            || o.GetProperty("token").GetInt64() != token)
+            return Error(404, "unknown_token", "that token does not hold this key any more; it ended or was released.");
+        if (o.GetProperty("actor").GetProperty("id").GetString() != a.Id)
+            return Error(403, "not_your_lease", "only the actor the reservation was issued to may use it.");
+        if (action == "extend")
+        {
+            var res = await c.ExtendAsync(key, token, Duration(b), h.RequestAborted);
+            return Ok(new JsonObject { ["key"] = key, ["token"] = token, ["expires_at"] = res.ExpiresAt });
+        }
+        var change = b["version"] is { } v ? new DibsChange(v.ToString(), Strings(b["fields"]).ToArray()) : null;
+        await c.ReleaseAsync(key, token, change, h.RequestAborted);
+        return Ok(new JsonObject { ["released"] = true });
+    });
+
+    private static TimeSpan Duration(JsonObject b) =>
+        TimeSpan.FromMilliseconds(Long(b, "duration_ms") is > 0 and var ms ? ms : throw new ArgumentException("'duration_ms' must be a positive number of milliseconds"));
 
     // ---- observe (server-sent events) ----------------------------------------------
 

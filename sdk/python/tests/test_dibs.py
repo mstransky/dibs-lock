@@ -548,6 +548,24 @@ class ExposedApiTests(Dibsd):
         self.assertIsNone(w.status("api/3"))
         self.assertEqual(call("POST", f"/dibs/leases/{lid}/heartbeat", body="{}")[0], 404)
 
+    def test_a_reservation_over_http(self):
+        call = self.serve("all")
+        lid = call("POST", "/dibs/hold", body='{"key":"api/res"}')[1]["lease"]
+        self.assertEqual(call("POST", f"/dibs/leases/{lid}/reserve", body='{"duration_ms":0}')[0], 400)
+        s, r, _ = call("POST", f"/dibs/leases/{lid}/reserve", body='{"duration_ms":3600000}')
+        self.assertEqual(s, 200)
+        self.assertEqual(call("POST", f"/dibs/leases/{lid}/heartbeat", body="{}")[0], 404)  # the lease is gone, the reservation is not
+        seen = call("GET", "/dibs/reservation?key=api%2Fres", "bob")[1]["reservation"]
+        self.assertEqual(seen["token"], r["token"])
+        self.assertGreater(seen["remaining_ms"], 0)
+        ext = json.dumps({"key": "api/res", "token": r["token"], "duration_ms": 7200000})
+        self.assertEqual(call("POST", "/dibs/reservations/extend", "mallory", ext)[0], 403)
+        self.assertEqual(call("POST", "/dibs/reservations/extend", "alice", ext)[0], 200)
+        rel = json.dumps({"key": "api/res", "token": r["token"], "version": "9"})
+        self.assertEqual(call("POST", "/dibs/reservations/release", "alice", rel)[0], 200)
+        self.assertIsNone(call("GET", "/dibs/reservation?key=api%2Fres", "bob")[1]["reservation"])
+        self.assertEqual(call("POST", "/dibs/reservations/release", "alice", rel)[0], 404)
+
     def test_a_lease_nobody_heartbeats_is_released(self):
         call = self.serve("all", lease_ttl=0.4)
         self.assertEqual(call("POST", "/dibs/hold", body='{"key":"api/5"}')[0], 200)
