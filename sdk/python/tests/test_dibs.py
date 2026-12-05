@@ -548,6 +548,36 @@ class ExposedApiTests(Dibsd):
         self.assertIsNone(w.status("api/3"))
         self.assertEqual(call("POST", f"/dibs/leases/{lid}/heartbeat", body="{}")[0], 404)
 
+    def test_a_waiter_asks_for_a_turn_over_http_and_the_owner_declines(self):
+        call, read = self.serve("all"), self.serve("read")
+        admin = self.client("admin")
+        lid = call("POST", "/dibs/hold", body='{"key":"api/rt"}')[1]["lease"]
+        got = []
+        t = threading.Thread(target=lambda: got.append(self.client("bob").hold("api/rt", queue=True)))
+        t.start()
+        token = None
+        for _ in range(200):
+            q = admin.queue("api/rt")
+            if q:
+                token = q[0]["token"]
+                break
+            time.sleep(0.025)
+        self.assertIsNotNone(token)
+        body = json.dumps({"key": "api/rt", "token": token, "reason": "release deadline", "need_ms": 600000})
+        self.assertEqual(read("POST", "/dibs/request-turn", "bob", body)[0], 403)
+        self.assertEqual(call("GET", "/dibs/request-turn")[0], 405)
+        self.assertEqual(call("POST", "/dibs/request-turn", "bob", '{"key":"api/rt"}')[0], 400)
+        self.assertEqual(call("POST", "/dibs/request-turn", "bob", body)[0], 200)
+        open_ = admin.requests("api/")
+        self.assertEqual((len(open_), open_[0].request.reason), (1, "release deadline"))
+        self.assertEqual(call("POST", f"/dibs/leases/{lid}/decline", "mallory", json.dumps({"to": token}))[0], 403)
+        self.assertEqual(call("POST", f"/dibs/leases/{lid}/decline", "alice", '{"to":999999}')[0], 409)
+        self.assertEqual(call("POST", f"/dibs/leases/{lid}/decline", "alice", json.dumps({"to": token, "note": "after lunch"}))[0], 200)
+        self.assertEqual(admin.requests("api/"), [])
+        self.assertEqual(call("DELETE", f"/dibs/leases/{lid}")[0], 200)
+        t.join(10)
+        got[0].release()
+
     def test_a_reservation_over_http(self):
         call = self.serve("all")
         lid = call("POST", "/dibs/hold", body='{"key":"api/res"}')[1]["lease"]

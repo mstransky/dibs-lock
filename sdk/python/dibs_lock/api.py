@@ -6,7 +6,7 @@ Off unless you ask. With the web middleware::
 
 ``read`` serves ``/dibs/ping``, ``status``, ``status-many``, ``queue``, ``outcome``, ``poll`` and the live
 ``observe`` stream (server-sent events). ``all`` adds ``hold`` (with a lease you heartbeat and release),
-``reprioritize``, ``policy`` and the offline reservations (``leases/{id}/reserve``, ``reservations/extend``,
+``reprioritize``, ``request-turn`` (a waiter asks the owner for a turn), ``leases/{id}/decline``, ``policy`` and the offline reservations (``leases/{id}/reserve``, ``reservations/extend``,
 ``reservations/release``; ``GET reservation`` is in ``read``). The routes, bodies and events are in ``docs/sdk-spec.md`` ("Exposed API").
 Your own authentication goes in front: Dibs does not check who may call these routes.
 
@@ -27,7 +27,7 @@ from . import (Actor, Client, DibsBusy, DibsError, DibsProtocolError, DibsUnavai
 __all__ = ["DibsApi", "Reply"]
 
 _ROUTES = {"ping", "status", "status-many", "queue", "outcome", "poll", "observe",
-           "hold", "leases", "reservation", "reservations", "reprioritize", "policy"}
+           "hold", "leases", "reservation", "reservations", "reprioritize", "request-turn", "policy"}
 
 
 class Reply:
@@ -136,6 +136,13 @@ class DibsApi:
             b = _json(body)
             c.reprioritize(_need(b, "key"), int(_need(b, "token")), _need(b, "urgency"), actor)
             return Reply(200, {"ok": True})
+        if p[0] == "request-turn":
+            if method != "POST":
+                return _wrong_method("POST")
+            b = _json(body)
+            need = b.get("need_ms")
+            c.request_turn(_need(b, "key"), int(_need(b, "token")), b.get("reason"), None if need is None else need / 1000, actor)
+            return Reply(200, {"ok": True})
         if p[0] == "policy":
             if method == "PUT":
                 b = _json(body)
@@ -193,6 +200,9 @@ class DibsApi:
                 return Reply(200, {"key": res.key, "token": res.token, "expires_at": res.expires_at})
             if p[2] == "delegate":
                 lease.delegate(int(_need(b, "to")))
+                return Reply(200, {"ok": True})
+            if p[2] == "decline":
+                self.client.decline_turn(lease.key, lease.token, int(_need(b, "to")), b.get("note"))
                 return Reply(200, {"ok": True})
         return _err(404, "not_found", "no such lease route")
 

@@ -137,6 +137,36 @@ public sealed class ExposedApiTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_waiter_asks_for_a_turn_and_the_owners_lease_declines()
+    {
+        var admin = await _server.ConnectAsync("admin");
+        var bob = await _server.ConnectAsync("bob");
+        var (_, h) = await Call(_a, HttpMethod.Post, "/dibs/hold", body: "{\"key\":\"api/rt\"}");
+        var id = h["lease"]!.GetValue<string>();
+        var waiting = bob.HoldAsync("api/rt", new HoldOptions { Queue = true });
+        var token = 0L;
+        for (var i = 0; i < 200 && token == 0; i++)
+        {
+            var q = (await admin.QueueAsync("api/rt")).EnumerateArray().ToList();
+            if (q.Count > 0) token = q[0].GetProperty("token").GetInt64(); else await Task.Delay(25);
+        }
+        Assert.NotEqual(0, token);
+        var ask = $"{{\"key\":\"api/rt\",\"token\":{token},\"reason\":\"release deadline\",\"need_ms\":600000}}";
+        Assert.Equal(HttpStatusCode.Forbidden, (await Call(_r, HttpMethod.Post, "/dibs/request-turn", "bob", ask)).Item1);
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, (await Call(_a, HttpMethod.Get, "/dibs/request-turn", "bob")).Item1);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Call(_a, HttpMethod.Post, "/dibs/request-turn", "bob", "{\"key\":\"api/rt\"}")).Item1);
+        Assert.Equal(HttpStatusCode.OK, (await Call(_a, HttpMethod.Post, "/dibs/request-turn", "bob", ask)).Item1);
+        var open = Assert.Single(await admin.RequestsAsync("api/"));
+        Assert.Equal("release deadline", open.Request.Reason);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Call(_a, HttpMethod.Post, $"/dibs/leases/{id}/decline", "mallory", $"{{\"to\":{token}}}")).Item1);
+        Assert.Equal(HttpStatusCode.Conflict, (await Call(_a, HttpMethod.Post, $"/dibs/leases/{id}/decline", "alice", "{\"to\":999999}")).Item1);
+        Assert.Equal(HttpStatusCode.OK, (await Call(_a, HttpMethod.Post, $"/dibs/leases/{id}/decline", "alice", $"{{\"to\":{token},\"note\":\"after lunch\"}}")).Item1);
+        Assert.Empty(await admin.RequestsAsync("api/"));
+        Assert.Equal(HttpStatusCode.OK, (await Call(_a, HttpMethod.Delete, $"/dibs/leases/{id}")).Item1);
+        await (await waiting).DisposeAsync();
+    }
+
+    [Fact]
     public async Task A_busy_record_answers_423_with_the_owner()
     {
         await using var bob = await _server.ConnectAsync("bob");

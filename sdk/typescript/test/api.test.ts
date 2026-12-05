@@ -95,6 +95,34 @@ const tests: Record<string, () => Promise<void>> = {
     } finally { web.close(); await dibs.close(); await dibsd.stop(); }
   },
 
+  async "a waiter asks for a turn over http and the owner's lease declines it"() {
+    const dibsd = await DibsTestServer.start();
+    const dibs = await dibsd.connect(alice);
+    const bob = await dibsd.connect({ id: "bob", kind: "human" });
+    const web = await serve(dibsApi(dibs, { expose: "all" }));
+    const read = await serve(dibsApi(dibs, { expose: "read" }));
+    try {
+      const id = (await web.call("POST", "/dibs/hold", "alice", { key: "api/rt" })).body.lease;
+      const waiting = bob.hold("api/rt", { queue: true }); waiting.catch(() => undefined);
+      let q: any[] = [];
+      for (let i = 0; i < 200 && q.length < 1; i++) { q = await dibs.queue("api/rt"); if (!q.length) await new Promise((r) => setTimeout(r, 25)); }
+      const token = q[0].token;
+      assert.equal((await read.call("POST", "/dibs/request-turn", "bob", { key: "api/rt", token })).status, 403);
+      assert.equal((await web.call("GET", "/dibs/request-turn")).status, 405);
+      assert.equal((await web.call("POST", "/dibs/request-turn", "bob", { key: "api/rt" })).status, 400);
+      assert.equal((await web.call("POST", "/dibs/request-turn", "bob", { key: "api/rt", token, reason: "release deadline", need_ms: 600_000 })).status, 200);
+      const open = await dibs.requests("api/");
+      assert.equal(open.length, 1);
+      assert.equal(open[0].request.reason, "release deadline");
+      assert.equal((await web.call("POST", `/dibs/leases/${id}/decline`, "mallory", { to: token })).status, 403);
+      assert.equal((await web.call("POST", `/dibs/leases/${id}/decline`, "alice", { to: 999_999 })).status, 409);
+      assert.equal((await web.call("POST", `/dibs/leases/${id}/decline`, "alice", { to: token, note: "after lunch" })).status, 200);
+      assert.equal((await dibs.requests("api/")).length, 0);
+      assert.equal((await web.call("DELETE", `/dibs/leases/${id}`)).status, 200);
+      await (await waiting).release();
+    } finally { web.close(); read.close(); await bob.close(); await dibs.close(); await dibsd.stop(); }
+  },
+
   async "a lease nobody heartbeats is released"() {
     const dibsd = await DibsTestServer.start();
     const dibs = await dibsd.connect(alice);

@@ -13,7 +13,7 @@ public enum DibsExpose
     Off,
     /// <summary>ping, status, status-many, queue, outcome, poll and the live observe stream.</summary>
     Read,
-    /// <summary>Read, plus hold (with heartbeat, report, delegate, release), reprioritize and policy.</summary>
+    /// <summary>Read, plus hold (with heartbeat, report, delegate, release), reprioritize, request-turn, decline and policy.</summary>
     All,
 }
 
@@ -162,6 +162,13 @@ public static class DibsApiExtensions
                 await c.ReprioritizeAsync(Str(b, "key"), Long(b, "token"), Str(b, "urgency") == "high" ? Urgency.High : Urgency.Normal, a, h.RequestAborted);
                 return Ok(new JsonObject { ["ok"] = true });
             }));
+            g.MapPost("/request-turn", async Task<IResult> (HttpContext h) => await Guarded(h, async (c, a) =>
+            {
+                var b = await Body(h);
+                await c.RequestTurnAsync(Str(b, "key"), Long(b, "token"), b["reason"]?.GetValue<string>(),
+                    b["need_ms"] is { } n ? TimeSpan.FromMilliseconds(n.GetValue<long>()) : null, a, h.RequestAborted);
+                return Ok(new JsonObject { ["ok"] = true });
+            }));
             g.MapPut("/policy", async Task<IResult> (HttpContext h) => await Guarded(h, async (c, a) =>
             {
                 var b = await Body(h);
@@ -215,6 +222,12 @@ public static class DibsApiExtensions
             case "delegate":
                 await held.Lease.DelegateAsync(Long(await Body(h), "to"), h.RequestAborted);
                 return Ok(new JsonObject { ["ok"] = true });
+            case "decline":
+            {
+                var b = await Body(h);
+                await c.DeclineTurnAsync(held.Lease.Key, held.Lease.Token, Long(b, "to"), b["note"]?.GetValue<string>(), h.RequestAborted);
+                return Ok(new JsonObject { ["ok"] = true });
+            }
             default:
                 return Error(404, "not_found", "no such lease route");
         }

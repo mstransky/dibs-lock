@@ -592,6 +592,37 @@ public final class DibsTest {
                 }
             });
 
+            test("a waiter asks for a turn over the exposed API and the owner's lease declines", () -> {
+                try (DibsTestServer server = DibsTestServer.start()) {
+                    Dibs admin = server.connect("admin", "human");
+                    DibsApi api = new DibsApi(server.connect("alice", "human"), DibsApi.Mode.ALL);
+                    DibsApi read = new DibsApi(admin, DibsApi.Mode.READ);
+                    Actor alice = new Actor("alice", "human"), bob = new Actor("bob", "human"), mallory = new Actor("mallory", "human");
+                    Map<String, List<String>> none = Map.of();
+                    String id = (String) api.handle("POST", "/hold", none, "{\"key\":\"api/rt\"}", alice).body.get("lease");
+                    Dibs bobClient = server.connect("bob", "human");
+                    Lease[] got = new Lease[1];
+                    Thread t = new Thread(() -> got[0] = bobClient.hold("api/rt", new HoldOptions().queue(true)));
+                    t.start();
+                    for (int i = 0; i < 200 && admin.queue("api/rt").isEmpty(); i++) sleep(25);
+                    long token = ((Number) admin.queue("api/rt").get(0).get("token")).longValue();
+                    String ask = "{\"key\":\"api/rt\",\"token\":" + token + ",\"reason\":\"release deadline\",\"need_ms\":600000}";
+                    check(read.handle("POST", "/request-turn", none, ask, bob).status == 403, "read mode refuses");
+                    check(api.handle("GET", "/request-turn", none, null, bob).status == 405, "POST only");
+                    check(api.handle("POST", "/request-turn", none, "{\"key\":\"api/rt\"}", bob).status == 400, "token needed");
+                    check(api.handle("POST", "/request-turn", none, ask, bob).status == 200, "asked");
+                    List<OpenRequest> open = admin.requests("api/");
+                    check(open.size() == 1 && "release deadline".equals(open.get(0).request().reason()), "one open request");
+                    check(api.handle("POST", "/leases/" + id + "/decline", none, "{\"to\":" + token + "}", mallory).status == 403, "not yours");
+                    check(api.handle("POST", "/leases/" + id + "/decline", none, "{\"to\":999999}", alice).status == 409, "not queued");
+                    check(api.handle("POST", "/leases/" + id + "/decline", none, "{\"to\":" + token + ",\"note\":\"after lunch\"}", alice).status == 200, "declined");
+                    check(admin.requests("api/").isEmpty(), "closed");
+                    check(api.handle("DELETE", "/leases/" + id, none, null, alice).status == 200, "released");
+                    try { t.join(10000); } catch (InterruptedException e) { throw new RuntimeException(e); }
+                    got[0].close();
+                }
+            });
+
             test("advanceClock ends a lease without waiting", () -> {
                 try (DibsTestServer server = DibsTestServer.start("--manual-clock")) {
                     Dibs a = server.connect("alice", "human");
