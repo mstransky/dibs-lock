@@ -161,6 +161,9 @@ dibs.lease-ttl=30s
 | `POST /dibs/leases/{lease}/heartbeat` | "I am still here"; answers `{ok, lost, reason}` |
 | `POST /dibs/leases/{lease}/report` `{version, fields}` | the version you saved, sent with the release |
 | `POST /dibs/leases/{lease}/delegate` `{to}` | hand the key to another actor |
+| `POST /dibs/leases/{lease}/reserve` `{duration_ms}` | keep the key for offline work: answers `{key, token, expires_at}` and ends this lease |
+| `GET /dibs/reservation?key=` | the reservation and `remaining_ms`, or `null` |
+| `POST /dibs/reservations/extend` `{key, token, duration_ms}`, `POST /dibs/reservations/release` `{key, token, version?}` | come back to a reservation (only the actor it was issued to) |
 | `DELETE /dibs/leases/{lease}` | release |
 | `POST /dibs/reprioritize`, `PUT /dibs/policy` | operator actions: put these behind your own role check |
 
@@ -221,6 +224,17 @@ reconnect the client renews what it holds, and a dropped connection shorter than
 
 If a write gets `unavailable`, Dibs may or may not have applied it: ask `outcome(idempotency_key)` before you retry.
 A new leader is normally ready in about 1.5 s. See [docs/deploy.md](https://gitlab.com/mstransky/dibs-lock/-/blob/main/docs/deploy.md) (HA).
+
+## Keep a key for offline work
+
+```java
+Reservation res = lease.reserve(Duration.ofHours(8));   // the heartbeat stops, others queue behind it
+// store res.key() and res.token() with the draft; later, from any device of the same actor:
+dibs.extend(res.key(), res.token(), Duration.ofHours(4));
+dibs.release(res.key(), res.token(), saved);
+```
+
+`dibs.reservation(key)` tells a waiter who is ahead of them (`remaining()`). `dibs.breakReservation(key)` is for administrators (`+break`); `reserve` and `extend` need `+reserve` when the server uses an auth file. Your save still checks the version. See [ADR 0012](https://gitlab.com/mstransky/dibs-lock/-/blob/main/docs/decisions/0012-offline-reservations.md).
 
 ## See who has it
 

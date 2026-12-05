@@ -7,7 +7,8 @@
  *
  * `read` serves `/dibs/ping`, `status`, `status-many`, `queue`, `outcome`, `poll` and the live `observe` stream
  * (server-sent events, same events as `serveLive`). `all` adds `hold` (with a lease you heartbeat and release),
- * `reprioritize` and `policy`. Routes, bodies and events: `docs/sdk-spec.md`, "Exposed API". Your own authentication
+ * `reprioritize`, `policy` and the offline reservations (`leases/{id}/reserve`, `reservations/extend`, `reservations/release`;
+ * `GET reservation` is in `read`). Routes, bodies and events: `docs/sdk-spec.md`, "Exposed API". Your own authentication
  * goes in front: Dibs does not check who may call these routes.
  *
  * A lease taken over HTTP lives here; this process renews it with Dibs and releases it when the caller stops sending
@@ -28,13 +29,14 @@ export interface DibsApiOptions {
   actor?: (req: any) => Actor | undefined;
 }
 
-const ROUTES = new Set(["ping", "status", "status-many", "queue", "outcome", "poll", "observe", "hold", "leases", "reprioritize", "policy"]);
+const ROUTES = new Set(["ping", "status", "status-many", "queue", "outcome", "poll", "observe", "hold", "leases", "reservation", "reservations", "reprioritize", "policy"]);
 type Json = Record<string, any>;
 interface Reply { status: number; body: Json; headers?: Record<string, string> }
 
 const err = (status: number, code: string, hint: string, headers?: Record<string, string>): Reply => ({ status, body: { error: code, code, hint }, headers });
 const bad = (m: string) => Object.assign(new Error(m), { badRequest: true });
 const need = (b: Json, n: string): any => { if (b[n] === undefined || b[n] === null || b[n] === "") throw bad(`'${n}' is required`); return b[n]; };
+const dur = (b: Json): number => { const d = Number(b.duration_ms); if (!(d > 0)) throw bad("'duration_ms' must be a positive number of milliseconds"); return d; };
 const one = (q: URLSearchParams, n: string): string => { const v = q.get(n); if (!v) throw bad(`query parameter '${n}' is required`); return v; };
 const strings = (v: unknown): string[] => { if (v === undefined || v === null) return []; if (!Array.isArray(v)) throw bad("expected a list of strings"); return v.map(String); };
 
@@ -86,9 +88,29 @@ export function dibsApi(dibs: Client, o: DibsApiOptions = {}): (req: any, res: a
     if (p.length === 3 && method === "POST") {
       if (p[2] === "heartbeat") return { status: 200, body: { ok: !h.lease.isLost, lost: h.lease.isLost, reason: h.lease.lostReason ?? null } };
       if (p[2] === "report") { h.lease.report(need(b, "version"), strings(b.fields)); return { status: 200, body: { ok: true } }; }
+      if (p[2] === "reserve") {
+        const res = await h.lease.reserve(dur(b));
+        held.delete(p[1]); // the reservation outlives this adapter lease
+        return { status: 200, body: { key: res.key, token: res.token, expires_at: res.expiresAt } };
+      }
       if (p[2] === "delegate") { await h.lease.delegate(Number(need(b, "to"))); return { status: 200, body: { ok: true } }; }
     }
     return err(404, "not_found", "no such lease route");
+  };
+
+  // A stored reservation has no lease here: the token plus the actor it was issued to is the proof, from any device.
+  const reservationRoute = async (method: string, p: string[], b: Json, actor: Actor): Promise<Reply> => {
+    if (method !== "POST" || p.length !== 2 || !["extend", "release"].includes(p[1])) return err(404, "not_found", "no such reservation route");
+    const key = need(b, "key"), token = Number(need(b, "token"));
+    const o = (await dibs.status(key))?.owner;
+    if (!o || o.token !== token) return err(404, "unknown_token", "that token does not hold this key any more; it ended or was released.");
+    if (o.actor?.id !== actor.id) return err(403, "not_your_lease", "only the actor the reservation was issued to may use it.");
+    if (p[1] === "extend") {
+      const res = await dibs.extend(key, token, dur(b));
+      return { status: 200, body: { key, token, expires_at: res.expiresAt } };
+    }
+    await dibs.release(key, token, b.version === undefined ? undefined : { version: b.version, fields: strings(b.fields) });
+    return { status: 200, body: { released: true } };
   };
 
   const route = async (method: string, p: string[], q: URLSearchParams, b: Json, actor: Actor): Promise<Reply> => {
@@ -102,6 +124,11 @@ export function dibsApi(dibs: Client, o: DibsApiOptions = {}): (req: any, res: a
       if (r === "queue") return { status: 200, body: { queue: await dibs.queue(one(q, "key")) } };
       return { status: 200, body: { outcome: await dibs.outcome(one(q, "idempotency_key")) } };
     }
+    if (r === "reservation") {
+      if (method !== "GET") return wrong("GET");
+      const x = await dibs.reservation(one(q, "key"));
+      return { status: 200, body: { reservation: x && { key: x.key, token: x.token, expires_at: x.expiresAt, first_at: x.firstAt ?? null, remaining_ms: x.remainingMs ?? null } } };
+    }
     if (r === "poll") {
       if (method !== "POST") return wrong("POST");
       return { status: 200, body: await dibs.poll(strings(b.keys), b.last ?? {}) };
@@ -109,6 +136,7 @@ export function dibsApi(dibs: Client, o: DibsApiOptions = {}): (req: any, res: a
     if (mode !== "all") return err(403, "not_exposed", "this route changes records; expose mode 'all' serves it.");
     if (r === "hold") return method === "POST" ? hold(b, actor) : wrong("POST");
     if (r === "leases") return leaseRoute(method, p, b, actor);
+    if (r === "reservations") return reservationRoute(method, p, b, actor);
     if (r === "reprioritize") {
       if (method !== "POST") return wrong("POST");
       await dibs.reprioritize(need(b, "key"), Number(need(b, "token")), need(b, "urgency"), actor);
@@ -116,7 +144,7 @@ export function dibsApi(dibs: Client, o: DibsApiOptions = {}): (req: any, res: a
     }
     if (r === "policy") {
       if (method === "PUT") {
-        await dibs.setPolicy(need(b, "prefix"), { cutinCapMs: b.cutin_cap_ms ?? undefined, ageToHighMs: b.age_to_high_ms ?? undefined });
+        await dibs.setPolicy(need(b, "prefix"), { cutinCapMs: b.cutin_cap_ms ?? undefined, ageToHighMs: b.age_to_high_ms ?? undefined, reserveMaxTotalMs: b.reserve_max_total_ms ?? undefined });
         return { status: 200, body: { ok: true } };
       }
       if (method === "DELETE") { await dibs.setPolicy(one(q, "prefix"), null); return { status: 200, body: { ok: true } }; }

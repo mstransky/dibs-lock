@@ -25,6 +25,8 @@ pub struct Metrics {
     ended_left: AtomicU64,
     ended_expired: AtomicU64,
     ended_not_acked: AtomicU64,
+    ended_broken: AtomicU64,
+    reserved: AtomicU64,
     changed: AtomicU64,
     queue_changed: AtomicU64,
     reprioritized: AtomicU64,
@@ -55,11 +57,13 @@ impl Metrics {
                 &self.granted
             }
             Event::Reverted { .. } => &self.reverted,
+            Event::Reserved { .. } => &self.reserved,
             Event::Ended { reason, .. } => match reason {
                 EndReason::Released => &self.ended_released,
                 EndReason::Left => &self.ended_left,
                 EndReason::Expired => &self.ended_expired,
                 EndReason::NotAcked => &self.ended_not_acked,
+                EndReason::Broken => &self.ended_broken,
             },
             Event::Changed { .. } => &self.changed,
             Event::QueueChanged { .. } => &self.queue_changed,
@@ -308,7 +312,14 @@ fn render_metrics(hub: &Hub) -> String {
             ("reason=\"left\"", g(&m.ended_left)),
             ("reason=\"expired\"", g(&m.ended_expired)),
             ("reason=\"not_acked\"", g(&m.ended_not_acked)),
+            ("reason=\"broken\"", g(&m.ended_broken)),
         ],
+    );
+    counter(
+        &mut o,
+        "reservations_total",
+        "Offline reservations granted or extended.",
+        g(&m.reserved),
     );
     counter(
         &mut o,

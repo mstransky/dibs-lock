@@ -124,6 +124,17 @@ for key, rec in r.changed.items():
 
 A record that went idle comes back as null/None. The first call, with no `last`, returns every record that is not idle. A lease renewal is not a change.
 
+## Keep a key for offline work
+
+```python
+res = lease.reserve(8 * 3600)      # seconds; the heartbeat stops, others queue behind it
+// store res.key and res.token with the draft; later, from any device of the same actor:
+dibs.extend(res.key, res.token, 4 * 3600)
+dibs.release(res.key, res.token, version=saved)
+```
+
+`dibs.reservation(key)` tells a waiter who is ahead of them (`remaining`). `dibs.break_(key)` is for administrators (`+break`); `reserve` and `extend` need `+reserve` when the server uses an auth file. Your save still checks the version. See [ADR 0012](https://gitlab.com/mstransky/dibs-lock/-/blob/main/docs/decisions/0012-offline-reservations.md).
+
 ## See who has it
 
 <!-- docs:status-py -->

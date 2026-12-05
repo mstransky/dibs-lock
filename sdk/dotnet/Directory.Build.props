@@ -1,6 +1,6 @@
 <Project>
   <PropertyGroup>
-    <Version>0.2.1</Version>
+    <Version>0.3.0</Version>
     <Authors>Michal Stransky</Authors>
     <PackageTags>lock;queue;ownership;concurrency;ai-agents;fifo;optimistic-locking</PackageTags>
     <PackageProjectUrl>https://mstransky.gitlab.io/dibs-lock/</PackageProjectUrl>

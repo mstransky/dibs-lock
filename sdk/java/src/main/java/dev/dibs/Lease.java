@@ -44,6 +44,21 @@ public final class Lease implements AutoCloseable {
      */
     public void delegate(long toToken) { dibs.delegate(key, token, toToken); }
 
+    /**
+     * Keep this key for {@code duration} of offline work and stop the heartbeat. Dibs holds it with no renewals (capped
+     * by the server's {@code reserve_max_ms} and the total limit); others queue behind it. Store the returned key and
+     * token; come back with {@link Dibs#extend} and finish with {@link Dibs#release}. After this the lease no longer
+     * renews or releases: closing it keeps the reservation. The save still needs your own version check. Needs the
+     * {@code +reserve} capability when the server uses an auth file.
+     */
+    public Reservation reserve(java.time.Duration duration) {
+        Reservation r = dibs.reserve(key, token, duration);
+        released = true; // the reservation outlives this object
+        stop();
+        dibs.forget(token);
+        return r;
+    }
+
     /** Say which version (and fields) you committed; sent with the release. */
     public void report(Object version, String... fields) {
         Map<String, Object> c = new LinkedHashMap<>();

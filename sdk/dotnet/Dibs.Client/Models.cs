@@ -11,6 +11,11 @@ public sealed record DibsChange(string Version, string[] Fields);
 public sealed record DibsClaim(string Result, long Token, long ExpiresAt, int Position,
     DibsActor? Owner = null, long ExpiresInMs = 0, int QueueDepth = 0);
 
+/// <summary>A key held for offline work: no heartbeat, ends at <see cref="ExpiresAt"/> (server epoch ms) unless extended. Keep
+/// <see cref="Key"/> and <see cref="Token"/> (for example next to the draft): they are all you need to come back.
+/// <see cref="FirstAt"/> and <see cref="Remaining"/> are set by <c>ReservationAsync</c> only.</summary>
+public sealed record DibsReservation(string Key, long Token, long ExpiresAt, long? FirstAt = null, TimeSpan? Remaining = null);
+
 public enum LeaseClass { Long, Short }
 
 public enum Urgency { Normal, High }

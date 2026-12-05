@@ -25,9 +25,23 @@ public interface IDibsClient : IAsyncDisposable
     /// <summary>Override the cut-in cap and the aging time for every key under <paramref name="prefix"/> (the longest matching
     /// prefix wins; null fields use the server value; an aging time of 0 switches aging off). An operator action: in your
     /// app, check who may call it.</summary>
-    Task SetPolicyAsync(string prefix, TimeSpan? cutinCap = null, TimeSpan? ageToHigh = null, CancellationToken ct = default);
+    Task SetPolicyAsync(string prefix, TimeSpan? cutinCap = null, TimeSpan? ageToHigh = null, CancellationToken ct = default, TimeSpan? reserveMaxTotal = null);
     /// <summary>Remove the override for <paramref name="prefix"/>.</summary>
     Task RemovePolicyAsync(string prefix, CancellationToken ct = default);
+    /// <summary>Make the lease <paramref name="token"/> on <paramref name="key"/> an offline reservation of <paramref name="duration"/>
+    /// (see <see cref="Lease.ReserveAsync"/>).</summary>
+    Task<DibsReservation> ReserveAsync(string key, long token, TimeSpan duration, CancellationToken ct = default);
+    /// <summary>Move the end of a reservation to <paramref name="duration"/> from now. It never moves earlier and is cut at the total
+    /// limit (<see cref="DibsProtocolException"/> code limit_exceeded when that is used up). Call it when you come back. Only the
+    /// actor the token was issued to may use it, from any device.</summary>
+    Task<DibsReservation> ExtendAsync(string key, long token, TimeSpan duration, CancellationToken ct = default);
+    /// <summary>Give the key back from a stored key and token (a reservation you come back to). Pass the version you saved so watchers see it.</summary>
+    Task ReleaseAsync(string key, long token, DibsChange? change = null, CancellationToken ct = default);
+    /// <summary>End the offline reservation on <paramref name="key"/> whoever holds it (the next waiter goes ahead). An administrator
+    /// action: needs the +break capability; code not_reserved when the holder has a plain lease.</summary>
+    Task BreakAsync(string key, CancellationToken ct = default);
+    /// <summary>The offline reservation on <paramref name="key"/> with the time left, or null when it is free or held by a plain lease.</summary>
+    Task<DibsReservation?> ReservationAsync(string key, CancellationToken ct = default);
     /// <summary>Change a waiter's urgency (any caller may; <paramref name="token"/> comes from <see cref="QueueAsync"/>).
     /// Only queued claims can be changed: anything else is a <see cref="DibsProtocolException"/> with code not_queued.</summary>
     Task ReprioritizeAsync(string key, long token, Urgency urgency, DibsActor? by = null, CancellationToken ct = default);
@@ -370,11 +384,35 @@ public sealed class DibsClient : IDibsClient
     public Task ReprioritizeAsync(string key, long token, Urgency urgency, DibsActor? by = null, CancellationToken ct = default) =>
         CallAsync(c => c.ReprioritizeAsync(key, token, urgency == Urgency.High ? "high" : "normal", by ?? Actor, ct), _opt.ConnectTimeout, ct);
 
-    public Task SetPolicyAsync(string prefix, TimeSpan? cutinCap = null, TimeSpan? ageToHigh = null, CancellationToken ct = default) =>
-        CallAsync(c => c.SetPolicyAsync(prefix, (long?)cutinCap?.TotalMilliseconds, (long?)ageToHigh?.TotalMilliseconds, false, ct), _opt.ConnectTimeout, ct);
+    public Task SetPolicyAsync(string prefix, TimeSpan? cutinCap = null, TimeSpan? ageToHigh = null, CancellationToken ct = default, TimeSpan? reserveMaxTotal = null) =>
+        CallAsync(c => c.SetPolicyAsync(prefix, (long?)cutinCap?.TotalMilliseconds, (long?)ageToHigh?.TotalMilliseconds, false, ct, (long?)reserveMaxTotal?.TotalMilliseconds), _opt.ConnectTimeout, ct);
 
     public Task RemovePolicyAsync(string prefix, CancellationToken ct = default) =>
         CallAsync(c => c.SetPolicyAsync(prefix, null, null, true, ct), _opt.ConnectTimeout, ct);
+
+    public async Task<DibsReservation> ReserveAsync(string key, long token, TimeSpan duration, CancellationToken ct = default) =>
+        new(key, token, await CallAsync(c => c.ReserveAsync("reserve", key, token, duration, ct), _opt.ConnectTimeout, ct));
+
+    public async Task<DibsReservation> ExtendAsync(string key, long token, TimeSpan duration, CancellationToken ct = default) =>
+        new(key, token, await CallAsync(c => c.ReserveAsync("extend", key, token, duration, ct), _opt.ConnectTimeout, ct));
+
+    public Task ReleaseAsync(string key, long token, DibsChange? change = null, CancellationToken ct = default) =>
+        CallAsync(c => c.ReleaseAsync(key, token, change, null, ct), _opt.ConnectTimeout, ct);
+
+    public Task BreakAsync(string key, CancellationToken ct = default) =>
+        CallAsync(c => c.BreakAsync(key, ct), _opt.ConnectTimeout, ct);
+
+    public async Task<DibsReservation?> ReservationAsync(string key, CancellationToken ct = default)
+    {
+        var rec = await StatusAsync(key, ct);
+        if (rec.ValueKind != JsonValueKind.Object || !rec.TryGetProperty("owner", out var o) || o.ValueKind != JsonValueKind.Object
+            || !o.TryGetProperty("reservation", out var r) || r.ValueKind != JsonValueKind.Object) return null;
+        var end = o.GetProperty("expires_at").GetInt64();
+        var now = (await PingAsync(ct)).TryGetProperty("now", out var n) ? n.GetInt64() : (long?)null;
+        return new DibsReservation(key, o.GetProperty("token").GetInt64(), end,
+            r.TryGetProperty("first_at", out var f) ? f.GetInt64() : null,
+            now is { } t ? TimeSpan.FromMilliseconds(Math.Max(end - t, 0)) : null);
+    }
 
     internal Task DelegateAsync(string key, long token, long to, CancellationToken ct) =>
         CallAsync(c => c.DelegateAsync(key, token, to, ct), _opt.ConnectTimeout, ct);

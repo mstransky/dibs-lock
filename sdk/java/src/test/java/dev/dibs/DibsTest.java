@@ -569,6 +569,29 @@ public final class DibsTest {
                 } finally { server.close(); }
             });
 
+            test("a reservation over the exposed API", () -> {
+                try (DibsTestServer server = DibsTestServer.start("--manual-clock")) {
+                    DibsApi api = new DibsApi(server.connect("alice", "human"), DibsApi.Mode.ALL);
+                    Actor alice = new Actor("alice", "human"), mallory = new Actor("mallory", "human");
+                    Map<String, List<String>> none = Map.of();
+                    String id = (String) api.handle("POST", "/hold", none, "{\"key\":\"api/res\"}", alice).body.get("lease");
+                    check(api.handle("POST", "/leases/" + id + "/reserve", none, "{\"duration_ms\":0}", alice).status == 400, "zero is refused");
+                    DibsApi.Reply r = api.handle("POST", "/leases/" + id + "/reserve", none, "{\"duration_ms\":3600000}", alice);
+                    check(r.status == 200, "reserved " + r.body);
+                    long token = ((Number) r.body.get("token")).longValue();
+                    check(api.handle("POST", "/leases/" + id + "/heartbeat", none, "{}", alice).status == 404, "the lease is gone");
+                    Map<String, Object> seen = (Map<String, Object>) api.handle("GET", "/reservation", Map.of("key", List.of("api/res")), null, mallory).body.get("reservation");
+                    check(((Number) seen.get("token")).longValue() == token && ((Number) seen.get("remaining_ms")).longValue() > 0, "visible");
+                    String ext = "{\"key\":\"api/res\",\"token\":" + token + ",\"duration_ms\":7200000}";
+                    check(api.handle("POST", "/reservations/extend", none, ext, mallory).status == 403, "not yours");
+                    check(api.handle("POST", "/reservations/extend", none, ext, alice).status == 200, "extended");
+                    String rel = "{\"key\":\"api/res\",\"token\":" + token + ",\"version\":\"9\"}";
+                    check(api.handle("POST", "/reservations/release", none, rel, alice).status == 200, "released");
+                    check(api.handle("GET", "/reservation", Map.of("key", List.of("api/res")), null, mallory).body.get("reservation") == null, "free");
+                    check(api.handle("POST", "/reservations/release", none, rel, alice).status == 404, "gone");
+                }
+            });
+
             test("advanceClock ends a lease without waiting", () -> {
                 try (DibsTestServer server = DibsTestServer.start("--manual-clock")) {
                     Dibs a = server.connect("alice", "human");
@@ -577,6 +600,41 @@ public final class DibsTest {
                     check(server.advanceClock(600_000) == 600_000, "new time");
                     check(server.connect("bob", "human").status("clock/1") == null, "expired");
                     try { l.close(); } catch (RuntimeException ignored) { /* the lease is already gone */ }
+                }
+            });
+
+            test("a reservation outlives its heartbeat, queues others and ends at its time", () -> {
+                try (DibsTestServer server = DibsTestServer.start("--manual-clock")) {
+                    Dibs ed = server.connect("ed", "human");
+                    Dibs bo = server.connect("bo", "human");
+                    Lease lease = ed.hold("res/1", HoldOptions.defaults().window(Duration.ofSeconds(10)));
+                    Reservation res = lease.reserve(Duration.ofHours(1));
+                    check(res.token() == lease.token(), "same token");
+                    lease.close(); // keeps the reservation
+                    server.advanceClock(3_000_000);
+                    Reservation got = bo.reservation("res/1");
+                    check(got != null && got.remaining().toMillis() > 500_000, "waiters see the time left");
+                    Reservation again = ed.extend("res/1", res.token(), Duration.ofMinutes(1));
+                    check(again.expiresAt() >= res.expiresAt(), "never earlier");
+                    server.advanceClock(700_000);
+                    check(bo.reservation("res/1") == null, "ended at its time");
+                    bo.hold("res/1", HoldOptions.defaults().queue(false)).close();
+                }
+            });
+
+            test("extend needs a reservation; release and break work from a stored token", () -> {
+                try (DibsTestServer server = DibsTestServer.start("--manual-clock")) {
+                    Dibs ed = server.connect("ed", "human");
+                    Lease lease = ed.hold("res/2");
+                    try { ed.extend("res/2", lease.token(), Duration.ofSeconds(1)); check(false, "should fail"); }
+                    catch (DibsException.Protocol e) { check("not_reserved".equals(e.code()), e.code()); }
+                    try { lease.reserve(Duration.ZERO); check(false, "should fail"); } catch (IllegalArgumentException expected) { /* ok */ }
+                    Reservation res = lease.reserve(Duration.ofMinutes(1));
+                    ed.release(res.key(), res.token(), 7);
+                    check(ed.status("res/2") == null, "released");
+                    ed.hold("res/3").reserve(Duration.ofMinutes(1));
+                    ed.breakReservation("res/3");
+                    check(ed.status("res/3") == null, "broken");
                 }
             });
 

@@ -188,14 +188,17 @@ lease.Report(version, "total", "status");
   save or close.
 - **Per-request guard or edit session?** `.WithDibs`, `@dibs.held` and the other one-line guards hold the key only while
   one request runs. An editor that stays open for minutes needs a hold that lives as long as the page: take it when the
-  screen opens, keep it alive with a heartbeat through your backend (the exposed API: `POST /dibs/leases/{id}/heartbeat`),
+  screen opens, keep it alive with a heartbeat (the same as a protocol `renew`) through your backend (the exposed API: `POST /dibs/leases/{id}/heartbeat`),
   and release on save or close. Your save endpoint still checks the version.
 - **Background tabs.** Browsers throttle timers in hidden tabs (often to one tick a minute), so a 30 s lease can lapse while
   the tab is hidden. Raise `dibs.lease-ttl` (Java; `ExposeLeaseTtl` in .NET, `leaseTtl` in TypeScript, `lease_ttl` in Python) for edit sessions, send a heartbeat when the tab becomes visible again, and treat
   `ok: false` as "someone may have edited meanwhile: re-read before saving".
-- **Offline work is not supported.** A lease is a liveness claim: with no renewals it lapses, and the next waiter goes
-  ahead. For hours offline, keep the draft and the base version locally; on return take the key through the queue and let
-  your version check decide. A check-out style reservation is proposed in [ADR 0012](decisions/0012-offline-reservations.md), not built.
+- **Offline work is a reservation, and it is opt-in.** A lease is a liveness claim: with no renewals it lapses, and the
+  next waiter goes ahead. For hours offline, `lease.reserve(duration)` turns the lease into a reservation that needs no
+  heartbeat, has a server cap and a per-prefix total limit, and shows waiters the time left. Store the key and token with
+  the draft; extend or release from any device of the same actor. The secret needs `+reserve` when the server uses an
+  auth file. Your save still checks the version ([ADR 0012](decisions/0012-offline-reservations.md)). Without it, keep
+  the draft and base version locally and take the key through the queue on return.
 
 ### 3c. EF Core: make child edits fail a stale write too
 
@@ -452,6 +455,8 @@ The middleware's 400 (`code: "bad_actor_kind"`: `X-Dibs-Actor-Kind` is not one o
 | `intent_refused` | someone ahead of you declared an intent this server will not queue behind (for example delete), so the record is about to change or vanish; nothing was queued. Reload the record and ask again later. |
 | `unauthorized` | this server needs credentials: send an auth request with your token as the first request on the connection. |
 | `forbidden` | your credentials do not allow this actor id, this key or this token (it was issued to another client); see the message for what they allow. |
+| `not_reserved` | the key is not held as an offline reservation: reserve it first, or there is nothing to extend or break. |
+| `reserved` | the key is held as an offline reservation, which cannot be delegated: the holder releases it, or an administrator breaks it. |
 | `bad_request` | the request is malformed or the op is unknown; see the message and the op table in docs/protocol.md. |
 | `too_many_keys` | status_many takes at most --max-status-keys keys per request; split the list and ask again. |
 | `too_many_subscriptions` | this connection already follows --max-subscriptions keys; leave or unwatch some, or use another connection. |

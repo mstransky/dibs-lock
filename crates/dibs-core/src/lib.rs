@@ -92,6 +92,10 @@ pub struct Policy {
     /// `Some(vec![])` turns the global list off for this prefix.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refuse_behind: Option<Vec<String>>,
+    /// Longest total time an offline reservation on keys under this prefix may last, counted from the first grant
+    /// however often it is extended (ADR 0012).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reserve_max_total_ms: Option<Millis>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +135,17 @@ pub struct Claim {
     /// it happened. Ordering also checks the clock, so it never lags.
     #[serde(default)]
     pub aged: bool,
+    /// Set while the owner holds the key as an offline reservation (ADR 0012): no heartbeat is needed, the
+    /// lease deadline is the reservation's end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reservation: Option<Reservation>,
+}
+
+/// What makes an owner a reservation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reservation {
+    /// When the first reservation was granted; the per-prefix total limit counts from here.
+    pub first_at: Millis,
 }
 
 /// One waiter as reported to people: where it is in the projected promotion
@@ -281,6 +296,13 @@ pub struct Config {
     /// Intents that make a new `acquire` fail with `intent_refused` while a claim that declared one owns the key or
     /// waits for it. Empty = off. A prefix policy can replace it.
     pub refuse_behind: Vec<String>,
+    /// Longest single reservation or extension a client may ask for; a longer request is clamped to it.
+    pub reserve_max_ms: Millis,
+    /// Longest total time of one reservation, from its first grant, extensions included. A prefix policy can replace it.
+    pub reserve_max_total_ms: Millis,
+    /// A command arriving this long after the previous one counts as the end of an outage: reservations are moved
+    /// later by the gap, so they do not run down while nobody serves. 0 turns it off (the manual test clock).
+    pub resume_gap_ms: Millis,
 }
 
 impl Default for Config {
@@ -300,6 +322,9 @@ impl Default for Config {
             max_records: 10_000_000,
             max_outcomes: 10_000_000,
             refuse_behind: Vec::new(),
+            reserve_max_ms: 12 * 3_600_000,
+            reserve_max_total_ms: 7 * 24 * 3_600_000,
+            resume_gap_ms: 30_000,
         }
     }
 }
@@ -372,6 +397,21 @@ pub enum Command {
         #[serde(default)]
         fields: Vec<String>,
     },
+    /// Turn the owner's lease into an offline reservation for `duration_ms` (clamped to the server cap and to the
+    /// total limit). No heartbeat is needed while it lasts. Asking again on a reservation extends it.
+    Reserve {
+        key: String,
+        token: Token,
+        duration_ms: Millis,
+    },
+    /// Move the end of an existing reservation later (never earlier), up to the total limit.
+    Extend {
+        key: String,
+        token: Token,
+        duration_ms: Millis,
+    },
+    /// End the reservation on `key` whoever holds it. Who may do this is decided by the caller, not here.
+    Break { key: String },
     /// Expire lapsed leases and old outcomes.
     Tick,
 }
@@ -418,6 +458,10 @@ pub enum ErrorCode {
     LimitExceeded,
     /// An owner or waiter ahead declared an intent the server refuses to queue behind (for example `delete`).
     IntentRefused,
+    /// The owner is not a reservation (nothing to extend or break).
+    NotReserved,
+    /// The owner is an offline reservation, which cannot be delegated (hand-over is by release).
+    Reserved,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -429,6 +473,8 @@ pub enum EndReason {
     Expired,
     /// Granted but never acknowledged; skipped.
     NotAcked,
+    /// An administrator ended a reservation.
+    Broken,
 }
 
 /// Something subscribers of a key should hear about. Every event carries a
@@ -487,6 +533,14 @@ pub enum Event {
         to: Urgency,
         actor: Actor,
     },
+    /// `token` holds `key` as an offline reservation until `expires_at`; `first_at` is when it began.
+    Reserved {
+        seq: u64,
+        key: String,
+        token: Token,
+        expires_at: Millis,
+        first_at: Millis,
+    },
     ViewerJoined {
         seq: u64,
         key: String,
@@ -510,6 +564,7 @@ impl Event {
             | Event::Changed { key, .. }
             | Event::QueueChanged { key, .. }
             | Event::Reprioritized { key, .. }
+            | Event::Reserved { key, .. }
             | Event::ViewerJoined { key, .. }
             | Event::ViewerLeft { key, .. } => key,
         }
@@ -523,6 +578,7 @@ impl Event {
             | Event::Changed { seq, .. }
             | Event::QueueChanged { seq, .. }
             | Event::Reprioritized { seq, .. }
+            | Event::Reserved { seq, .. }
             | Event::ViewerJoined { seq, .. }
             | Event::ViewerLeft { seq, .. } => *seq,
         }
@@ -536,6 +592,7 @@ impl Event {
             | Event::Changed { seq, .. }
             | Event::QueueChanged { seq, .. }
             | Event::Reprioritized { seq, .. }
+            | Event::Reserved { seq, .. }
             | Event::ViewerJoined { seq, .. }
             | Event::ViewerLeft { seq, .. } => seq,
         }
@@ -592,6 +649,10 @@ pub struct Engine {
     /// When the cleanup passes of `tick` last ran; see `sweep_due`. Derived, never saved.
     #[serde(skip)]
     last_sweep: Millis,
+    /// The latest time any command carried. A command that arrives more than `config.resume_gap_ms` later means nobody
+    /// was serving in between (a full outage, a restart); see `resume`. Saved, so a restart can see the gap.
+    #[serde(default)]
+    clock: Millis,
 }
 
 /// The cleanup passes of a tick (aging notices, idle records, old outcomes, old streams) walk every record. Below
@@ -717,6 +778,11 @@ impl Engine {
 
     pub fn apply(&mut self, cmd: Command, now: Millis) -> (Reply, Vec<Event>) {
         let mut ev = Vec::new();
+        let gap = now.saturating_sub(self.clock);
+        if self.clock > 0 && self.config.resume_gap_ms > 0 && gap > self.config.resume_gap_ms {
+            self.resume(gap);
+        }
+        self.clock = self.clock.max(now);
         let cmd_is_tick = matches!(cmd, Command::Tick);
         let sweep = cmd_is_tick && self.sweep_due(now);
         let reply = match cmd {
@@ -756,6 +822,17 @@ impl Engine {
             } => self.release(key, token, change, idempotency_key, now, &mut ev),
             Command::Leave { key, token } => self.leave(&key, token, now, &mut ev),
             Command::Delegate { key, token, to } => self.delegate(&key, token, to, now, &mut ev),
+            Command::Reserve {
+                key,
+                token,
+                duration_ms,
+            } => self.reserve(&key, token, duration_ms, false, now, &mut ev),
+            Command::Extend {
+                key,
+                token,
+                duration_ms,
+            } => self.reserve(&key, token, duration_ms, true, now, &mut ev),
+            Command::Break { key } => self.break_reservation(&key, now, &mut ev),
             Command::Tick => {
                 self.tick(now, sweep, &mut ev);
                 Reply::Ok
@@ -777,6 +854,32 @@ impl Engine {
             self.purge_streams(now);
         }
         (reply, ev)
+    }
+
+    /// Nobody served for `gap` ms. A reservation is for work done away from the service, so its time stops while the
+    /// service is down: move every reservation's end (and its start, for the total limit) later by the gap. Leases are
+    /// not moved; they lapse as always.
+    fn resume(&mut self, gap: Millis) {
+        let keys: Vec<String> = self
+            .records
+            .iter()
+            .filter(|(_, r)| r.owner.as_ref().is_some_and(|o| o.reservation.is_some()))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in keys {
+            let rec = self
+                .records
+                .get_mut(&k)
+                .map(Arc::make_mut)
+                .expect("listed above");
+            if let Some(o) = rec.owner.as_mut() {
+                o.expires_at = o.expires_at.saturating_add(gap);
+                if let Some(r) = o.reservation.as_mut() {
+                    r.first_at = r.first_at.saturating_add(gap);
+                }
+            }
+        }
+        self.next_due = 0;
     }
 
     fn sweep_due(&mut self, now: Millis) -> bool {
@@ -892,7 +995,9 @@ impl Engine {
         // Retried acquire by an actor already holding or waiting: same answer.
         if let Some(o) = rec.owner.as_mut().filter(|o| o.actor.id == actor.id) {
             o.acked = true;
-            o.expires_at = now.saturating_add(o.window_ms);
+            if o.reservation.is_none() {
+                o.expires_at = now.saturating_add(o.window_ms);
+            }
             return Reply::Owner {
                 token: o.token,
                 expires_at: o.expires_at,
@@ -920,6 +1025,7 @@ impl Engine {
             intent,
             urgency,
             aged: false,
+            reservation: None,
         };
         let doomed = |c: &Claim| {
             c.intent
@@ -1120,7 +1226,10 @@ impl Engine {
         };
         if let Some(o) = rec.owner.as_mut().filter(|o| o.token == token) {
             o.acked = true;
-            o.expires_at = now.saturating_add(o.window_ms);
+            // A reservation ends when it was set to end; a heartbeat never shortens it.
+            if o.reservation.is_none() {
+                o.expires_at = now.saturating_add(o.window_ms);
+            }
             return Reply::Owner {
                 token,
                 expires_at: o.expires_at,
@@ -1230,6 +1339,99 @@ impl Engine {
         }
     }
 
+    /// The longest total reservation on `key`: its longest matching prefix policy when that sets one, else the global value.
+    fn reserve_total(&self, key: &str) -> Millis {
+        self.policies
+            .iter()
+            .filter(|(prefix, p)| {
+                key.starts_with(prefix.as_str()) && p.reserve_max_total_ms.is_some()
+            })
+            .max_by_key(|(prefix, _)| prefix.len())
+            .and_then(|(_, p)| p.reserve_max_total_ms)
+            .unwrap_or(self.config.reserve_max_total_ms)
+    }
+
+    /// `Reserve` (make the owner's lease an offline reservation) and `Extend` (move an existing one later).
+    fn reserve(
+        &mut self,
+        key: &str,
+        token: Token,
+        duration_ms: Millis,
+        extend: bool,
+        now: Millis,
+        ev: &mut Vec<Event>,
+    ) -> Reply {
+        if duration_ms == 0 {
+            return Reply::Error {
+                code: ErrorCode::InvalidWindow,
+            };
+        }
+        let total = self.reserve_total(key);
+        let cap = self.config.reserve_max_ms;
+        let Some(rec) = self.records.get_mut(key).map(Arc::make_mut) else {
+            return Reply::Error {
+                code: ErrorCode::UnknownToken,
+            };
+        };
+        let Some(o) = rec.owner.as_mut().filter(|o| o.token == token) else {
+            let known = rec.actor_of(token).is_some();
+            return Reply::Error {
+                code: if known {
+                    ErrorCode::NotOwner
+                } else {
+                    ErrorCode::UnknownToken
+                },
+            };
+        };
+        if extend && o.reservation.is_none() {
+            return Reply::Error {
+                code: ErrorCode::NotReserved,
+            };
+        }
+        let first_at = o.reservation.as_ref().map_or(now, |r| r.first_at);
+        let end = now
+            .saturating_add(duration_ms.min(cap))
+            .min(first_at.saturating_add(total))
+            .max(o.expires_at);
+        if end <= now {
+            return Reply::Error {
+                code: ErrorCode::LimitExceeded,
+            };
+        }
+        o.acked = true;
+        o.expires_at = end;
+        o.reservation = Some(Reservation { first_at });
+        ev.push(Event::Reserved {
+            seq: 0,
+            key: key.to_owned(),
+            token,
+            expires_at: end,
+            first_at,
+        });
+        Reply::Owner {
+            token,
+            expires_at: end,
+        }
+    }
+
+    fn break_reservation(&mut self, key: &str, now: Millis, ev: &mut Vec<Event>) -> Reply {
+        let token = match self.records.get(key).and_then(|r| r.owner.as_ref()) {
+            None => {
+                return Reply::Error {
+                    code: ErrorCode::UnknownToken,
+                }
+            }
+            Some(o) if o.reservation.is_none() => {
+                return Reply::Error {
+                    code: ErrorCode::NotReserved,
+                }
+            }
+            Some(o) => o.token,
+        };
+        self.end(key, token, EndReason::Broken, now, ev);
+        Reply::Ok
+    }
+
     fn delegate(
         &mut self,
         key: &str,
@@ -1247,6 +1449,11 @@ impl Engine {
         if rec.owner.as_ref().is_none_or(|o| o.token != token) {
             return Reply::Error {
                 code: ErrorCode::NotOwner,
+            };
+        }
+        if rec.owner.as_ref().is_some_and(|o| o.reservation.is_some()) {
+            return Reply::Error {
+                code: ErrorCode::Reserved,
             };
         }
         if rec.suspended.is_some() {

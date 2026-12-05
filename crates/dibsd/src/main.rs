@@ -230,6 +230,8 @@ fn parse_opts() -> Result<Opts, String> {
             "--max-requests-per-sec" => o.limits.max_requests_per_sec = num(val()?)?,
             "--request-burst" => o.limits.request_burst = num(val()?)?,
             "--max-window-ms" => o.config.max_window_ms = num(val()?)?,
+            "--reserve-max-ms" => o.config.reserve_max_ms = num(val()?)?,
+            "--reserve-max-total-ms" => o.config.reserve_max_total_ms = num(val()?)?,
             "--event-queue-max" => o.config.event_queue_max = num(val()?)? as usize,
             "--change-log-len" => o.config.change_log_len = num(val()?)? as usize,
             "--change-log-ttl-ms" => o.config.change_log_ttl_ms = num(val()?)?,
@@ -237,7 +239,7 @@ fn parse_opts() -> Result<Opts, String> {
                 println!(
                     "dibsd [--dev [--manual-clock]] [--listen ADDR] [--data DIR] [--tick-ms N] [--snapshot-ms N]\n      \
                      [--cutin-cap-ms N] [--outcome-ttl-ms N] [--max-queue N] [--event-queue-max N]\n      \
-                     [--tls-cert FILE --tls-key FILE [--tls-client-ca FILE]] [--tls-reload-secs N] [--auth-file FILE] [--peer-secret-file FILE] [--peer-tls-cert FILE --peer-tls-key FILE --peer-tls-ca FILE] [--max-window-ms N] [--max-line-bytes N] [--max-status-keys N] [--max-subscriptions N] [--max-outbound-bytes N] [--idle-timeout-ms N] [--first-request-timeout-ms N] [--max-key-bytes N] [--max-list-entries N] [--max-viewers N] [--max-records N] [--max-outcomes N] [--refuse-behind INTENT,...] [--max-connections N] [--max-connections-per-ip N] [--max-requests-per-sec N] [--request-burst N]\n      \
+                     [--tls-cert FILE --tls-key FILE [--tls-client-ca FILE]] [--tls-reload-secs N] [--auth-file FILE] [--peer-secret-file FILE] [--peer-tls-cert FILE --peer-tls-key FILE --peer-tls-ca FILE] [--max-window-ms N] [--reserve-max-ms N] [--reserve-max-total-ms N] [--max-line-bytes N] [--max-status-keys N] [--max-subscriptions N] [--max-outbound-bytes N] [--idle-timeout-ms N] [--first-request-timeout-ms N] [--max-key-bytes N] [--max-list-entries N] [--max-viewers N] [--max-records N] [--max-outcomes N] [--refuse-behind INTENT,...] [--max-connections N] [--max-connections-per-ip N] [--max-requests-per-sec N] [--request-burst N]\n      \
                      [--change-log-len N] [--change-log-ttl-ms N]\n      \
                      [--age-to-high-ms N] [--policy FILE] [--admin-listen ADDR] [--audit-log FILE|-]\n      \
                      [--node-id N --peers ID=PEER@CLIENT,... --data DIR [--no-flush]]"
@@ -262,6 +264,9 @@ fn parse_opts() -> Result<Opts, String> {
     }
     if o.manual_clock && !o.dev {
         return Err("--manual-clock is only allowed together with --dev".into());
+    }
+    if o.manual_clock {
+        o.config.resume_gap_ms = 0; // the test clock jumps by design
     }
     if let Some(me) = o.node_id {
         if o.dev {
@@ -507,6 +512,9 @@ struct Hub {
     /// `Some(t)` in `--manual-clock` mode: the server time, moved only by `advance`.
     manual: Option<Millis>,
     dirty: bool,
+    /// Whether state survives a restart (`--data` or a cluster), or the server is `--dev` and throwaway by intent, so
+    /// tests can use reservations. Reservations need it.
+    durable: bool,
     next_conn: ConnId,
     conns: HashMap<ConnId, Outbox>,
     /// Wakes a connection's reader so the server can close it.
@@ -823,6 +831,22 @@ impl Hub {
         if let Some(k) = keys.into_iter().find(|k| !who.may_use_key(k)) {
             return deny("forbidden", format!("`{}` may not use key `{k}`", who.name));
         }
+        // Offline reservations are an extra power, given per secret (ADR 0012).
+        if matches!(op, "reserve" | "extend") && !who.reserve {
+            return deny(
+                "forbidden",
+                format!(
+                    "`{}` has no `+reserve` capability in the auth file",
+                    who.name
+                ),
+            );
+        }
+        if op == "break" && !who.break_ {
+            return deny(
+                "forbidden",
+                format!("`{}` has no `+break` capability in the auth file", who.name),
+            );
+        }
         // `set_policy` names a range of keys by `prefix`, not by `key`, so it needs the same scoping: every key under
         // the prefix must be one the client may use. A missing prefix falls through to the parse error.
         if op == "set_policy" {
@@ -838,7 +862,10 @@ impl Hub {
         // A token belongs to the actor it was issued to. Tokens are small sequential numbers, so without this a client
         // could renew, release or hand over another client's claim on a key it may use. A token that is not on the
         // key (ended, or never issued) goes through: the engine answers it as it would anyway.
-        if matches!(op, "renew" | "release" | "leave" | "delegate") {
+        if matches!(
+            op,
+            "renew" | "release" | "leave" | "delegate" | "reserve" | "extend"
+        ) {
             let key = req.get("key").and_then(Value::as_str);
             let token = req.get("token").and_then(Value::as_u64);
             if let (Some(key), Some(token)) = (key, token) {
@@ -871,6 +898,10 @@ impl Hub {
         let key = req.get("key").and_then(Value::as_str).map(str::to_owned);
         if let Some(refusal) = self.check_auth(conn, &req, &id, op) {
             return refusal;
+        }
+        if matches!(op, "reserve" | "extend") && !self.durable {
+            return json!({"id": id, "result": "error", "code": "bad_request",
+                "message": "a reservation must survive a restart: start dibsd with --data (or as a cluster node; --dev is for tests)"});
         }
         if matches!(op, "watch" | "acquire" | "observe") {
             if let Some(k) = &key {
@@ -1569,6 +1600,7 @@ async fn main() {
             limits: opts.limits,
             auth: opts.auth.clone(),
             boot: now_ms(),
+            durable: true,
             audit: open_audit(&opts, None),
             ..Default::default()
         }));
@@ -1604,6 +1636,7 @@ dibsd: restore the snapshot or delete it to start empty (tokens then restart at 
         auth: opts.auth.clone(),
         audit: open_audit(&opts, Some(&engine)),
         engine,
+        durable: opts.data.is_some() || opts.dev,
         manual: opts.manual_clock.then_some(0),
         ..Default::default()
     }));

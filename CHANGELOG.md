@@ -3,6 +3,22 @@
 Versions are git tags. Until 1.0 the wire protocol (`docs/protocol.md`) and the SDK APIs may still change; every change
 to the protocol is listed here.
 
+## 0.3.0 (2026-12-05)
+
+Offline reservations ([ADR 0012](docs/decisions/0012-offline-reservations.md)). Opt-in: nothing changes for a caller that
+never reserves, and the one-line guards are untouched.
+
+- Protocol additions (see `docs/protocol.md`): the ops `reserve`, `extend` and `break`; the `reserved` event; the end
+  reason `broken`; the error codes `not_reserved` and `reserved`; `reserve_max_total_ms` in `set_policy`; reservation and
+  time left in `status`, `queue` and `observe`. Nothing was removed.
+- `dibsd`: auth-file capabilities `+reserve` and `+break`; limits `reserve_max_ms` (12 h per grant) and
+  `reserve_max_total_ms` (7 days from the first grant). Reservations are replicated and saved; `reserve` and `extend`
+  are refused without `--data`, `--dev` or a cluster. Time stops while nobody serves.
+- CLI: `dibs reserve`, `dibs extend`, `dibs break`.
+- All four SDKs: `lease.reserve`, `extend`, `release` from a stored token, `break`, `reservation`, and `setPolicy`
+  with a total limit. The optional exposed HTTP API serves them too (`break` is not exposed).
+- A reservation cannot be delegated.
+
 ## 0.2.1 (2026-12-04)
 
 Packaging only: no change to the server, the protocol or any SDK behaviour.

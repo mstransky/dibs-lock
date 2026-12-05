@@ -1,14 +1,14 @@
 ---
 type: decision
 title: Offline reservations: a capped, extendable check-out that waiters can see
-description: Proposed. A separate kind of hold for work done offline. It is replicated and saved like any write, has a server cap, a per-prefix total limit and visible remaining time, and never replaces the caller's version check.
+description: Accepted. A separate kind of hold for work done offline. It is replicated and saved like any write, has a server cap, a per-prefix total limit and visible remaining time, and never replaces the caller's version check.
 timestamp: 2026-12-05
 ---
 
 # 0012 — Offline reservations
 
 ## Status
-Proposed. Nothing is built. Adds a second kind of hold next to the lease; does not change [0003](0003-report-not-gatekeep.md)
+Accepted and built in 0.3. Adds a second kind of hold next to the lease; does not change [0003](0003-report-not-gatekeep.md)
 or [0011](0011-no-advisory-level.md). Touches [0002](0002-in-memory-state-raft-ha.md) (time after a full outage).
 
 ## Context
@@ -59,6 +59,8 @@ a lease, and it is shown differently.
   `docs/protocol.md` changes in the same commit as the code.
 - The core stays pure (0001): remaining time is stored as a duration and decreases only on leader ticks.
 - Every SDK gets the three calls, and `integrate.md` replaces "offline work is not supported" with this.
-- Open: whether a reservation may be taken over by the same actor on another device, and whether a human may reserve
-  for an agent. Decide when it is built.
+- Decided when built: the same actor may extend or release from another device (the token plus the actor id on the record
+  is the proof; the exposed HTTP API checks both). A reservation cannot be delegated (`reserved`), so a human cannot hand
+  one to an agent; the agent reserves with its own secret and `+reserve`.
+- `break` is not served over the exposed HTTP API; it is an administrator call (CLI or SDK).
 - Needs tests in `src/tests.rs` for the cap, the total limit, a restart and the queue view, and a `dibs-bench` run.

@@ -36,12 +36,23 @@ from contextlib import asynccontextmanager
 from typing import Any, Callable, Iterable, NamedTuple, Optional
 
 __all__ = [
-    "Client", "Lease", "Actor", "connect", "hold", "ahold", "held", "status", "queue", "reprioritize", "set_policy", "default_client",
+    "Client", "Lease", "Actor", "Reservation", "connect", "hold", "ahold", "held", "status", "queue", "reprioritize", "set_policy", "default_client",
+    "reserve", "extend", "break_", "reservation", "release",
     "DibsError", "DibsUnavailable", "DibsBusy", "DibsWaitTimeout", "DibsCancelled", "DibsProtocolError", "DibsLeaseLost", "DibsConflict", "retry_conflicts",
     "Observation", "observe", "Poll", "fingerprint",
 ]
 
 KINDS = ("human", "assisted", "autonomous", "code")
+
+
+class Reservation(NamedTuple):
+    """A key held for offline work: no heartbeat, ends at ``expires_at`` (server epoch milliseconds) unless extended.
+    Keep ``key`` and ``token`` (for example next to the draft): they are all you need to come back."""
+    key: str
+    token: int
+    expires_at: int
+    first_at: Optional[int] = None
+    remaining: Optional[float] = None   # seconds left, when known (``Client.reservation``)
 
 
 class Poll(NamedTuple):
@@ -267,6 +278,12 @@ class _Conn:
             pass
 
 
+def _ms(seconds: float) -> int:
+    if seconds <= 0:
+        raise ValueError("duration is in seconds and must be positive")
+    return max(1, int(round(seconds * 1000)))
+
+
 def _actor(r: dict) -> Optional[Actor]:
     return Actor(r.get("id", ""), r.get("kind", "human"), r.get("principal")) if isinstance(r, dict) else None
 
@@ -298,6 +315,18 @@ class Lease:
         """Hand the key to a specific waiter (``token`` from ``Client.queue(key)``) until it releases; then it returns
         to you. Keep this lease open: it renews as usual while the delegate works. A delegate cannot delegate again."""
         self._client.delegate(self.key, self.token, to_token)
+
+    def reserve(self, duration: float) -> Reservation:
+        """Keep this key for ``duration`` seconds of offline work and stop the heartbeat. Dibs holds it with no
+        renewals (capped by the server, ``reserve_max_ms``, and by the total limit); others queue behind it. Store the
+        returned ``key`` and ``token``; come back with :meth:`Client.extend` and finish with :meth:`Client.release`.
+        After this the lease no longer renews or releases: leaving a ``with`` block keeps the reservation. The save
+        still needs your own version check. Needs the ``+reserve`` capability when the server uses an auth file."""
+        res = self._client.reserve(self.key, self.token, duration)
+        self._stop.set()
+        self._released = True   # the reservation outlives this object
+        self._client._leases.pop(self.token, None)
+        return res
 
     def report(self, version: Any, fields: Iterable[str] = ()) -> None:
         """Say which version (and fields) you committed; sent with the release."""
@@ -667,14 +696,53 @@ class Client:
         return self._request({"op": "status", "key": key}).get("record")
 
     def set_policy(self, prefix: str, cutin_cap_ms: "int | None" = None, age_to_high_ms: "int | None" = None,
-                   remove: bool = False) -> None:
+                   remove: bool = False, reserve_max_total_ms: "int | None" = None) -> None:
         """Override the cut-in cap and the aging time for every key under ``prefix`` (the longest matching prefix wins;
         fields you leave out use the server value; ``age_to_high_ms=0`` switches aging off). ``remove=True`` removes
         the override. An operator action: in your app, check who may call it."""
         req: dict = {"op": "set_policy", "prefix": prefix}
         if not remove:
-            req["policy"] = {k: v for k, v in (("cutin_cap_ms", cutin_cap_ms), ("age_to_high_ms", age_to_high_ms)) if v is not None}
+            req["policy"] = {k: v for k, v in (("cutin_cap_ms", cutin_cap_ms), ("age_to_high_ms", age_to_high_ms), ("reserve_max_total_ms", reserve_max_total_ms)) if v is not None}
         self._request(req)
+
+    def reserve(self, key: str, token: int, duration: float) -> Reservation:
+        """Make the lease ``token`` on ``key`` an offline reservation of ``duration`` seconds (see :meth:`Lease.reserve`)."""
+        return self._reservation(key, self._request({"op": "reserve", "key": key, "token": token, "duration_ms": _ms(duration)}))
+
+    def extend(self, key: str, token: int, duration: float) -> Reservation:
+        """Move the end of a reservation to ``duration`` seconds from now. It never moves earlier, and it is cut at the
+        total limit (``DibsProtocolError`` code ``limit_exceeded`` when that is used up). Call it when you come back.
+        Only the actor the token was issued to may use it, from any device."""
+        return self._reservation(key, self._request({"op": "extend", "key": key, "token": token, "duration_ms": _ms(duration)}))
+
+    def release(self, key: str, token: int, version: Any = None, fields: Iterable[str] = ()) -> None:
+        """Give the key back from a stored ``key`` and ``token`` (a reservation you come back to). Pass the version you
+        saved so watchers see it."""
+        req: dict = {"op": "release", "key": key, "token": token}
+        if version is not None:
+            req["change"] = {"version": str(version), "fields": list(fields)}
+        self._request(req)
+
+    def break_(self, key: str) -> None:
+        """End the offline reservation on ``key`` whoever holds it (the next waiter goes ahead). An administrator action:
+        needs the ``+break`` capability; ``DibsProtocolError`` code ``not_reserved`` when the holder has a plain lease."""
+        self._request({"op": "break", "key": key})
+
+    def reservation(self, key: str) -> Optional[Reservation]:
+        """The offline reservation on ``key`` (with the time left), or ``None`` when it is free or held by a plain lease.
+        Use it to tell a waiter "reserved for offline editing, N minutes left"."""
+        rec = self.status(key)
+        o = (rec or {}).get("owner") or {}
+        r = o.get("reservation")
+        if not isinstance(r, dict):
+            return None
+        now = self._request({"op": "ping"}).get("now")
+        left = max(o["expires_at"] - now, 0) / 1000 if now is not None and o.get("expires_at") is not None else None
+        return Reservation(key, o["token"], o.get("expires_at", 0), r.get("first_at"), left)
+
+    @staticmethod
+    def _reservation(key: str, reply: dict) -> Reservation:
+        return Reservation(key, reply["token"], reply["expires_at"])
 
     def delegate(self, key: str, token: int, to: int) -> None:
         """Hand the key you hold (``token``) to the waiter ``to`` until it releases. Prefer ``lease.delegate(to)``."""
@@ -771,6 +839,26 @@ def reprioritize(key: str, token: int, urgency: str, by: "Actor | str | None" = 
 
 def set_policy(prefix: str, **kw) -> None:
     return default_client().set_policy(prefix, **kw)
+
+
+def reserve(key: str, token: int, duration: float) -> Reservation:
+    return default_client().reserve(key, token, duration)
+
+
+def extend(key: str, token: int, duration: float) -> Reservation:
+    return default_client().extend(key, token, duration)
+
+
+def release(key: str, token: int, version: Any = None, fields: Iterable[str] = ()) -> None:
+    return default_client().release(key, token, version, fields)
+
+
+def break_(key: str) -> None:
+    return default_client().break_(key)
+
+
+def reservation(key: str) -> Optional[Reservation]:
+    return default_client().reservation(key)
 
 
 @asynccontextmanager

@@ -79,6 +79,13 @@ fingerprint is the same text in every SDK: `o<owner token>|s<delegator token>|q<
 (`-` for none), without the lease clocks, so a renewal is not a change. It returns `changed` (key to record, or null
 when the key went idle) and `state` (key to fingerprint, idle keys left out) to pass back as `last`. No server support.
 
+**Offline reservations** (ADR 0012). `lease.reserve(duration)` turns a held lease into a reservation and stops that lease's
+heartbeat and release (closing it keeps the reservation); it returns `{key, token, expiresAt}`. The caller stores `key` and
+`token`, and later calls `extend(key, token, duration)` and `release(key, token)` from any device of the same actor. `break` is
+an administrator call. `reservation(key)` returns the reservation with `firstAt` and the time left (`remaining`, from the
+server clock), or nothing when the key is free or held by a plain lease. A duration of zero or less is refused before it is
+sent. `setPolicy` takes `reserveMaxTotal`. Over HTTP they are part of the exposed API (below), so they exist only when it is switched on. `break` is deliberately not served over HTTP: it is an administrator action, so use the CLI or the SDK call.
+
 `retryConflicts(fn, attempts, baseMs, capMs)` handles the caller's
 version-check failures. It uses full-jitter backoff and checks `outcome()`
 before retrying a write whose ack was lost.
@@ -105,6 +112,11 @@ resuming an observation, the secret on every connection).
 | `reprioritize` | `reprioritize` | `reprioritize` | `reprioritize` | `ReprioritizeAsync` |
 | `set_policy` | `setPolicy` | `set_policy` | `setPolicy` | `SetPolicyAsync` |
 | `delegate` | `lease.delegate` | `lease.delegate` | `lease.delegate` | `lease.DelegateAsync` |
+| `reserve` | `lease.reserve` | `lease.reserve` | `lease.reserve` | `lease.ReserveAsync` |
+| `extend` | `extend` | `extend` | `extend` | `ExtendAsync` |
+| `release` from a stored token | `release(key, token)` | `release(key, token)` | `release(key, token)` | `ReleaseAsync(key, token)` |
+| `break` | `break` | `break_` | `breakReservation` | `BreakAsync` |
+| `status` (the reservation and time left) | `reservation` | `reservation` | `reservation` | `ReservationAsync` |
 | `outcome` | `outcome` | `outcome` | `outcome` | `OutcomeAsync` |
 | `ping` | `ping` | `ping` | `ping` | `PingAsync` |
 | `advance` (test server only) | `advanceClock` | `advance_clock` | `advanceClock` | `AdvanceClockAsync` |
@@ -128,12 +140,16 @@ Dibs. Setting `dibs.expose` (or the SDK's equivalent) to `off` (default), `read`
 | read | `POST /poll` `{keys, last}` | `{changed, state}` |
 | read | `GET /observe?key=&fields=` | the subscription, as server-sent events (below) |
 | all | `POST /hold` `{key, queue?, window_ms?, wait_timeout_ms?, urgency?, short_work?, intent?}` | `{lease, token, idempotency_key}` |
-| all | `POST /leases/{id}/heartbeat` | `{ok, lost, reason}` |
+| all | `POST /leases/{id}/heartbeat` | `{ok, lost, reason}` (a heartbeat is one protocol `renew`) |
 | all | `POST /leases/{id}/report` `{version, fields}` | sent with the release |
 | all | `POST /leases/{id}/delegate` `{to}` | |
+| all | `POST /leases/{id}/reserve` `{duration_ms}` | `{key, token, expires_at}`; the lease is gone from the adapter, the reservation stays on Dibs |
+| read | `GET /reservation?key=` | `{reservation: {key, token, expires_at, first_at, remaining_ms} \| null}` |
+| all | `POST /reservations/extend` `{key, token, duration_ms}` | `{key, token, expires_at}` |
+| all | `POST /reservations/release` `{key, token, version?, fields?}` | `{released}` |
 | all | `DELETE /leases/{id}` | release |
 | all | `POST /reprioritize` `{key, token, urgency}` | |
-| all | `PUT /policy` `{prefix, cutin_cap_ms?, age_to_high_ms?}`, `DELETE /policy?prefix=` | |
+| all | `PUT /policy` `{prefix, cutin_cap_ms?, age_to_high_ms?, reserve_max_total_ms?}`, `DELETE /policy?prefix=` | |
 
 A lease taken over HTTP lives in the adapter; the adapter renews it with Dibs, and releases it when the caller stops
 sending heartbeats for `leaseTtl` (default 30 s) or the lease is lost. Only the actor that took it may use it. The

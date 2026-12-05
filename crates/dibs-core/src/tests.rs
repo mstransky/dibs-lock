@@ -1502,6 +1502,7 @@ fn age_only(age: Millis) -> Option<Policy> {
         cutin_cap_ms: None,
         age_to_high_ms: Some(age),
         refuse_behind: None,
+        reserve_max_total_ms: None,
     })
 }
 
@@ -2152,4 +2153,425 @@ fn queue_changed_names_each_waiters_intent() {
         v,
         Event::QueueChanged { queue, .. } if queue.len() == 1 && queue[0].intent == del()
     )));
+}
+
+// ---- offline reservations (ADR 0012) ---------------------------------------------
+
+fn reserve_cmd(e: &mut Engine, t: Token, ms: Millis, now: Millis) -> (Reply, Vec<Event>) {
+    e.apply(
+        Command::Reserve {
+            key: K.into(),
+            token: t,
+            duration_ms: ms,
+        },
+        now,
+    )
+}
+
+fn extend_cmd(e: &mut Engine, t: Token, ms: Millis, now: Millis) -> Reply {
+    e.apply(
+        Command::Extend {
+            key: K.into(),
+            token: t,
+            duration_ms: ms,
+        },
+        now,
+    )
+    .0
+}
+
+fn reserving_engine() -> Engine {
+    Engine::new(Config {
+        reserve_max_ms: 10_000,
+        reserve_max_total_ms: 25_000,
+        ..Config::default()
+    })
+}
+
+fn expires(r: &Reply) -> Millis {
+    match r {
+        Reply::Owner { expires_at, .. } => *expires_at,
+        other => panic!("no expiry in {other:?}"),
+    }
+}
+
+#[test]
+fn a_reservation_outlives_the_lease_window_and_needs_no_heartbeat() {
+    let mut e = reserving_engine();
+    let t = token(&acquire(
+        &mut e,
+        "a",
+        ActorKind::Human,
+        WorkClass::Long,
+        1_000,
+        0,
+    ));
+    let (r, ev) = reserve_cmd(&mut e, t, 8_000, 100);
+    assert_eq!(expires(&r), 8_100);
+    assert!(ev.iter().any(|v| matches!(
+        v,
+        Event::Reserved {
+            first_at: 100,
+            expires_at: 8_100,
+            ..
+        }
+    )));
+    // The lease window (1 s) has long passed; the reservation holds.
+    e.apply(Command::Tick, 5_000);
+    assert_eq!(owner(&e), Some(t));
+    // A heartbeat never shortens it, and a retried acquire by the same actor does not either.
+    assert_eq!(expires(&renew(&mut e, t, 6_000)), 8_100);
+    let again = acquire(&mut e, "a", ActorKind::Human, WorkClass::Long, 1_000, 6_500);
+    assert_eq!(expires(&again), 8_100);
+    // After its end it lapses like a lease and the next waiter goes ahead.
+    let w = token(&acquire(
+        &mut e,
+        "b",
+        ActorKind::Human,
+        WorkClass::Long,
+        1_000,
+        7_000,
+    ));
+    e.apply(Command::Tick, 8_100);
+    assert_eq!(owner(&e), Some(w));
+}
+
+#[test]
+fn a_reservation_is_clamped_to_the_server_cap() {
+    let mut e = reserving_engine();
+    let t = token(&acquire(
+        &mut e,
+        "a",
+        ActorKind::Human,
+        WorkClass::Long,
+        1_000,
+        0,
+    ));
+    let (r, _) = reserve_cmd(&mut e, t, 1_000_000, 0);
+    assert_eq!(expires(&r), 10_000);
+}
+
+#[test]
+fn extend_moves_the_end_later_and_never_earlier() {
+    let mut e = reserving_engine();
+    let t = token(&acquire(
+        &mut e,
+        "a",
+        ActorKind::Human,
+        WorkClass::Long,
+        1_000,
+        0,
+    ));
+    reserve_cmd(&mut e, t, 10_000, 0);
+    // Reconnect at 4 s, ask for 10 s more: ends at 14 s.
+    assert_eq!(expires(&extend_cmd(&mut e, t, 10_000, 4_000)), 14_000);
+    // A shorter ask than what is left changes nothing.
+    assert_eq!(expires(&extend_cmd(&mut e, t, 1_000, 5_000)), 14_000);
+}
+
+#[test]
+fn the_total_limit_counts_from_the_first_grant() {
+    let mut e = reserving_engine();
+    let t = token(&acquire(
+        &mut e,
+        "a",
+        ActorKind::Human,
+        WorkClass::Long,
+        1_000,
+        0,
+    ));
+    reserve_cmd(&mut e, t, 10_000, 0);
+    assert_eq!(expires(&extend_cmd(&mut e, t, 10_000, 9_000)), 19_000);
+    // The total is 25 s from the first grant: the next extension stops there.
+    assert_eq!(expires(&extend_cmd(&mut e, t, 10_000, 18_000)), 25_000);
+    // At the limit there is nothing left to give.
+    assert_eq!(
+        extend_cmd(&mut e, t, 10_000, 25_000),
+        Reply::Error {
+            code: ErrorCode::LimitExceeded
+        }
+    );
+}
+
+#[test]
+fn a_prefix_policy_replaces_the_total_limit() {
+    let mut e = reserving_engine();
+    e.apply(
+        Command::SetPolicy {
+            prefix: "title/".into(),
+            policy: Some(Policy {
+                reserve_max_total_ms: Some(3_000),
+                ..Policy::default()
+            }),
+        },
+        0,
+    );
+    let t = token(&acquire(
+        &mut e,
+        "a",
+        ActorKind::Human,
+        WorkClass::Long,
+        1_000,
+        0,
+    ));
+    let (r, _) = reserve_cmd(&mut e, t, 10_000, 0);
+    assert_eq!(expires(&r), 3_000);
+}
+
+#[test]
+fn only_the_owner_can_reserve_and_a_zero_duration_is_refused() {
+    let mut e = reserving_engine();
+    let a = token(&acquire(
+        &mut e,
+        "a",
+        ActorKind::Human,
+        WorkClass::Long,
+        1_000,
+        0,
+    ));
+    let b = token(&acquire(
+        &mut e,
+        "b",
+        ActorKind::Human,
+        WorkClass::Long,
+        1_000,
+        1,
+    ));
+    assert_eq!(
+        reserve_cmd(&mut e, b, 1_000, 2).0,
+        Reply::Error {
+            code: ErrorCode::NotOwner
+        }
+    );
+    assert_eq!(
+        reserve_cmd(&mut e, 9_999, 1_000, 2).0,
+        Reply::Error {
+            code: ErrorCode::UnknownToken
+        }
+    );
+    assert_eq!(
+        reserve_cmd(&mut e, a, 0, 2).0,
+        Reply::Error {
+            code: ErrorCode::InvalidWindow
+        }
+    );
+    assert_eq!(
+        extend_cmd(&mut e, a, 1_000, 2),
+        Reply::Error {
+            code: ErrorCode::NotReserved
+        }
+    );
+}
+
+#[test]
+fn break_ends_a_reservation_and_promotes_the_next_waiter() {
+    let mut e = reserving_engine();
+    let a = token(&acquire(
+        &mut e,
+        "a",
+        ActorKind::Human,
+        WorkClass::Long,
+        1_000,
+        0,
+    ));
+    let b = token(&acquire(
+        &mut e,
+        "b",
+        ActorKind::Human,
+        WorkClass::Long,
+        1_000,
+        1,
+    ));
+    reserve_cmd(&mut e, a, 10_000, 2);
+    // The waiter sees the reservation in the record.
+    assert!(e
+        .status(K)
+        .unwrap()
+        .owner
+        .as_ref()
+        .unwrap()
+        .reservation
+        .is_some());
+    let (r, ev) = e.apply(Command::Break { key: K.into() }, 3);
+    assert_eq!(r, Reply::Ok);
+    assert!(ev.iter().any(|v| matches!(
+        v,
+        Event::Ended {
+            reason: EndReason::Broken,
+            ..
+        }
+    )));
+    assert_eq!(owner(&e), Some(b));
+    // A plain lease cannot be broken this way.
+    assert_eq!(
+        e.apply(Command::Break { key: K.into() }, 4).0,
+        Reply::Error {
+            code: ErrorCode::NotReserved
+        }
+    );
+}
+
+#[test]
+fn a_reservation_survives_a_snapshot_and_old_snapshots_still_load() {
+    let mut e = reserving_engine();
+    let a = token(&acquire(
+        &mut e,
+        "a",
+        ActorKind::Human,
+        WorkClass::Long,
+        1_000,
+        0,
+    ));
+    reserve_cmd(&mut e, a, 10_000, 0);
+    let json = serde_json::to_string(&e).unwrap();
+    let back: Engine = serde_json::from_str(&json).unwrap();
+    assert_eq!(e, back);
+    // A snapshot written before reservations has no `reservation` field and no new config fields.
+    let mut v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    fn strip(v: &mut serde_json::Value) {
+        match v {
+            serde_json::Value::Object(m) => {
+                m.remove("reservation");
+                m.remove("reserve_max_ms");
+                m.remove("reserve_max_total_ms");
+                m.values_mut().for_each(strip);
+            }
+            serde_json::Value::Array(a) => a.iter_mut().for_each(strip),
+            _ => {}
+        }
+    }
+    strip(&mut v);
+    let old: Engine = serde_json::from_value(v).unwrap();
+    assert!(old
+        .status(K)
+        .unwrap()
+        .owner
+        .as_ref()
+        .unwrap()
+        .reservation
+        .is_none());
+}
+
+#[test]
+fn reservation_time_stops_while_nobody_serves() {
+    let mut e = reserving_engine();
+    let t = token(&acquire(
+        &mut e,
+        "a",
+        ActorKind::Human,
+        WorkClass::Long,
+        1_000,
+        0,
+    ));
+    reserve_cmd(&mut e, t, 8_000, 0);
+    e.apply(Command::Tick, 1_000);
+    // Everything was down for 99 s (more than resume_gap_ms): the 7 s left are still 7 s left.
+    e.apply(Command::Tick, 100_000);
+    assert_eq!(owner(&e), Some(t));
+    let end = e.status(K).unwrap().owner.as_ref().unwrap().expires_at;
+    assert_eq!(end, 8_000 + 99_000);
+    e.apply(Command::Tick, end - 1);
+    assert_eq!(owner(&e), Some(t));
+    e.apply(Command::Tick, end);
+    assert_eq!(owner(&e), None);
+}
+
+#[test]
+fn a_short_gap_counts_and_a_plain_lease_is_not_moved() {
+    let mut e = reserving_engine();
+    let a = token(&acquire(
+        &mut e,
+        "a",
+        ActorKind::Human,
+        WorkClass::Long,
+        1_000,
+        0,
+    ));
+    reserve_cmd(&mut e, a, 8_000, 0);
+    e.apply(Command::Tick, 20_000); // 20 s: below resume_gap_ms, so the reservation has already lapsed
+    assert_eq!(owner(&e), None);
+    // A lease is never moved by a gap.
+    let b = token(&acquire(
+        &mut e,
+        "b",
+        ActorKind::Human,
+        WorkClass::Long,
+        1_000,
+        20_000,
+    ));
+    e.apply(Command::Tick, 100_000);
+    assert_eq!(owner(&e), None);
+    let _ = b;
+}
+
+#[test]
+fn the_gap_rule_survives_a_snapshot_and_can_be_turned_off() {
+    let mut e = reserving_engine();
+    let a = token(&acquire(
+        &mut e,
+        "a",
+        ActorKind::Human,
+        WorkClass::Long,
+        1_000,
+        0,
+    ));
+    reserve_cmd(&mut e, a, 8_000, 0);
+    e.apply(Command::Tick, 1_000);
+    // Save, "restart" two hours later, and load: the reservation still has what it had.
+    let mut back: Engine = serde_json::from_str(&serde_json::to_string(&e).unwrap()).unwrap();
+    back.apply(Command::Tick, 7_200_000);
+    assert_eq!(owner(&back), Some(a));
+    // Off (the manual test clock): time just passes.
+    let mut off = Engine::new(Config {
+        resume_gap_ms: 0,
+        ..reserving_engine().config
+    });
+    let t = token(&acquire(
+        &mut off,
+        "a",
+        ActorKind::Human,
+        WorkClass::Long,
+        1_000,
+        0,
+    ));
+    reserve_cmd(&mut off, t, 8_000, 0);
+    off.apply(Command::Tick, 100_000);
+    assert_eq!(owner(&off), None);
+}
+
+#[test]
+fn a_reservation_cannot_be_delegated() {
+    let mut e = reserving_engine();
+    let a = token(&acquire(
+        &mut e,
+        "a",
+        ActorKind::Human,
+        WorkClass::Long,
+        1_000,
+        0,
+    ));
+    let b = token(&acquire(
+        &mut e,
+        "b",
+        ActorKind::Autonomous,
+        WorkClass::Long,
+        1_000,
+        0,
+    ));
+    reserve_cmd(&mut e, a, 8_000, 0);
+    let (r, _) = e.apply(
+        Command::Delegate {
+            key: K.into(),
+            token: a,
+            to: b,
+        },
+        10,
+    );
+    assert!(matches!(
+        r,
+        Reply::Error {
+            code: ErrorCode::Reserved
+        }
+    ));
+    assert_eq!(owner(&e), Some(a));
 }

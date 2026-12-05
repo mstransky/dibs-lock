@@ -105,6 +105,21 @@ public sealed class Lease : IAsyncDisposable
     /// to you. Keep this lease open: it renews as usual while the delegate works. A delegate cannot delegate again.</summary>
     public Task DelegateAsync(long toToken, CancellationToken ct = default) => _client.DelegateAsync(Key, Token, toToken, ct);
 
+    /// <summary>Keep this key for <paramref name="duration"/> of offline work and stop the heartbeat. Dibs holds it with no renewals
+    /// (capped by the server's reserve_max_ms and the total limit); others queue behind it. Store the returned key and token; come
+    /// back with <c>ExtendAsync</c> and finish with <c>ReleaseAsync(key, token)</c>. After this the lease no longer renews or
+    /// releases: disposing it keeps the reservation. The save still needs your own version check. Needs the +reserve capability
+    /// when the server uses an auth file.</summary>
+    public async Task<DibsReservation> ReserveAsync(TimeSpan duration, CancellationToken ct = default)
+    {
+        var res = await _client.ReserveAsync(Key, Token, duration, ct);
+        Interlocked.Exchange(ref _disposed, 1); // the reservation outlives this object
+        _stop.Cancel();
+        try { await _loop; } catch { }
+        _client.ForgetLease(Token);
+        return res;
+    }
+
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;

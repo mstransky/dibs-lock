@@ -74,6 +74,27 @@ const tests: Record<string, () => Promise<void>> = {
     } finally { web.close(); await watcher.close(); await dibs.close(); await dibsd.stop(); }
   },
 
+  async "a reservation over http: reserve, see it, extend and release from another request"() {
+    const dibsd = await DibsTestServer.start();
+    const dibs = await dibsd.connect(alice);
+    const web = await serve(dibsApi(dibs, { expose: "all" }));
+    try {
+      const id = (await web.call("POST", "/dibs/hold", "alice", { key: "api/res" })).body.lease;
+      assert.equal((await web.call("POST", `/dibs/leases/${id}/reserve`, "alice", { duration_ms: 0 })).status, 400);
+      const r = await web.call("POST", `/dibs/leases/${id}/reserve`, "alice", { duration_ms: 3_600_000 });
+      assert.equal(r.status, 200);
+      assert.equal((await web.call("POST", `/dibs/leases/${id}/heartbeat`, "alice", {})).status, 404); // the lease is gone, the reservation is not
+      const seen = (await web.call("GET", "/dibs/reservation?key=api%2Fres", "bob")).body.reservation;
+      assert.equal(seen.token, r.body.token);
+      assert.ok(seen.remaining_ms > 0);
+      assert.equal((await web.call("POST", "/dibs/reservations/extend", "mallory", { key: "api/res", token: r.body.token, duration_ms: 1000 })).status, 403);
+      assert.equal((await web.call("POST", "/dibs/reservations/extend", "alice", { key: "api/res", token: r.body.token, duration_ms: 7_200_000 })).status, 200);
+      assert.equal((await web.call("POST", "/dibs/reservations/release", "alice", { key: "api/res", token: r.body.token, version: "9" })).status, 200);
+      assert.equal((await web.call("GET", "/dibs/reservation?key=api%2Fres", "bob")).body.reservation, null);
+      assert.equal((await web.call("POST", "/dibs/reservations/release", "alice", { key: "api/res", token: r.body.token })).status, 404);
+    } finally { web.close(); await dibs.close(); await dibsd.stop(); }
+  },
+
   async "a lease nobody heartbeats is released"() {
     const dibsd = await DibsTestServer.start();
     const dibs = await dibsd.connect(alice);

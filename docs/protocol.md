@@ -13,10 +13,13 @@ A reply is always written before the events it caused.
 | `acquire` | `key`, `actor{id,kind,principal?}`, `window_ms`, `class?` (`short`/`long`, default `long`), `urgency?` (`normal`/`high`, default `normal`), `intent?` (string[]), `wait?` (default `true`) | `owner{token,expires_at}` · `queued{token,position}` · `busy{owner,expires_in_ms,queue_depth}` (only with `wait:false`) · `error` |
 | `renew` | `key`, `token` | `owner{token,expires_at}` · `queued{token,position}` · `viewer{token,expires_at}` · `ok` (suspended delegator) · `error` |
 | `reprioritize` | `key`, `token` (a waiter), `urgency`, `actor{id,kind,principal?}` (who asks) | `ok` · `error` (`not_queued`) |
-| `set_policy` | `prefix`, `policy?` (`{cutin_cap_ms?, age_to_high_ms?, refuse_behind?}`; absent/`null` removes) | `ok` |
+| `set_policy` | `prefix`, `policy?` (`{cutin_cap_ms?, age_to_high_ms?, refuse_behind?, reserve_max_total_ms?}`; absent/`null` removes) | `ok` |
 | `release` | `key`, `token`, `change?{version,fields[]}`, `idempotency_key?` | `ok` |
 | `leave` | `key`, `token` | `ok` · `error` (also ends a viewer) |
 | `delegate` | `key`, `token` (owner), `to` (waiter token) | `ok` · `error` |
+| `reserve` | `key`, `token` (owner), `duration_ms` | `owner{token,expires_at}` · `error` (`invalid_window`, `limit_exceeded`, `not_owner`, `unknown_token`, or `bad_request` on a server without `--data`). Needs `+reserve` with `--auth-file`. See *Offline reservations* |
+| `extend` | `key`, `token` (owner), `duration_ms` | `owner{token,expires_at}` · `error` (`not_reserved`, and the `reserve` ones). Never moves the end earlier. Needs `+reserve` |
+| `break` | `key` | `ok` · `error` (`not_reserved`, `unknown_token`). Ends the reservation whoever holds it and promotes the next waiter. Needs `+break` |
 | `observe` | `key`, `actor{id,kind,principal?}`, `window_ms`, `fields?` (string[]) | `viewer{token,expires_at}` · `error` |
 | `status` | `key` | `status{record, queue}` (`record` is `null` if idle) |
 | `status_many` | `keys` (string[]) | `status_many{records}` (map key → record; idle keys omitted) |
@@ -26,6 +29,11 @@ A reply is always written before the events it caused.
 | `auth` | `token` | `ok{identity}` or `error{unauthorized}`. Only needed when the server runs with `--auth-file` (see [security.md](security.md)) |
 | `ping` | – | `ok{now}`; on a cluster node also `role` (`leader` only while it leads and a quorum acknowledged it within the last 1.5 s, else `follower`) and `leader` (client address or `null`) |
 | `advance` | `to` (ms) | `ok{now}` · `error` (`bad_request`); test-only, see below |
+
+**`renew` is the heartbeat.** There is no separate heartbeat op: a client keeps a lease by sending `renew{key, token}`
+before `expires_at` (the SDKs' heartbeat timers and `POST /dibs/leases/{id}/heartbeat` both send it). Each `renew` moves
+the end to now plus the window. Send it about every third of the window; an `error` (`not_owner`, `unknown_token`) or a
+`queued` reply means the claim is lost, so stop editing.
 
 `watch` subscribes the connection. With `since`, the server then writes every
 retained `changed` event of `key` with `seq > since`, oldest first, before any
@@ -105,6 +113,29 @@ and a deleter whose lease expires stops blocking at once. In a cluster, give eve
 Error codes: `invalid_window`, `queue_full`, `unknown_token`, `not_owner`,
 `not_queued`, `nested_delegation`, `limit_exceeded`, `intent_refused`, `bad_request`, the limit codes in
 "Limits" below; on a cluster also `not_leader` and `unavailable` (next section).
+
+## Offline reservations
+
+A lease needs a heartbeat. A reservation is a hold on the same key and the same queue for work done away from the
+service (a laptop on a train): it has **no heartbeat** and ends at a time the server fixed when it was granted.
+Design and reasons: [ADR 0012](decisions/0012-offline-reservations.md).
+
+- `reserve{key, token, duration_ms}` turns the owner's lease into a reservation. The end is `now + min(duration_ms,
+  reserve_max_ms)`, never past `first grant + reserve_max_total_ms`. Asking again, or `extend`, can only move the end
+  later; `renew` and a retried `acquire` never shorten it. When the total is used up the reply is `limit_exceeded`.
+- The reservation shows in `status` as `record.owner.reservation{first_at}`, with `expires_at` as its end. Waiters
+  queue behind it as behind any owner; the queue is not refused (`423` does not apply).
+- The holder `release`s as usual. `break` is for an administrator and ends it with the reason `broken`.
+- It is a replicated write and is saved with the other state, so it survives a restart. `dibsd` without `--data`
+  refuses `reserve` and `extend` (`bad_request`), except under `--dev` (a throwaway server for tests); a cluster
+  needs a quorum to grant one. `delegate` on a reservation answers `reserved`.
+- Its time runs only while the service does. If no command reaches the engine for more than 30 s (a restart, a full
+  outage), the end of every reservation moves later by that gap, so a long outage does not eat a reservation. Leases
+  are not moved.
+- The version check on save stays mandatory (ADR 0003): a reservation lets the holder come back, it does not make
+  their copy current.
+- CLI: `dibs reserve KEY TOKEN --duration-ms N`, `dibs extend KEY TOKEN --duration-ms N`, `dibs break KEY`; `dibs status`
+  shows "reserved for offline editing (no heartbeat), ends in N ms"; `dibs set-policy PREFIX --reserve-max-total-ms N`.
 
 ## Cluster
 
@@ -215,6 +246,7 @@ What one client can make the server hold or read, all set by flags:
 | `--max-line-bytes` | 1048576 | `error{line_too_long}`, then the connection is closed (the rest of the line is unread, so the stream cannot continue). The server never buffers more than the limit. |
 | `--max-status-keys` | 1000 | `error{too_many_keys}` for a `status_many` with more keys. |
 | `--max-subscriptions` | 10000 | `error{too_many_subscriptions}` for a `watch`, `acquire` or `observe` on a key the connection does not already follow. Unwatching or ending a claim frees a place; a key already followed is free. |
+| `--reserve-max-ms`, `--reserve-max-total-ms` | 43200000 (12 h), 604800000 (7 days) | Longest single `reserve`/`extend` (a longer request is cut to it) and longest total of one reservation from its first grant. `set_policy` can change the total per prefix. |
 | `--max-window-ms` | 86400000 | `error{invalid_window}` for an `acquire` or `observe` window above it (a lease that long would keep a key from everyone else). |
 | `--max-outbound-bytes` | 16777216 | A client that stops reading is closed once the server holds this many bytes of events and replies for it (no error line is sent, it cannot be read anyway). The client reconnects and resumes with `watch since`. Counted in `dibs_slow_readers_closed_total`. 0 = no limit. |
 | `--max-connections` | 10000 | A new connection gets `error{too_many_connections}` and is closed (a TLS client only sees the close: it has not begun a handshake). Connections already open are not touched. Counted in `dibs_connections_refused_total`. 0 = no limit. |
@@ -240,6 +272,9 @@ is:
 - `actor.id` in a request must be the name or start with `NAME/` (`alice`, `alice/agent-3`), else `error{forbidden}`.
 - A credential with key prefixes may only name keys that start with one of them (`key` and every entry of `keys`), else
   `error{forbidden}`. Without prefixes any key is allowed.
+- Words that start with `+` after the name are capabilities, not prefixes: `SECRET NAME [PREFIX ...] [+reserve] [+break]`.
+  Without `+reserve` the ops `reserve` and `extend` get `error{forbidden}`; `break` needs `+break`. Key prefixes still
+  apply, and a token can only be extended by the client it was issued to.
 
 Authentication belongs to the connection: a new connection, or one reconnected after a leader change, authenticates
 again. `--peer-secret-file` does the same for the Raft peer port: a peer sends the secret as its first line or is
@@ -292,6 +327,8 @@ generated from `crates/dibs-core/src/errors.rs`.
 | `intent_refused` | someone ahead of you declared an intent this server will not queue behind (for example delete), so the record is about to change or vanish; nothing was queued. Reload the record and ask again later. |
 | `unauthorized` | this server needs credentials: send an auth request with your token as the first request on the connection. |
 | `forbidden` | your credentials do not allow this actor id, this key or this token (it was issued to another client); see the message for what they allow. |
+| `not_reserved` | the key is not held as an offline reservation: reserve it first, or there is nothing to extend or break. |
+| `reserved` | the key is held as an offline reservation, which cannot be delegated: the holder releases it, or an administrator breaks it. |
 | `bad_request` | the request is malformed or the op is unknown; see the message and the op table in docs/protocol.md. |
 | `too_many_keys` | status_many takes at most --max-status-keys keys per request; split the list and ask again. |
 | `too_many_subscriptions` | this connection already follows --max-subscriptions keys; leave or unwatch some, or use another connection. |
@@ -316,7 +353,8 @@ answer), so a UI that shows the owner reads `status` after each event as well; `
 |---|---|---|
 | `granted` | `seq`, `key`, `token`, `expires_at`, `cut_in`, `why?` | `token` owns `key`; must `renew` before `expires_at`. `why` = `urgent`/`aged`/`cut_in`/`fifo` (absent for a delegation) |
 | `reverted` | `seq`, `key`, `token`, `expires_at` | delegator owns `key` again |
-| `ended` | `seq`, `key`, `token`, `reason` (`released`/`left`/`expired`/`not_acked`) | claim is gone |
+| `ended` | `seq`, `key`, `token`, `reason` (`released`/`left`/`expired`/`not_acked`/`broken`) | claim is gone |
+| `reserved` | `seq`, `key`, `token`, `expires_at`, `first_at` | `token` holds `key` as an offline reservation until `expires_at` (sent on `reserve` and on every `extend`) |
 | `changed` | `seq`, `key`, `token`, `change{version,fields}` | a writer committed a new version |
 | `queue_changed` | `seq`, `key`, `depth`, `queue[]`, `bypassed_by?` | waiters changed (UI: "2 actors waiting"). `queue` is the projected promotion order; `bypassed_by{token,why,over[]}` says who was moved ahead of whom |
 | `reprioritized` | `seq`, `key`, `token`, `from`, `to`, `actor` | a waiter's urgency was changed by `actor` (audit) |

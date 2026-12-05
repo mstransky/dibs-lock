@@ -6,7 +6,8 @@ Off unless you ask. With the web middleware::
 
 ``read`` serves ``/dibs/ping``, ``status``, ``status-many``, ``queue``, ``outcome``, ``poll`` and the live
 ``observe`` stream (server-sent events). ``all`` adds ``hold`` (with a lease you heartbeat and release),
-``reprioritize`` and ``policy``. The routes, bodies and events are in ``docs/sdk-spec.md`` ("Exposed API").
+``reprioritize``, ``policy`` and the offline reservations (``leases/{id}/reserve``, ``reservations/extend``,
+``reservations/release``; ``GET reservation`` is in ``read``). The routes, bodies and events are in ``docs/sdk-spec.md`` ("Exposed API").
 Your own authentication goes in front: Dibs does not check who may call these routes.
 
 A lease taken over HTTP lives here; this object renews it with Dibs and releases it when the caller stops sending
@@ -26,7 +27,7 @@ from . import (Actor, Client, DibsBusy, DibsError, DibsProtocolError, DibsUnavai
 __all__ = ["DibsApi", "Reply"]
 
 _ROUTES = {"ping", "status", "status-many", "queue", "outcome", "poll", "observe",
-           "hold", "leases", "reprioritize", "policy"}
+           "hold", "leases", "reservation", "reservations", "reprioritize", "policy"}
 
 
 class Reply:
@@ -106,6 +107,13 @@ class DibsApi:
             fields = [f.strip() for v in q.get("fields", []) for f in v.split(",") if f.strip()]
             return Reply(200, None, {"Content-Type": "text/event-stream", "Cache-Control": "no-cache",
                                      "X-Accel-Buffering": "no"}, self._observe(_one(q, "key"), fields, actor))
+        if p[0] == "reservation":
+            if method != "GET":
+                return _wrong_method("GET")
+            x = c.reservation(_one(q, "key"))
+            return Reply(200, {"reservation": x and {
+                "key": x.key, "token": x.token, "expires_at": x.expires_at, "first_at": x.first_at,
+                "remaining_ms": None if x.remaining is None else round(x.remaining * 1000)}})
         if p[0] == "poll":
             if method != "POST":
                 return _wrong_method("POST")
@@ -120,6 +128,8 @@ class DibsApi:
             return self._hold(_json(body), actor)
         if p[0] == "leases":
             return self._lease(method, p, _json(body), actor)
+        if p[0] == "reservations":
+            return self._reservations(method, p, _json(body), actor)
         if p[0] == "reprioritize":
             if method != "POST":
                 return _wrong_method("POST")
@@ -129,7 +139,7 @@ class DibsApi:
         if p[0] == "policy":
             if method == "PUT":
                 b = _json(body)
-                c.set_policy(_need(b, "prefix"), b.get("cutin_cap_ms"), b.get("age_to_high_ms"))
+                c.set_policy(_need(b, "prefix"), b.get("cutin_cap_ms"), b.get("age_to_high_ms"), reserve_max_total_ms=b.get("reserve_max_total_ms"))
                 return Reply(200, {"ok": True})
             if method == "DELETE":
                 c.set_policy(_one(q, "prefix"), remove=True)
@@ -176,10 +186,31 @@ class DibsApi:
             if p[2] == "report":
                 lease.report(_need(b, "version"), _strings(b.get("fields")))
                 return Reply(200, {"ok": True})
+            if p[2] == "reserve":
+                res = lease.reserve(_duration(b))
+                with self._lock:
+                    self._held.pop(p[1], None)  # the reservation outlives this adapter lease
+                return Reply(200, {"key": res.key, "token": res.token, "expires_at": res.expires_at})
             if p[2] == "delegate":
                 lease.delegate(int(_need(b, "to")))
                 return Reply(200, {"ok": True})
         return _err(404, "not_found", "no such lease route")
+
+    def _reservations(self, method: str, p: List[str], b: dict, actor: Actor) -> Reply:
+        """A stored reservation has no lease here: the token plus the actor it was issued to is the proof, from any device."""
+        if method != "POST" or len(p) != 2 or p[1] not in ("extend", "release"):
+            return _err(404, "not_found", "no such reservation route")
+        key, token = _need(b, "key"), int(_need(b, "token"))
+        o = (self.client.status(key) or {}).get("owner")
+        if not o or o.get("token") != token:
+            return _err(404, "unknown_token", "that token does not hold this key any more; it ended or was released.")
+        if (o.get("actor") or {}).get("id") != actor.id:
+            return _err(403, "not_your_lease", "only the actor the reservation was issued to may use it.")
+        if p[1] == "extend":
+            res = self.client.extend(key, token, _duration(b))
+            return Reply(200, {"key": key, "token": token, "expires_at": res.expires_at})
+        self.client.release(key, token, b.get("version"), _strings(b.get("fields")))
+        return Reply(200, {"released": True})
 
     def _reap(self) -> None:
         every = max(0.1, self.lease_ttl / 4)
@@ -278,6 +309,13 @@ def _one(q: Dict[str, List[str]], name: str) -> str:
     if not v or not v[0]:
         raise ValueError(f"query parameter '{name}' is required")
     return v[0]
+
+
+def _duration(b: dict) -> float:
+    d = b.get("duration_ms")
+    if isinstance(d, bool) or not isinstance(d, (int, float)) or d <= 0:
+        raise ValueError("'duration_ms' must be a positive number of milliseconds")
+    return d / 1000
 
 
 def _need(b: dict, name: str) -> Any:

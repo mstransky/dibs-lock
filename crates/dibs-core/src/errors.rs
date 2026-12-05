@@ -58,6 +58,14 @@ pub const ERRORS: &[ErrorInfo] = &[
         hint: "your credentials do not allow this actor id, this key or this token (it was issued to another client); see the message for what they allow.",
     },
     ErrorInfo {
+        code: "not_reserved",
+        hint: "the key is not held as an offline reservation: reserve it first, or there is nothing to extend or break.",
+    },
+    ErrorInfo {
+        code: "reserved",
+        hint: "the key is held as an offline reservation, which cannot be delegated: the holder releases it, or an administrator breaks it.",
+    },
+    ErrorInfo {
         code: "bad_request",
         hint: "the request is malformed or the op is unknown; see the message and the op table in docs/protocol.md.",
     },
@@ -108,6 +116,8 @@ impl ErrorCode {
             ErrorCode::NestedDelegation => "nested_delegation",
             ErrorCode::LimitExceeded => "limit_exceeded",
             ErrorCode::IntentRefused => "intent_refused",
+            ErrorCode::NotReserved => "not_reserved",
+            ErrorCode::Reserved => "reserved",
         };
         info(code).expect("every ErrorCode has a row in ERRORS")
     }
@@ -139,6 +149,8 @@ mod tests {
             ErrorCode::NestedDelegation,
             ErrorCode::LimitExceeded,
             ErrorCode::IntentRefused,
+            ErrorCode::NotReserved,
+            ErrorCode::Reserved,
         ] {
             let wire = serde_json::to_value(c).unwrap();
             assert_eq!(wire.as_str(), Some(c.info().code));
