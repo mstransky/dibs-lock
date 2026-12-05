@@ -45,8 +45,8 @@ check.
    first issues note, the settings, mirror and launch text ([going-public.md](going-public.md)), comparison pages
    ([compare.md](compare.md)), [for-agents.md](for-agents.md), an examples index and a two-agent demo.
 7. **Registries:** the names are final (`dibs-lock` everywhere, [ADR 0005](decisions/0005-naming-and-registry-ids.md);
-   registered) and published: PyPI, npm and NuGet 0.2.1, Maven Central 0.2.0. The 0.2.1 Java packages are not on Central
-   yet (same code; the `publish-maven-central` job on the `v0.2.1` pipeline is still manual).
+   registered) and published: PyPI, npm and NuGet 0.2.1, Maven Central 0.2.0. The Java packages stay at 0.2.0 on Central
+   (same code as 0.2.1); publishing to Central is not possible before 2027-01-03.
 
 ## To do for you (only you can do these)
 
@@ -69,7 +69,7 @@ Things the agents cannot do: they need an account, a credential, a runner, or a 
   review. (2) The external human review: you ask for it.
 - [x] Maven Central: the namespace `io.gitlab.mstransky` is verified (2026-12-01) and 0.2.0 is published (all seven
   modules). The masked, protected CI variables `CENTRAL_USERNAME`, `CENTRAL_PASSWORD`, `GPG_PRIVATE_KEY` (base64) and
-  `GPG_PASSPHRASE` are set. 0.2.1 is not published (same Java code). Still yours: check that the public GPG key is on a
+  `GPG_PASSPHRASE` are set. Central has 0.2.0 only (same Java code as 0.2.1; no Central upload before 2027-01-03). Still yours: check that the public GPG key is on a
   key server. Uploads wait in the portal until you press Publish.
 
 **Decisions**
