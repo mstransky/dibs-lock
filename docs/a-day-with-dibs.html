@@ -85,6 +85,7 @@
   button.c { border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 8px; padding: 6px 14px; font: inherit; font-size: .9rem; cursor: pointer; }
   button.c:hover { border-color: var(--accent); }
   button.c.main { background: var(--accent); color: #fff; border-color: var(--accent); }
+  button.c.main.idle { background: transparent; color: var(--accent); border: 3px solid var(--accent); padding: 4px 12px; font-weight: 700; }
   .dots { display: flex; gap: 6px; margin-left: auto; }
   .dots i { width: 10px; height: 10px; border-radius: 50%; background: var(--line); cursor: pointer; }
   .dots i.on { background: var(--accent); }
@@ -107,7 +108,7 @@
 
   <div class="controls">
     <button class="c" id="prev" type="button">Back</button>
-    <button class="c main" id="play" type="button">Play</button>
+    <button class="c main idle" id="play" type="button">Play</button>
     <button class="c" id="next" type="button">Next</button>
     <button class="c" id="restart" type="button">Restart</button>
     <div class="dots" id="dots"></div>
@@ -235,11 +236,11 @@
   }
   function play() {
     if (cur >= steps.length - 1) show(0);
-    el("play").textContent = "Pause";
+    el("play").textContent = "Pause"; el("play").classList.remove("idle");
     var tick = function () { timer = setTimeout(function () { show(cur + 1); if (timer) tick(); }, cur === 0 ? 1500 : 4800); };
     tick();
   }
-  function stop() { clearTimeout(timer); timer = null; el("play").textContent = "Play"; }
+  function stop() { clearTimeout(timer); timer = null; el("play").textContent = "Play"; el("play").classList.add("idle"); }
   var dots = el("dots");
   function setMode(m, at) {
     stop(); mode = m; steps = STORIES[m];
