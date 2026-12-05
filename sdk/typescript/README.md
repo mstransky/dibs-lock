@@ -150,7 +150,7 @@ front: Dibs does not check who may call these routes. Routes, bodies and events:
 ## Several nodes (a cluster)
 
 Pass every node: `connect({ endpoints: ["n1:7878", "n2:7878", "n3:7878"] })`. Holds, queues and tokens live on the cluster and survive the loss of one node; after a
-reconnect the client renews what it holds, and an outage shorter than the lease window is invisible to your code.
+reconnect the client renews what it holds, and a dropped connection shorter than the lease window is invisible to your code. A leader change is not always invisible here: see "Not yet" below.
 **Not yet:** this client tries the endpoints in turn when a connection fails, but it does not follow a follower's `not_leader` hint (the Python SDK and the `dibs` CLI do; client routing for the other SDKs is planned in [docs/roadmap.md](https://gitlab.com/mstransky/dibs-lock/-/blob/main/docs/roadmap.md)). A request that reaches a follower fails with the server's `not_leader` error. Until it follows the hint, treat a cluster as: list all nodes, expect `not_leader` after a leader change, and retry or reconnect in your own code.
 
 If a write gets `unavailable`, Dibs may or may not have applied it: ask `outcome(idempotency_key)` before you retry.

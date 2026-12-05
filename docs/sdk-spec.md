@@ -9,8 +9,8 @@ fixtures disagree, the fixtures win, and the prose gets fixed.
 
 - One TCP connection per client, multiplexed: requests carry `id`, and
   replies and events are read by one reader loop. `TCP_NODELAY` on.
-- `endpoints`: list of `host:port`. On `not_leader` (after Raft), follow the
-  hint. On connection loss, reconnect with jittered backoff.
+- `endpoints`: list of `host:port`. On `not_leader`, follow the hint (the target;
+  today only the Python SDK and the CLI do, the others rotate endpoints on a failed connection). On connection loss, reconnect with jittered backoff.
 - **Claims survive reconnects.** They are server state, not connection
   state. After reconnecting, the client renews its live leases and
   re-`watch`es every subscription with `since = last seen seq`.

@@ -425,8 +425,8 @@ wire-level scenarios live in `conformance/`; see [testing.md](testing.md).
 
 ## 7. Before production
 
-Run three `dibsd` nodes once HA ships; until then one node with `--data` so a
-restart reloads its snapshot ([deploy.md](deploy.md)). Put a firewall in front
+Run three `dibsd` nodes ([deploy.md](deploy.md), HA), or one node with `--data` so a
+restart reloads its snapshot. Put a firewall in front
 of the port, or start `dibsd` with `--auth-file` ([security.md](security.md)).
 
 ## Errors an agent can act on
