@@ -133,6 +133,70 @@ r.changed.forEach((key, rec) -> show(key, rec));              // rec is null whe
 
 A record that went idle comes back as null/None. The first call, with no `last`, returns every record that is not idle. A lease renewal is not a change.
 
+## Let a page, an agent or a script use it over HTTP (keep a lease alive from the browser)
+
+A browser cannot hold a lease by itself, and it never talks to Dibs. Your Spring app can serve the client as a small
+HTTP API under `/dibs`, and the page calls that. It is **off by default** (servlet apps only; not WebFlux):
+
+```properties
+dibs.endpoint=127.0.0.1:7878
+dibs.expose=all          # off (default) | read | all
+dibs.path=/dibs          # where the routes live
+dibs.lease-ttl=30s       # a lease with no heartbeat for this long is released
+```
+
+`read` serves `GET /dibs/status`, `/status-many`, `/queue`, `/outcome`, `POST /dibs/poll` and the live stream
+`GET /dibs/observe`. `all` adds the routes a page needs to edit:
+
+| Route | Does |
+|---|---|
+| `POST /dibs/hold` `{key, queue?, window_ms?, wait_timeout_ms?, urgency?, intent?}` | takes the key; answers `{lease, token, idempotency_key}` |
+| `POST /dibs/leases/{lease}/heartbeat` | "I am still here"; answers `{ok, lost, reason}` |
+| `POST /dibs/leases/{lease}/report` `{version, fields}` | the version you saved, sent with the release |
+| `POST /dibs/leases/{lease}/delegate` `{to}` | hand the key to another actor |
+| `DELETE /dibs/leases/{lease}` | release |
+| `POST /dibs/reprioritize`, `PUT /dibs/policy` | operator actions: put these behind your own role check |
+
+The whole lifecycle from a page:
+
+```js
+const r = await fetch("/dibs/hold", { method: "POST", headers: { "Content-Type": "application/json" },
+                                      body: JSON.stringify({ key: "note/42" }) });
+if (r.status === 423) { const busy = await r.json(); /* busy.owner, busy.expires_in_ms, busy.queue_depth */ return; }
+const { lease } = await r.json();
+
+const beat = setInterval(async () => {          // every ttl/3: 10 s for the default 30 s
+  const b = await (await fetch(`/dibs/leases/${lease}/heartbeat`, { method: "POST" })).json();
+  if (!b.ok) { clearInterval(beat); showLost(b.reason); }   // someone else may edit now: stop, do not save blindly
+}, 10_000);
+
+// ... the person edits, then your own save endpoint writes with its version check ...
+
+clearInterval(beat);
+await fetch(`/dibs/leases/${lease}`, { method: "DELETE" });
+// on pagehide: fetch(url, { method: "DELETE", keepalive: true })
+```
+
+How it works, so you can reason about failures:
+
+- **Who renews with Dibs?** Your Spring app does, on its own timer, for as long as the lease lives. The heartbeat does not
+  renew anything in Dibs. It tells the app the caller is still there. Without a heartbeat for `dibs.lease-ttl`, the app
+  releases the lease, so a closed tab or a dead laptop frees the record after at most that time.
+- **`ok: false` or `404 unknown_lease`:** the lease was released, timed out or lost (for example the connection to Dibs
+  was down for a whole lease window). Hold again, and re-read the record before you write.
+- **Who may use a lease:** only the actor that took it (`403 not_your_lease` otherwise). The actor is the authenticated
+  user (`getRemoteUser()`), else the `X-Dibs-Actor` header, and `X-Dibs-Actor-Kind` (`human` by default, or `agent`,
+  `job`...) says what it is. Dibs does not authenticate anyone. Put Spring Security (or your gateway) in front of
+  `/dibs`, and never let a browser choose `X-Dibs-Actor` itself: set it at the gateway.
+- **Errors:** `423 locked` (with `owner`, `expires_in_ms`, `queue_depth` and `Retry-After`), `423 wait_timeout`,
+  `503 dibs_unavailable` (fail closed), `400 bad_request`, `403 not_exposed` (a write in `read` mode).
+- **Not a proof:** a lease is a place in line. Your save endpoint still checks the version, always (see
+  [Guard a write](#guard-a-write-one-line)).
+
+To build it yourself without the starter: `new DibsApiFilter(new DibsApi(dibs, DibsApi.Mode.ALL, Duration.ofSeconds(30)))`
+as a servlet filter. Routes, bodies and the event stream:
+[docs/sdk-spec.md](https://gitlab.com/mstransky/dibs-lock/-/blob/main/docs/sdk-spec.md) ("Exposed API").
+
 ## See who has it
 
 <!-- docs:status-java -->
