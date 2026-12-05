@@ -55,9 +55,12 @@ dibs [--addr HOST:PORT[,HOST:PORT...]] [--json] <command> [args]
   release <key> <token> [--version V --fields a,b] [--idempotency-key K]
   leave <key> <token>
   delegate <key> <token> --to <token>
+  reserve <key> <token> --duration-ms N   offline reservation: no heartbeat, ends at a fixed time (needs +reserve)
+  extend <key> <token> --duration-ms N    move a reservation's end later, never earlier
+  break <key>                        end a reservation held by anyone (needs +break)
   observe <key> [--actor ... --window MS --fields a,b]   stays and renews
   reprioritize <key> <token> [--urgency high] [--actor ...]
-  set-policy <prefix> [--cutin-cap-ms N] [--age-to-high-ms N] | --remove
+  set-policy <prefix> [--cutin-cap-ms N] [--age-to-high-ms N] [--reserve-max-total-ms N] | --remove
   outcome <idempotency-key>
   ping
   dev [--manual-clock]               run a throwaway dibsd --dev
@@ -500,6 +503,14 @@ fn actor_str(claim: &Value) -> String {
 }
 
 fn expiry(claim: &Value, now: Option<u64>) -> String {
+    if claim.get("reservation").is_some_and(|r| r.is_object()) {
+        let left = match (claim["expires_at"].as_u64(), now) {
+            (Some(at), Some(now)) => format!("ends in {} ms", at.saturating_sub(now)),
+            (Some(at), None) => format!("ends at {at}"),
+            _ => "end unknown".into(),
+        };
+        return format!(", reserved for offline editing (no heartbeat), {left}");
+    }
     match (claim["expires_at"].as_u64(), now) {
         (Some(at), Some(now)) if at >= now => format!(", lease ends in {} ms", at - now),
         (Some(at), Some(now)) => format!(", lease lapsed {} ms ago", now - at),
@@ -1031,6 +1042,18 @@ fn main() {
             let req = json!({"op": "delegate", "key": key, "token": a.token(1), "to": to});
             one_shot(&addr, out, key, req)
         }
+        "reserve" | "extend" => {
+            let key = a.arg(0, "key");
+            let ms = a
+                .num("duration-ms")
+                .unwrap_or_else(|| usage_err(format!("{cmd} needs --duration-ms N")));
+            let req = json!({"op": cmd, "key": key, "token": a.token(1), "duration_ms": ms});
+            one_shot(&addr, out, key, req)
+        }
+        "break" => {
+            let key = a.arg(0, "key");
+            one_shot(&addr, out, key, json!({"op": "break", "key": key}))
+        }
         "observe" => cmd_observe(&addr, &a, json_out),
         "reprioritize" => {
             let key = a.arg(0, "key");
@@ -1050,6 +1073,9 @@ fn main() {
                 }
                 if let Some(n) = a.num("age-to-high-ms") {
                     p["age_to_high_ms"] = json!(n);
+                }
+                if let Some(n) = a.num("reserve-max-total-ms") {
+                    p["reserve_max_total_ms"] = json!(n);
                 }
                 req["policy"] = p;
             }

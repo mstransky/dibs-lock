@@ -133,6 +133,8 @@ Design and reasons: [ADR 0012](decisions/0012-offline-reservations.md).
   are not moved.
 - The version check on save stays mandatory (ADR 0003): a reservation lets the holder come back, it does not make
   their copy current.
+- CLI: `dibs reserve KEY TOKEN --duration-ms N`, `dibs extend KEY TOKEN --duration-ms N`, `dibs break KEY`; `dibs status`
+  shows "reserved for offline editing (no heartbeat), ends in N ms"; `dibs set-policy PREFIX --reserve-max-total-ms N`.
 
 ## Cluster
 

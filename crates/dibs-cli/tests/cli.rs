@@ -33,8 +33,12 @@ struct Server {
 
 impl Server {
     fn start() -> Server {
+        Self::start_with(&["--dev"])
+    }
+
+    fn start_with(args: &[&str]) -> Server {
         let mut child = Command::new(dibsd())
-            .arg("--dev")
+            .args(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
@@ -406,4 +410,40 @@ fn no_wait_reports_busy_and_leaves_no_waiter() {
 
     let (code, _, err) = s.dibs(&["acquire", "k", "--no-wait", "--wait"]);
     assert_eq!(code, 2, "{err}");
+}
+
+#[test]
+fn reserve_extend_status_and_break() {
+    let dir = std::env::temp_dir().join(format!("dibs-cli-reserve-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let s = Server::start_with(&["--listen", "127.0.0.1:0", "--data", dir.to_str().unwrap()]);
+    let a = s.json(&["acquire", "doc/7", "--actor", "ed", "--kind", "human"]);
+    let token = a["token"].as_u64().unwrap().to_string();
+    let b = s.json(&["acquire", "doc/7", "--actor", "bo", "--kind", "human"]);
+    assert_eq!(b["result"], "queued");
+
+    let (code, _, err) = s.dibs(&["reserve", "doc/7", &token]);
+    assert_eq!(code, 2, "{err}");
+    let r = s.json(&["reserve", "doc/7", &token, "--duration-ms", "3600000"]);
+    assert_eq!(r["result"], "owner");
+    let end = r["expires_at"].as_u64().unwrap();
+    let r = s.json(&["extend", "doc/7", &token, "--duration-ms", "10"]);
+    assert_eq!(
+        r["expires_at"].as_u64().unwrap(),
+        end,
+        "extend never shortens"
+    );
+
+    let (code, out, _) = s.dibs(&["status", "doc/7"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("reserved for offline editing"), "{out}");
+    assert!(out.contains("1. bo"), "{out}");
+
+    assert_eq!(s.json(&["break", "doc/7"])["result"], "ok");
+    let (_, out, _) = s.dibs(&["status", "doc/7"]);
+    assert!(out.contains("held by bo"), "{out}");
+    let (code, _, _) = s.dibs(&["break", "doc/7"]);
+    assert_eq!(code, 1, "the new owner holds a lease, not a reservation");
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
 }
