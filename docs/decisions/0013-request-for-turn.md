@@ -1,14 +1,14 @@
 ---
 type: decision
 title: Request for turn: a waiter asks the owner to go ahead
-description: Proposed. A waiter can ask the owner to hand over the key, with a reason. The owner answers with the existing delegate or a decline; when the owner cannot answer, an administrator sees the request and can end the hold and name who goes next. Asking alone takes nothing from the owner.
+description: Accepted. A waiter can ask the owner to hand over the key, with a reason. The owner answers with the existing delegate or a decline; when the owner cannot answer, an administrator sees the request and can end the hold and name who goes next. Asking alone takes nothing from the owner.
 timestamp: 2026-12-05
 ---
 
 # 0013 — Request for turn
 
 ## Status
-Proposed. Nothing is built. Builds on [0006](0006-urgency-and-aging.md) (urgency), the `delegate` rule (design rule 7) and
+Accepted. Not built yet (planned for 0.4). Builds on [0006](0006-urgency-and-aging.md) (urgency), the `delegate` rule (design rule 7) and
 [0012](0012-offline-reservations.md) (reservations). Does not change [0003](0003-report-not-gatekeep.md).
 
 ## Context
@@ -41,11 +41,12 @@ not decide roles: an administrator is whoever holds a secret with `+break`, as i
 **D. A request that is granted if the owner stays silent.** Rejected: it turns a request into preemption, and design rule
 4 says there is no mid-session preemption. A silent owner is the case for the lease, not for a timer on a request.
 
-## Decision (proposed)
+## Decision
 Take **B and C**: the owner answers first, and an administrator is the way out when the owner cannot.
 
 - **Who may ask.** Only a queued claim (error `not_queued` otherwise), one open request per claim, and none from a viewer.
-  A new request replaces the old one. A waiter that already declared `urgency: high` may still ask.
+  A new request replaces the old one. Like `reprioritize`, the call names the claim's token and the `actor` who asks, so a
+  human may ask on behalf of an agent in the queue; the asking actor is shown and audited. A waiter that already declared `urgency: high` may still ask.
 - **What is in it.** `reason` (a short text, length-capped like other free text) and an optional `need_ms` (how long the
   waiter says it needs). Both are information for people, never enforced.
 - **Who sees it.** The owner, the other waiters and viewers, through `status`, `queue` and `observe`, as an extra field
@@ -53,7 +54,8 @@ Take **B and C**: the owner answers first, and an administrator is the way out w
 - **Lifetime.** A request ends when the claim leaves the queue, is granted, or after `request_ttl_ms` (default 10
   minutes, server option). It is replicated and saved with the claim like any other state; time stops while nobody serves
   (0012).
-- **Answering.** Accept is the existing `delegate`; it needs no new op and keeps rule 7 (the owner gets the key back).
+- **Answering.** Accept is the existing `delegate` (same concept, one hand-over rule, no `accept_turn`); it keeps rule 7 (the
+  owner gets the key back). The grant event carries the request it answered.
   `decline_turn` is new and optional: it only clears the request and tells the waiter, so a waiter does not wait for a
   silence. Both are the current owner's, by token.
 - **A reservation as owner.** A reservation cannot be delegated (0012), so the owner cannot accept. The request is still
@@ -103,11 +105,11 @@ Take **B and C**: the owner answers first, and an administrator is the way out w
   and a `dibs-bench` run.
 - The animation "A day with Dibs" gets a tab for it.
 
-## Open questions for the author
-1. Should `break` end a plain lease too (proposed), or stay limited to reservations with a separate `revoke` op for
-   plain leases? One op is simpler; two make the audit reason clearer.
-2. Should an administrator be able to name `then` (the requester goes next), or always leave the order to Dibs?
-3. Should accept reuse `delegate` or be its own `accept_turn` op? Reusing keeps one hand-over rule; a separate op lets the
-   event say "accepted Ben's request".
-4. Defaults: `request_ttl_ms` 10 minutes, one request per claim, a minimum gap between requests. Right?
-5. May a human ask on behalf of an agent in the queue, or only the claim's own actor?
+## Decided with the author
+1. `break` ends a plain lease as well as a reservation: one op, with the reason in the audit record.
+2. An administrator may name `then`; without it the usual order applies.
+3. Accepting reuses `delegate`.
+4. Start with `request_ttl_ms` 10 minutes, one request per claim and a minimum gap between requests, all server options.
+   They are tuned for people; fast actors (agents, jobs) do not need a large allowance, and the values can be changed
+   later from experience, so no per-kind tuning now.
+5. A human may ask on behalf of an agent in the queue (see Who may ask).
