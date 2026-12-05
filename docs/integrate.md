@@ -195,7 +195,7 @@ lease.Report(version, "total", "status");
   `ok: false` as "someone may have edited meanwhile: re-read before saving".
 - **Offline work is not supported.** A lease is a liveness claim: with no renewals it lapses, and the next waiter goes
   ahead. For hours offline, keep the draft and the base version locally; on return take the key through the queue and let
-  your version check decide. A check-out style reservation is an open design question, not a feature.
+  your version check decide. A check-out style reservation is proposed in [ADR 0012](decisions/0012-offline-reservations.md), not built.
 
 ### 3c. EF Core: make child edits fail a stale write too
 
