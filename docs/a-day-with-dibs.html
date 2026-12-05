@@ -232,9 +232,10 @@
   function play() {
     if (cur >= steps.length - 1) show(0);
     el("play").textContent = "Pause";
-    timer = setInterval(function () { show(cur + 1); }, 4800);
+    var tick = function () { timer = setTimeout(function () { show(cur + 1); if (timer) tick(); }, cur === 0 ? 1500 : 4800); };
+    tick();
   }
-  function stop() { clearInterval(timer); timer = null; el("play").textContent = "Play"; }
+  function stop() { clearTimeout(timer); timer = null; el("play").textContent = "Play"; }
   var dots = el("dots");
   function setMode(m, at) {
     stop(); mode = m; steps = STORIES[m];
@@ -259,7 +260,7 @@
   var m = /^#(simple|adv|res)(\d+)$/.exec(location.hash || "");
   var at = m ? Math.min(parseInt(m[2], 10), STORIES[m[1]].length) - 1 : 0;
   setMode(m ? m[1] : "simple", at);
-  if (!reduce && !m) setTimeout(function () { if (!timer && cur === 0) play(); }, 1200);
+  if (!reduce && !m) setTimeout(function () { if (!timer && cur === 0) play(); }, 300);
 })();
 
 </script>
