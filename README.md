@@ -33,6 +33,8 @@ enough. You choose Dibs for what it does around the lock:
   when the record is free, with catch-up after a dropped connection.
 - **An honest safety model.** Fail-closed, and never the last word on correctness. Your version
   check stays mandatory, so an outage or a bypass costs a retry, never a silent overwrite, as long as every write path carries the check.
+- **Offline work, when you want it (0.3).** An opt-in reservation keeps a key for someone who is away, with a server cap
+  and a visible time left. Without it, nothing changes: the one-line guard is as before.
 - **Small to run and to adopt.** One static binary of about 4 MB, a three-node
   Raft cluster at about 40 MB per node, TLS, auth and metrics included, one line
   per endpoint in .NET, Java, Python and TypeScript.

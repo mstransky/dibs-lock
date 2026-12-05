@@ -128,7 +128,7 @@ A record that went idle comes back as null/None. The first call, with no `last`,
 
 ```python
 res = lease.reserve(8 * 3600)      # seconds; the heartbeat stops, others queue behind it
-// store res.key and res.token with the draft; later, from any device of the same actor:
+# store res.key and res.token with the draft; later, from any device of the same actor:
 dibs.extend(res.key, res.token, 4 * 3600)
 dibs.release(res.key, res.token, version=saved)
 ```

@@ -18,6 +18,9 @@ never reserves, and the one-line guards are untouched.
 - All four SDKs: `lease.reserve`, `extend`, `release` from a stored token, `break`, `reservation`, and `setPolicy`
   with a total limit. The optional exposed HTTP API serves them too (`break` is not exposed).
 - A reservation cannot be delegated.
+- Docs and examples: a section on reservations in `how-dibs-works.html` (with the `broken` end reason and the CLI rows), a
+  step in the quick start, notes in `README.md`, `design.md` (rule 6) and `for-agents.md`, and the new runnable example
+  `examples/offline-reservation-python`.
 
 ## 0.2.1 (2026-12-04)
 

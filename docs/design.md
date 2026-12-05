@@ -58,7 +58,9 @@ because the version check still rejects it.
 6. **Lapsed lease** (no renew) → `expired`, next waiter granted. Covers away
    humans and crashed actors identically. The away human's client keeps the
    draft locally; on return it re-acquires through the same FIFO queue and
-   reconciles against the `changed` events it missed (rule 8).
+   reconciles against the `changed` events it missed (rule 8). Work that really must outlast a lease uses the opt-in
+   **offline reservation** ([ADR 0012](decisions/0012-offline-reservations.md)): no renew, a server cap and a total limit,
+   visible to waiters; it ends by release, extension running out, or `break`.
 7. **Delegate** — the owner hands the key to a specific waiter; the delegator
    is suspended (does not expire) and gets the key back (`reverted`) when the
    delegate releases or expires. Also serves as "let this agent go first".

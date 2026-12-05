@@ -64,6 +64,13 @@ decorator ([integrate.md](integrate.md)).
 Run the [two-agent demo](../examples/two-agents-python/): without Dibs one edit is lost, with Dibs both survive. For the
 full picture with a browser, run [hello-dibs](../examples/hello-dibs-dotnet/).
 
+## 5. Optional: keep a key while you are away
+
+A lease lapses without heartbeats. For work done offline (a train, a long agent task) turn the lease into a reservation:
+`lease.reserve(8 * 3600)`, keep the `key` and `token`, and later `extend` and `release` them. Waiters see the time left.
+It is opt-in and the server caps it. Try [offline-reservation-python](../examples/offline-reservation-python/), or
+`dibs reserve KEY TOKEN --duration-ms 3600000` from the shell ([ADR 0012](decisions/0012-offline-reservations.md)).
+
 ## Before you rely on it
 
 - Run **shadow mode** first: your handlers behave as before and Dibs counts what it would have queued or refused

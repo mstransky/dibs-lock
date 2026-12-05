@@ -32,6 +32,8 @@ meanwhile. Other languages: [sdks.md](sdks.md).
 - Keep the version check in your write. Dibs says who should be working; it does not make an edit correct
   ([ADR 0003](decisions/0003-report-not-gatekeep.md)).
 - Holds end on their own if the agent crashes, so a dead agent does not block the record for long.
+- For a task that outlasts a lease, the agent can `lease.reserve(seconds)` (needs `+reserve`). It is capped by the server,
+  waiters see the time left, and the agent must still `release` it ([example](../examples/offline-reservation-python/)).
 
 ## What this is not
 

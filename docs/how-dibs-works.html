@@ -454,18 +454,20 @@
     <tr><td>5</td><td><span class="pill bad">Ended</span></td><td>Bob's claim is gone and the next waiter is called. The reason is recorded in an <code>ended</code> event.</td><td>Normally by <code>release</code>, reporting the change (new version, fields touched) and an idempotency key.</td></tr>
   </table>
 
-  <h3>The four ways a claim ends</h3>
+  <h3>The ways a claim ends</h3>
   <table>
     <tr><th>Reason</th><th>Who caused it</th><th>What it means</th><th>What happens next</th></tr>
     <tr><td><code>released</code></td><td>The owner</td><td>Finished normally. The change is recorded even if the lease had just lapsed, because the write really happened.</td><td>The next waiter is called; watchers get <code>changed</code>.</td></tr>
     <tr><td><code>left</code></td><td>A waiter or viewer</td><td>Gave up waiting, or closed the screen.</td><td>The line closes up behind them.</td></tr>
     <tr><td><code>expired</code></td><td>Time</td><td>No renew within the window: a person walked away, or a program crashed. Dibs treats both alike.</td><td>The next waiter is called. The away person's draft stays on their own machine; coming back, they join the line again and read the <code>changed</code> events they missed.</td></tr>
+    <tr><td><code>broken</code></td><td>An administrator</td><td>Ended an offline reservation (section 8a) with <code>break</code>. Only a reservation can be broken; a plain lease just lapses.</td><td>The next waiter is called; the owner's token stops working.</td></tr>
     <tr><td><code>not_acked</code></td><td>Time</td><td>Called, but never answered.</td><td>Skipped; the next waiter is called. Re-acquiring later is a brand new claim at the back, with a new clock.</td></tr>
   </table>
 
   <h3>Side paths</h3>
   <div class="grid">
     <div class="tile"><h4>Delegation</h4><p>The owner hands the key to a specific waiter ("let this agent go first"). The owner is <em>suspended</em>: the lease does not run out meanwhile. When the delegate releases or expires, the owner gets the key back (a <code>reverted</code> event).</p></div>
+    <div class="tile"><h4>Offline reservation</h4><p>For work away from the screen. The owner turns the lease into a <em>reservation</em>: no renewals, a fixed end, and everyone queued behind it sees the time left. Opt-in; see section 8a.</p></div>
     <div class="tile"><h4>Viewers</h4><p>A viewer's claim is separate: <code>observe</code> gives a token and a lease, renewed until <code>leave</code> or expiry. A viewer never queues, never blocks and is never promoted. Ownership behaves as if viewers were not there.</p></div>
     <div class="tile"><h4>Skipping ahead</h4><p>A queued claim can be moved up by urgency, a short-job cut-in or aging. Only the order changes. Its state is still "Queued". See section 6.</p></div>
     <div class="tile"><h4>Dibs restarts</h4><p>On a single node a crash loses at most one snapshot interval, and actors simply re-acquire. In a cluster, claims, queue and tokens survive a leader change.</p></div>
@@ -904,6 +906,21 @@ title/42: held by alice (human), token 7, lease ends in 24s
   </div>
 
   <div class="callout"><b>Time never goes backwards.</b> Dibs trusts one clock, the server's (the leader's once clustered), and never the callers' clocks. A test mode (<code>dibsd --dev --manual-clock</code>) lets scenarios advance time by hand, which is how the shared conformance tests stay exact.</div>
+
+  <h3 id="reservations">8a. Offline reservations: keeping a key while you are away</h3>
+  <p>A lease assumes someone is there to renew it. Hours on a train, an agent on a long task or a laptop closed overnight
+  break that assumption, so the key would pass to the next waiter. For those cases the owner can ask for a
+  <b>reservation</b>. It is a separate, opt-in call; the one-line guard stays as it is.</p>
+  <table>
+    <tr><th>Question</th><th>Answer</th></tr>
+    <tr><td>How long?</td><td>The caller asks for a duration. The server cuts each grant at <code>reserve_max_ms</code> (12 hours) and the total, counted from the first grant however often it is extended, at <code>reserve_max_total_ms</code> (7 days; <code>set_policy</code> can change it per key prefix). There is no unlimited setting.</td></tr>
+    <tr><td>Who may?</td><td>The application decides which users may work offline. A secret needs <code>+reserve</code>, and <code>+break</code> to end someone else's. Dibs never decides roles.</td></tr>
+    <tr><td>What do waiters see?</td><td>They queue as usual. <code>status</code>, <code>queue</code> and <code>observe</code> show a reservation and the time left as a <em>duration</em>, so a front end needs no clock agreement with the server.</td></tr>
+    <tr><td>Coming back?</td><td><code>extend(key, token, duration)</code> moves the end later, never earlier. The same actor may do it from another device: the token plus the actor on the record is the proof. <code>release(key, token)</code> finishes.</td></tr>
+    <tr><td>Can it be handed over?</td><td>No. A reservation cannot be delegated (<code>reserved</code>); the agent reserves with its own secret.</td></tr>
+    <tr><td>If Dibs restarts?</td><td>A reservation is replicated and saved like any write. Its time only runs while a server is serving, so a power cut does not use up someone's offline hours. It needs <code>--data</code>, <code>--dev</code> or a cluster; otherwise <code>reserve</code> is refused.</td></tr>
+  </table>
+  <div class="callout"><b>Correctness is still yours.</b> A reservation keeps people out of the queue's way; it does not make a stale draft safe. The save still carries a version check, and someone returning with an old base version gets the usual conflict.</div>
 </section>
 
 <!-- ============================================================ 9 -->
@@ -1035,6 +1052,7 @@ title/42: held by alice (human), token 7, lease ends in 24s
     <tr><td><code>dibs acquire title/42 --actor alice</code></td><td>Claims the key and prints your token.</td></tr>
     <tr><td><code>dibs acquire title/42 --hold -- make deploy</code></td><td>Waits for the key, runs the command while keeping the lease alive, then releases. The command gets <code>DIBS_KEY</code> and <code>DIBS_TOKEN</code>. Stops the command if the lease is lost.</td></tr>
     <tr><td><code>dibs release title/42 7 --version v9 --fields name</code></td><td>Releases and reports the change that was written.</td></tr>
+    <tr><td><code>dibs reserve title/42 7 --duration-ms 28800000</code></td><td>Turns your lease (token 7) into an offline reservation for 8 hours. <code>dibs extend</code> moves the end later; <code>dibs break title/42</code> ends one for good (administrators). Needs <code>+reserve</code> / <code>+break</code> with an auth file.</td></tr>
     <tr><td><code>dibs observe title/42 --actor carol</code></td><td>Shows up as a viewer and stays until you stop it.</td></tr>
     <tr><td><code>dibs --json ...</code></td><td>Machine-readable output for scripts and agents.</td></tr>
   </table>
