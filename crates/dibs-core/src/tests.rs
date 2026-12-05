@@ -2451,3 +2451,90 @@ fn a_reservation_survives_a_snapshot_and_old_snapshots_still_load() {
         .reservation
         .is_none());
 }
+
+#[test]
+fn reservation_time_stops_while_nobody_serves() {
+    let mut e = reserving_engine();
+    let t = token(&acquire(
+        &mut e,
+        "a",
+        ActorKind::Human,
+        WorkClass::Long,
+        1_000,
+        0,
+    ));
+    reserve_cmd(&mut e, t, 8_000, 0);
+    e.apply(Command::Tick, 1_000);
+    // Everything was down for 99 s (more than resume_gap_ms): the 7 s left are still 7 s left.
+    e.apply(Command::Tick, 100_000);
+    assert_eq!(owner(&e), Some(t));
+    let end = e.status(K).unwrap().owner.as_ref().unwrap().expires_at;
+    assert_eq!(end, 8_000 + 99_000);
+    e.apply(Command::Tick, end - 1);
+    assert_eq!(owner(&e), Some(t));
+    e.apply(Command::Tick, end);
+    assert_eq!(owner(&e), None);
+}
+
+#[test]
+fn a_short_gap_counts_and_a_plain_lease_is_not_moved() {
+    let mut e = reserving_engine();
+    let a = token(&acquire(
+        &mut e,
+        "a",
+        ActorKind::Human,
+        WorkClass::Long,
+        1_000,
+        0,
+    ));
+    reserve_cmd(&mut e, a, 8_000, 0);
+    e.apply(Command::Tick, 20_000); // 20 s: below resume_gap_ms, so the reservation has already lapsed
+    assert_eq!(owner(&e), None);
+    // A lease is never moved by a gap.
+    let b = token(&acquire(
+        &mut e,
+        "b",
+        ActorKind::Human,
+        WorkClass::Long,
+        1_000,
+        20_000,
+    ));
+    e.apply(Command::Tick, 100_000);
+    assert_eq!(owner(&e), None);
+    let _ = b;
+}
+
+#[test]
+fn the_gap_rule_survives_a_snapshot_and_can_be_turned_off() {
+    let mut e = reserving_engine();
+    let a = token(&acquire(
+        &mut e,
+        "a",
+        ActorKind::Human,
+        WorkClass::Long,
+        1_000,
+        0,
+    ));
+    reserve_cmd(&mut e, a, 8_000, 0);
+    e.apply(Command::Tick, 1_000);
+    // Save, "restart" two hours later, and load: the reservation still has what it had.
+    let mut back: Engine = serde_json::from_str(&serde_json::to_string(&e).unwrap()).unwrap();
+    back.apply(Command::Tick, 7_200_000);
+    assert_eq!(owner(&back), Some(a));
+    // Off (the manual test clock): time just passes.
+    let mut off = Engine::new(Config {
+        resume_gap_ms: 0,
+        ..reserving_engine().config
+    });
+    let t = token(&acquire(
+        &mut off,
+        "a",
+        ActorKind::Human,
+        WorkClass::Long,
+        1_000,
+        0,
+    ));
+    reserve_cmd(&mut off, t, 8_000, 0);
+    off.apply(Command::Tick, 100_000);
+    assert_eq!(owner(&off), None);
+}

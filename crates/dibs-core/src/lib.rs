@@ -300,6 +300,9 @@ pub struct Config {
     pub reserve_max_ms: Millis,
     /// Longest total time of one reservation, from its first grant, extensions included. A prefix policy can replace it.
     pub reserve_max_total_ms: Millis,
+    /// A command arriving this long after the previous one counts as the end of an outage: reservations are moved
+    /// later by the gap, so they do not run down while nobody serves. 0 turns it off (the manual test clock).
+    pub resume_gap_ms: Millis,
 }
 
 impl Default for Config {
@@ -321,6 +324,7 @@ impl Default for Config {
             refuse_behind: Vec::new(),
             reserve_max_ms: 12 * 3_600_000,
             reserve_max_total_ms: 7 * 24 * 3_600_000,
+            resume_gap_ms: 30_000,
         }
     }
 }
@@ -643,6 +647,10 @@ pub struct Engine {
     /// When the cleanup passes of `tick` last ran; see `sweep_due`. Derived, never saved.
     #[serde(skip)]
     last_sweep: Millis,
+    /// The latest time any command carried. A command that arrives more than `config.resume_gap_ms` later means nobody
+    /// was serving in between (a full outage, a restart); see `resume`. Saved, so a restart can see the gap.
+    #[serde(default)]
+    clock: Millis,
 }
 
 /// The cleanup passes of a tick (aging notices, idle records, old outcomes, old streams) walk every record. Below
@@ -768,6 +776,11 @@ impl Engine {
 
     pub fn apply(&mut self, cmd: Command, now: Millis) -> (Reply, Vec<Event>) {
         let mut ev = Vec::new();
+        let gap = now.saturating_sub(self.clock);
+        if self.clock > 0 && self.config.resume_gap_ms > 0 && gap > self.config.resume_gap_ms {
+            self.resume(gap);
+        }
+        self.clock = self.clock.max(now);
         let cmd_is_tick = matches!(cmd, Command::Tick);
         let sweep = cmd_is_tick && self.sweep_due(now);
         let reply = match cmd {
@@ -839,6 +852,32 @@ impl Engine {
             self.purge_streams(now);
         }
         (reply, ev)
+    }
+
+    /// Nobody served for `gap` ms. A reservation is for work done away from the service, so its time stops while the
+    /// service is down: move every reservation's end (and its start, for the total limit) later by the gap. Leases are
+    /// not moved; they lapse as always.
+    fn resume(&mut self, gap: Millis) {
+        let keys: Vec<String> = self
+            .records
+            .iter()
+            .filter(|(_, r)| r.owner.as_ref().is_some_and(|o| o.reservation.is_some()))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in keys {
+            let rec = self
+                .records
+                .get_mut(&k)
+                .map(Arc::make_mut)
+                .expect("listed above");
+            if let Some(o) = rec.owner.as_mut() {
+                o.expires_at = o.expires_at.saturating_add(gap);
+                if let Some(r) = o.reservation.as_mut() {
+                    r.first_at = r.first_at.saturating_add(gap);
+                }
+            }
+        }
+        self.next_due = 0;
     }
 
     fn sweep_due(&mut self, now: Millis) -> bool {
