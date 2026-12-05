@@ -70,6 +70,8 @@
   .actor.view  { background: var(--view-soft); border-color: var(--view); }
   .actor.gone  { opacity: 0; pointer-events: none; left: 100% !important; }
   .actor .rtag { position: absolute; right: 6px; top: 5px; font-size: .65rem; padding: 0 6px; border-radius: 999px; background: var(--view); color: #fff; display: none; }
+  .actor .note { position: absolute; left: 0; right: 0; top: 100%; margin-top: 3px; font-size: .66rem; line-height: 1.15; color: var(--view); font-weight: 600; display: none; }
+  .actor.noted .note { display: block; }
   .actor.res { border-style: dotted; }
   .actor.res .rtag { display: inline; }
   .actor .tag { position: absolute; right: 6px; top: 5px; font-size: .65rem; padding: 0 6px; border-radius: 999px; background: var(--bad); color: #fff; }
@@ -112,11 +114,11 @@
     <div class="lease off" id="lease">lease<i></i></div>
     <div class="ping" id="ping">changed: price</div>
     <div class="actor gone" id="ann"><b>Ann</b><small>human</small><span class="rtag" id="rtag"></span></div>
-    <div class="actor gone" id="ben"><b>Ben</b><small>human</small></div>
+    <div class="actor gone" id="ben"><b>Ben</b><small>human</small><span class="note"></span></div>
     <div class="actor gone" id="job"><b>nightly-reprice</b><small>background job</small></div>
     <div class="actor gone" id="stat"><b>stats-agent</b><small>statistics agent</small></div>
     <div class="actor gone" id="sec"><b>security-fix</b><small>agent</small><span class="tag">urgent</span></div>
-    <div class="actor gone view" id="dana"><b>Dana</b><small>human, watching</small></div>
+    <div class="actor gone view" id="dana"><b>Dana</b><small>human, watching</small><span class="note"></span></div>
   </div>
 
   <div class="controls">
@@ -186,11 +188,11 @@
       { h: "Ann reserves the record before she goes offline", p: "A lease needs renewals, and a train has none. So Ann asks to keep the key for 8 hours. Her app stores the key and the token next to the draft.", r: "Opt-in <code>reserve</code> (needs <code>+reserve</code>). The server caps each grant and the total. Event: <code>reserved</code>.",
         lbl: "reservation: no renewals", rtag: "reserved 8 h", pos: { ann: ["own"] } },
       { h: "Ben calls dibs and sees why he waits", p: "The record is reserved for offline editing, with the time left. He joins the line; nothing is guessed and he is not told it is a crash.", r: "FIFO as usual; <code>status</code> and <code>queue</code> show the reservation and the time left as a duration.",
-        lbl: "reservation: no renewals", rtag: "7 h 58 min left", pos: { ann: ["own"], ben: ["q", 0], dana: ["view", 0] } },
+        lbl: "reservation: no renewals", rtag: "7 h 58 min left", note: "Reserved by Ann for offline editing · 7 h 58 min left", pos: { ann: ["own"], ben: ["q", 0], dana: ["view", 0] } },
       { h: "Ann is offline; nothing lapses", p: "Hours pass and no heartbeat arrives. A lease would have expired by now and the key would have gone to Ben. The reservation keeps it until its end.", r: "Rule 6 for leases; reservations end only by release, their end time, or <code>break</code>.",
-        lbl: "reservation: no renewals", rtag: "3 h left", pos: { ann: ["own"], ben: ["q", 0], dana: ["view", 0] } },
+        lbl: "reservation: no renewals", rtag: "3 h left", note: "Still reserved for offline editing · 3 h left", pos: { ann: ["own"], ben: ["q", 0], dana: ["view", 0] } },
       { h: "Ann comes back and extends", p: "On her laptop, or on another device of hers, she extends the reservation: the token and her identity are the proof. The limit counted from the first grant still applies.", r: "<code>extend</code>, never earlier; <code>limit_exceeded</code> when the total is used up.",
-        lbl: "reservation: no renewals", rtag: "reserved 4 h", pos: { ann: ["own"], ben: ["q", 0], dana: ["view", 0] } },
+        lbl: "reservation: no renewals", rtag: "reserved 4 h", note: "Reserved for offline editing · extended, 4 h left", pos: { ann: ["own"], ben: ["q", 0], dana: ["view", 0] } },
       { h: "Ann saves with her version and releases", p: "Her database checks the base version (Dibs never decides correctness). Then she releases and Ben is called at once. Dana sees the change.", r: "Events: <code>granted</code> (<code>why: fifo</code>) to Ben, <code>changed</code> to Dana.",
         ver: "v8", ping: "changed: price", lease: true, pos: { ben: ["own"], ann: ["gone"], dana: ["view", 0] } },
       { h: "If she never came back", p: "A reservation is never permanent: it ends at its time or at the per-prefix total, and an administrator can break it. Either way the line moves on.", r: "End reasons: <code>expired</code> or <code>broken</code>. Ben's turn would have come all the same.",
@@ -221,6 +223,7 @@
     if (v.textContent !== now) { v.textContent = now; v.classList.add("bump"); setTimeout(function () { v.classList.remove("bump"); }, 900); }
     el("lease").classList.toggle("off", !s.lease && !s.lbl);
     el("lease").firstChild.textContent = s.lbl || "lease";
+    ["ben", "dana"].forEach(function (n) { var a = el(n); a.querySelector(".note").textContent = s.note || ""; a.classList.toggle("noted", !!s.note); });
     var rt = el("rtag"); rt.textContent = s.rtag || ""; el("ann").classList.toggle("res", !!s.rtag);
     var pg = el("ping"); pg.classList.remove("on");
     if (s.ping) { pg.textContent = s.ping; setTimeout(function () { pg.classList.add("on"); }, 500); }
