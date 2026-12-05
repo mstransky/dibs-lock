@@ -4,7 +4,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>io.gitlab.mstransky</groupId>
   <artifactId>dibs-junit</artifactId>
-  <version>0.2.1</version>
+  <version>0.3.0</version>
   <packaging>jar</packaging>
   <name>Dibs JUnit 5 extension</name>
   <description>Starts a private in-memory dibsd for a JUnit 5 test class and hands tests a client.</description>
@@ -47,7 +47,7 @@
     <dependency>
       <groupId>io.gitlab.mstransky</groupId>
       <artifactId>dibs-client</artifactId>
-      <version>0.2.1</version>
+      <version>0.3.0</version>
     </dependency>
     <dependency>
       <groupId>org.junit.jupiter</groupId>

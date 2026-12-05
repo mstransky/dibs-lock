@@ -193,9 +193,12 @@ lease.Report(version, "total", "status");
 - **Background tabs.** Browsers throttle timers in hidden tabs (often to one tick a minute), so a 30 s lease can lapse while
   the tab is hidden. Raise `dibs.lease-ttl` (Java; `ExposeLeaseTtl` in .NET, `leaseTtl` in TypeScript, `lease_ttl` in Python) for edit sessions, send a heartbeat when the tab becomes visible again, and treat
   `ok: false` as "someone may have edited meanwhile: re-read before saving".
-- **Offline work is not supported.** A lease is a liveness claim: with no renewals it lapses, and the next waiter goes
-  ahead. For hours offline, keep the draft and the base version locally; on return take the key through the queue and let
-  your version check decide. A check-out style reservation is proposed in [ADR 0012](decisions/0012-offline-reservations.md), not built.
+- **Offline work is a reservation, and it is opt-in.** A lease is a liveness claim: with no renewals it lapses, and the
+  next waiter goes ahead. For hours offline, `lease.reserve(duration)` turns the lease into a reservation that needs no
+  heartbeat, has a server cap and a per-prefix total limit, and shows waiters the time left. Store the key and token with
+  the draft; extend or release from any device of the same actor. The secret needs `+reserve` when the server uses an
+  auth file. Your save still checks the version ([ADR 0012](decisions/0012-offline-reservations.md)). Without it, keep
+  the draft and base version locally and take the key through the queue on return.
 
 ### 3c. EF Core: make child edits fail a stale write too
 
