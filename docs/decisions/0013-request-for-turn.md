@@ -1,7 +1,7 @@
 ---
 type: decision
 title: Request for turn: a waiter asks the owner to go ahead
-description: Proposed. A waiter can ask the owner to hand over the key, with a reason. The owner sees the request and answers with the existing delegate or a decline. Nothing is taken from the owner and no one is promoted by asking.
+description: Proposed. A waiter can ask the owner to hand over the key, with a reason. The owner answers with the existing delegate or a decline; when the owner cannot answer, an administrator sees the request and can end the hold and name who goes next. Asking alone takes nothing from the owner.
 timestamp: 2026-12-05
 ---
 
@@ -34,15 +34,15 @@ on the waiter's claim and sends a `turn_requested` event to the owner and to vie
 - or says nothing, and the request lapses (see Decision).
 Asking changes no ownership and no order. It is a message with a lifetime.
 
-**C. A request to an approver.** The request goes to an administrator or lead, who may raise the waiter's urgency or
-break a reservation. It needs roles, and Dibs does not decide roles; the application already has the `+break` capability
-for that, so this stays outside Dibs.
+**C. An administrator path (recommended, together with B).** When the owner is offline, reserved, hung or simply not
+answering, the same request is visible to an administrator, who can end the hold and say who goes next. Dibs still does
+not decide roles: an administrator is whoever holds a secret with `+break`, as in 0012.
 
 **D. A request that is granted if the owner stays silent.** Rejected: it turns a request into preemption, and design rule
 4 says there is no mid-session preemption. A silent owner is the case for the lease, not for a timer on a request.
 
 ## Decision (proposed)
-Take **B**, and leave **C** to the application.
+Take **B and C**: the owner answers first, and an administrator is the way out when the owner cannot.
 
 - **Who may ask.** Only a queued claim (error `not_queued` otherwise), one open request per claim, and none from a viewer.
   A new request replaces the old one. A waiter that already declared `urgency: high` may still ask.
@@ -61,6 +61,21 @@ Take **B**, and leave **C** to the application.
   the owner is offline. Dibs does not break anything on its own.
 - **Limits.** A cap on open requests per key (the queue's `max_queue` already bounds it) and a minimum gap per claim
   between requests, so a waiter cannot flood the owner. Exceeding it is `limit_exceeded`.
+- **Administrator path (C).**
+  - *See.* `requests(prefix?)` lists the open requests under a key prefix, oldest first, with the key, the waiter, the
+    reason, the owner and, for a reservation, the time left. It needs `+break`, so an ordinary secret cannot scan the
+    whole system. `status` and `queue` still show a key's own request to everyone who can see the key.
+  - *Act.* `break(key, then?)`. It now ends the owner's hold whether it is a reservation or a plain lease (0012 allowed
+    only a reservation; a plain lease answered `not_reserved`). The end reason is `broken`, the owner's token stops
+    working, and the next waiter is granted by the usual order, or `then` (a waiter's token) goes first, which is what an
+    administrator uses to serve the request they just read. The grant event carries `why: admin`.
+  - *Why plain leases too.* A hung browser tab or a stuck agent can keep renewing a lease forever, and a person who
+    lost their laptop cannot release. Breaking is an audited administrator act, not a waiter's right: the audit record
+    names who broke whose hold and for which request.
+  - *The owner returns.* Their next `renew` or `release` answers `unknown_token`. The draft stays on their side and
+    the version check on save decides, as after any lost lease.
+  - *No auto-break.* Dibs never breaks on its own, and a request never counts as a reason to; only a person with
+    `+break` does. That keeps design rule 4 (no preemption by the system).
 - **Correctness stays outside.** A hand-over changes who works first, never whether an edit is right. The version check on
   save is as before (0003).
 - **Privacy.** The reason text is visible to everyone who can see the queue. The docs say so. Dibs stores no identity
@@ -74,19 +89,25 @@ Take **B**, and leave **C** to the application.
 - **Approvals and roles inside Dibs.** See C and the standing rule that Dibs never decides roles.
 
 ## Consequences
-- New protocol: ops `request_turn` and `decline_turn`, events `turn_requested` and `turn_declined`, a `request` field on a
-  queue entry, a server option, and error codes only from existing ones (`not_queued`, `not_owner`, `limit_exceeded`).
+- New protocol: ops `request_turn`, `decline_turn` and `requests`, an optional `then` on `break`, events `turn_requested`
+  and `turn_declined`, the grant reason `admin`, a `request` field on a queue entry, a server option, and error codes only
+  from existing ones (`not_queued`, `not_owner`, `limit_exceeded`, `unknown_token`). `break` on a plain lease changes
+  0012's `not_reserved` answer: that code stays for `extend` only.
   `docs/protocol.md` changes in the same commit.
 - The core stays pure (0001): the request is a field on the claim; its expiry is a tick, like any other.
-- Every SDK gets `requestTurn` and `declineTurn`, and the guard stays one line: asking is opt-in, a caller that never
+- Every SDK gets `requestTurn`, `declineTurn`, `requests` and `break(key, then)` (the exposed HTTP API serves the first two
+  only; `break` and `requests` stay an administrator call from the CLI or SDK), the CLI gets `dibs request`, `decline`
+  and `requests`, and the guard stays one line: asking is opt-in, a caller that never
   asks pays one `Option::is_none` check on the queue path.
 - Needs tests in `src/tests.rs` (ask, replace, expire, decline, accept through delegate, a reservation owner, a restart)
   and a `dibs-bench` run.
 - The animation "A day with Dibs" gets a tab for it.
 
 ## Open questions for the author
-1. Is B the intended meaning of "request for promotion", or do you want C (an approver decides)?
-2. Should accept be a separate `accept_turn` op instead of reusing `delegate`? Reusing keeps one hand-over rule; a
-   separate op would let the event say "accepted the request of Ben".
-3. Default `request_ttl_ms` of 10 minutes, and one request per claim: right defaults?
-4. May a human ask on behalf of an agent in the queue, or only the claim's own actor?
+1. Should `break` end a plain lease too (proposed), or stay limited to reservations with a separate `revoke` op for
+   plain leases? One op is simpler; two make the audit reason clearer.
+2. Should an administrator be able to name `then` (the requester goes next), or always leave the order to Dibs?
+3. Should accept reuse `delegate` or be its own `accept_turn` op? Reusing keeps one hand-over rule; a separate op lets the
+   event say "accepted Ben's request".
+4. Defaults: `request_ttl_ms` 10 minutes, one request per claim, a minimum gap between requests. Right?
+5. May a human ask on behalf of an agent in the queue, or only the claim's own actor?
