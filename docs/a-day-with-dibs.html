@@ -104,8 +104,8 @@
 <button class="themebtn" id="themebtn" type="button">Light / dark</button>
 <div class="wrap">
   <h1>A day with Dibs</h1>
-  <p class="lead">One record, <code>title/42</code>. Start with the <b>simple</b> story (two people and a watcher), then see the <b>advanced</b> one: a nightly job that checks the line and comes back later, a statistics agent that Ann lets go ahead by hand, and an urgent security correction. Then <b>offline work</b>: Ann reserves the record, closes her laptop, and comes back. Every move is something Dibs really does (<a href="design.md">design rules</a>, <a href="protocol.md">protocol</a>).</p>
-  <div class="tabs"><button class="c main" id="tab-simple" type="button">Simple usage</button> <button class="c" id="tab-adv" type="button">Advanced usage</button> <button class="c" id="tab-res" type="button">Offline work</button></div>
+  <p class="lead">One record, <code>title/42</code>. Start with the <b>simple</b> story (two people and a watcher), then see the <b>advanced</b> one: a nightly job that checks the line and comes back later, a statistics agent that Ann lets go ahead by hand, and an urgent security correction. Then <b>offline work</b>: Ann reserves the record, closes her laptop, and comes back; and an <b>administrator break</b> when she does not. Every move is something Dibs really does (<a href="design.md">design rules</a>, <a href="protocol.md">protocol</a>).</p>
+  <div class="tabs"><button class="c main" id="tab-simple" type="button">Simple usage</button> <button class="c" id="tab-adv" type="button">Advanced usage</button> <button class="c" id="tab-res" type="button">Offline work</button> <button class="c" id="tab-brk" type="button">Administrator break</button></div>
 
   <div class="controls">
     <button class="c" id="prev" type="button">Back</button>
@@ -128,6 +128,7 @@
     <div class="actor gone" id="job"><b>nightly-reprice</b><small>background job</small></div>
     <div class="actor gone" id="stat"><b>stats-agent</b><small>statistics agent</small></div>
     <div class="actor gone" id="sec"><b>security-fix</b><small>agent</small><span class="tag">urgent</span></div>
+    <div class="actor gone view" id="adm"><b>Admin</b><small>administrator</small></div>
     <div class="actor gone view" id="dana"><b>Dana</b><small>human, watching</small><span class="note"></span></div>
   </div>
 
@@ -201,9 +202,25 @@
       { h: "If she never came back", p: "A reservation is never permanent: it ends at its time or at the per-prefix total, and an administrator can break it. Either way the line moves on.", r: "End reasons: <code>expired</code> or <code>broken</code>. Ben's turn would have come all the same.",
         ver: "v8", lease: true, pos: { ben: ["own"], dana: ["view", 0] } }
     ];
+  STORIES.brk = [
+      { h: "A record nobody is editing", p: "<code>title/42</code> is at version v7.", r: "Nothing is owned, nothing waits.",
+        ver: "v7", pos: {} },
+      { h: "Ann reserves it for offline work", p: "She took the key, then reserved it for 8 hours and went offline with her draft and the base version v7.", r: "Opt-in <code>reserve</code>. Event: <code>reserved</code>.",
+        lbl: "reservation: no renewals", rtag: "reserved 8 h", pos: { ann: ["own"] } },
+      { h: "Ben waits and sees why", p: "He joins the line and is told the record is reserved for offline editing, with the time left.", r: "<code>status</code> and <code>queue</code> show the reservation as a duration.",
+        lbl: "reservation: no renewals", rtag: "7 h 30 min left", note: "Reserved by Ann for offline editing · 7 h 30 min left", pos: { ann: ["own"], ben: ["q", 0], dana: ["view", 0] } },
+      { h: "Ben needs the record now; an administrator steps in", p: "Ann cannot be reached and the change is urgent. Ben asks an administrator. How that request is made and approved is the application's business: Dibs has no roles, it only checks that the caller's secret has <code>+break</code>.", r: "Capability <code>+break</code> per secret. Dibs never decides who may.",
+        lbl: "reservation: no renewals", rtag: "7 h 29 min left", note: "Reserved by Ann for offline editing · 7 h 29 min left", pos: { ann: ["own"], ben: ["q", 0], dana: ["view", 0], adm: ["view", 1] } },
+      { h: "The administrator breaks the reservation", p: "Ann's reservation ends at once and the key goes to Ben, who has waited longest. Everyone watching sees that it ended and why.", r: "<code>break</code>. End reason <code>broken</code>; event <code>granted</code> (<code>why: fifo</code>) to Ben. A plain lease cannot be broken: <code>not_reserved</code>.",
+        lease: true, ping: "reservation broken", pos: { ben: ["own"], ann: ["gone"], dana: ["view", 0], adm: ["view", 1] } },
+      { h: "Ben works, and Ann comes back later", p: "Ann's token no longer works, so her <code>extend</code> is refused. Her draft is still on her laptop. She joins the line again, and her own version check decides what happens to her edit.", r: "<code>unknown_token</code> on extend; a new <code>acquire</code> queues behind Ben. Merging is the application's job.",
+        lease: true, pos: { ben: ["own"], ann: ["q", 0], dana: ["view", 0], adm: ["gone"] } },
+      { h: "Ben saves and releases; Ann is next", p: "Ann is called with a fresh turn. She reloads the record, merges her offline draft with Ben's change, and saves with the new version.", r: "Event: <code>granted</code> (<code>why: fifo</code>); <code>changed</code> to Dana.",
+        ver: "v8", ping: "changed: price", lease: true, pos: { ann: ["own"], ben: ["gone"], dana: ["view", 0] } }
+    ];
   var steps = STORIES.simple, mode = "simple";
   var el = function (id) { return document.getElementById(id); };
-  var names = ["ann", "ben", "job", "stat", "sec", "dana"];
+  var names = ["ann", "ben", "job", "stat", "sec", "dana", "adm"];
   var cur = 0, timer = null, reduce = window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   function place(id, spec) {
@@ -250,11 +267,13 @@
     el("tab-simple").classList.toggle("main", m === "simple");
     el("tab-adv").classList.toggle("main", m === "adv");
     el("tab-res").classList.toggle("main", m === "res");
+    el("tab-brk").classList.toggle("main", m === "brk");
     dots.innerHTML = "";
     steps.forEach(function (_, k) { var i = document.createElement("i"); i.title = "Step " + (k + 1); i.onclick = function () { stop(); show(k); }; dots.appendChild(i); });
     show(at || 0);
   }
   el("tab-simple").onclick = function () { setMode("simple"); };
+  el("tab-brk").onclick = function () { setMode("brk"); };
   el("tab-res").onclick = function () { setMode("res"); };
   el("tab-adv").onclick = function () { setMode("adv"); };
   el("play").onclick = function () { if (timer) { stop(); el("stage").classList.add("frozen"); } else play(); };
@@ -265,7 +284,7 @@
     var r = document.documentElement, dark = r.getAttribute("data-theme") === "dark" || (!r.getAttribute("data-theme") && matchMedia("(prefers-color-scheme: dark)").matches);
     r.setAttribute("data-theme", dark ? "light" : "dark");
   };
-  var m = /^#(simple|adv|res)(\d+)$/.exec(location.hash || "");
+  var m = /^#(simple|adv|res|brk)(\d+)$/.exec(location.hash || "");
   var at = m ? Math.min(parseInt(m[2], 10), STORIES[m[1]].length) - 1 : 0;
   setMode(m ? m[1] : "simple", at);
   if (!reduce && !m) setTimeout(function () { if (!timer && cur === 0) play(); }, 300);
