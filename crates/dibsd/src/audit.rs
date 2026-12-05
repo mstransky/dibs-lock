@@ -110,11 +110,35 @@ impl Audit {
                     expires_at,
                     cut_in,
                     why,
+                    request,
                 } => self.line(
                     ts,
                     json!({"event": "granted", "key": key, "seq": seq, "token": token,
                            "actor": actor(*token), "why": why, "cut_in": cut_in,
-                           "delegated": why.is_none(), "expires_at": expires_at}),
+                           "delegated": why.is_none(), "expires_at": expires_at,
+                           "answered_request": request}),
+                ),
+                Event::TurnRequested {
+                    seq,
+                    key,
+                    token,
+                    request,
+                } => self.line(
+                    ts,
+                    json!({"event": "turn_requested", "key": key, "seq": seq, "token": token,
+                           "actor": actor(*token), "by": request.actor, "reason": request.reason,
+                           "need_ms": request.need_ms}),
+                ),
+                Event::TurnDeclined {
+                    seq,
+                    key,
+                    token,
+                    actor: by,
+                    note,
+                } => self.line(
+                    ts,
+                    json!({"event": "turn_declined", "key": key, "seq": seq, "token": token,
+                           "actor": actor(*token), "by": by.id, "note": note}),
                 ),
                 Event::Reverted {
                     seq, key, token, ..

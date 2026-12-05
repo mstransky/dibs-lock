@@ -198,7 +198,8 @@ fn short_work_cuts_in_ahead_of_long_fifo_head() {
             token: bot,
             expires_at: 600,
             cut_in: true,
-            why: Some(Why::CutIn)
+            why: Some(Why::CutIn),
+            request: None
         }
     ));
     // Bot finishes; Bob, the FIFO head, is next.
@@ -2392,7 +2393,13 @@ fn break_ends_a_reservation_and_promotes_the_next_waiter() {
         .unwrap()
         .reservation
         .is_some());
-    let (r, ev) = e.apply(Command::Break { key: K.into() }, 3);
+    let (r, ev) = e.apply(
+        Command::Break {
+            key: K.into(),
+            then: None,
+        },
+        3,
+    );
     assert_eq!(r, Reply::Ok);
     assert!(ev.iter().any(|v| matches!(
         v,
@@ -2402,11 +2409,30 @@ fn break_ends_a_reservation_and_promotes_the_next_waiter() {
         }
     )));
     assert_eq!(owner(&e), Some(b));
-    // A plain lease cannot be broken this way.
+    // A plain lease can be broken too (ADR 0013); nobody is left, so the key is free.
     assert_eq!(
-        e.apply(Command::Break { key: K.into() }, 4).0,
+        e.apply(
+            Command::Break {
+                key: K.into(),
+                then: None
+            },
+            4
+        )
+        .0,
+        Reply::Ok
+    );
+    assert_eq!(owner(&e), None);
+    assert_eq!(
+        e.apply(
+            Command::Break {
+                key: K.into(),
+                then: None
+            },
+            5
+        )
+        .0,
         Reply::Error {
-            code: ErrorCode::NotReserved
+            code: ErrorCode::UnknownToken
         }
     );
 }
@@ -2574,4 +2600,387 @@ fn a_reservation_cannot_be_delegated() {
         }
     ));
     assert_eq!(owner(&e), Some(a));
+}
+
+// ---- request for turn (ADR 0013) ----
+
+fn asking_engine() -> Engine {
+    Engine::new(Config {
+        request_ttl_ms: 1_000,
+        request_gap_ms: 100,
+        max_reason_bytes: 16,
+        resume_gap_ms: 0,
+        ..Config::default()
+    })
+}
+
+fn ask(e: &mut Engine, t: Token, reason: Option<&str>, now: Millis) -> (Reply, Vec<Event>) {
+    e.apply(
+        Command::RequestTurn {
+            key: K.into(),
+            token: t,
+            actor: actor("ben", ActorKind::Human),
+            reason: reason.map(Into::into),
+            need_ms: Some(600_000),
+        },
+        now,
+    )
+}
+
+fn decline(e: &mut Engine, owner: Token, to: Token, now: Millis) -> (Reply, Vec<Event>) {
+    e.apply(
+        Command::DeclineTurn {
+            key: K.into(),
+            token: owner,
+            to,
+            note: Some("not yet".into()),
+        },
+        now,
+    )
+}
+
+fn open_request(e: &Engine, t: Token) -> Option<TurnRequest> {
+    e.queue_view(K, 0)
+        .into_iter()
+        .find(|q| q.token == t)
+        .and_then(|q| q.request)
+}
+
+fn two(e: &mut Engine) -> (Token, Token) {
+    let a = token(&acquire(
+        e,
+        "a",
+        ActorKind::Human,
+        WorkClass::Long,
+        100_000,
+        0,
+    ));
+    let b = token(&acquire(
+        e,
+        "b",
+        ActorKind::Human,
+        WorkClass::Long,
+        100_000,
+        1,
+    ));
+    (a, b)
+}
+
+#[test]
+fn a_queued_claim_can_ask_and_everyone_sees_it() {
+    let mut e = asking_engine();
+    let (a, b) = two(&mut e);
+    let (r, ev) = ask(&mut e, b, Some("need 10 min"), 10);
+    assert_eq!(r, Reply::Ok);
+    assert!(ev.iter().any(|v| matches!(
+        v,
+        Event::TurnRequested { token, request, .. }
+            if *token == b && request.actor == "ben" && request.expires_at == 1_010
+    )));
+    let q = open_request(&e, b).unwrap();
+    assert_eq!(
+        (q.reason.as_deref(), q.need_ms),
+        (Some("need 10 min"), Some(600_000))
+    );
+    // Asking changes no order and no ownership.
+    assert_eq!(owner(&e), Some(a));
+    // The queue event carries it too.
+    assert!(ev.iter().any(|v| matches!(
+        v,
+        Event::QueueChanged { queue, .. } if queue[0].request.is_some()
+    )));
+}
+
+#[test]
+fn only_a_queued_claim_may_ask() {
+    let mut e = asking_engine();
+    let (a, _b) = two(&mut e);
+    let err = |code| Reply::Error { code };
+    assert_eq!(ask(&mut e, a, None, 5).0, err(ErrorCode::NotQueued));
+    assert_eq!(ask(&mut e, 999, None, 5).0, err(ErrorCode::NotQueued));
+    let v = e.apply(
+        Command::Observe {
+            key: K.into(),
+            actor: actor("v", ActorKind::Human),
+            window_ms: 10_000,
+            fields: vec![],
+        },
+        5,
+    );
+    let Reply::Viewer { token: vt, .. } = v.0 else {
+        panic!("viewer")
+    };
+    assert_eq!(ask(&mut e, vt, None, 6).0, err(ErrorCode::NotQueued));
+}
+
+#[test]
+fn a_new_request_replaces_the_old_one_after_the_gap() {
+    let mut e = asking_engine();
+    let (_a, b) = two(&mut e);
+    ask(&mut e, b, Some("one"), 10);
+    // Too soon.
+    assert_eq!(
+        ask(&mut e, b, Some("two"), 50).0,
+        Reply::Error {
+            code: ErrorCode::LimitExceeded
+        }
+    );
+    assert_eq!(ask(&mut e, b, Some("two"), 200).0, Reply::Ok);
+    assert_eq!(open_request(&e, b).unwrap().reason.as_deref(), Some("two"));
+    // A reason over the cap is refused and changes nothing.
+    assert_eq!(
+        ask(&mut e, b, Some("this reason is far too long"), 500).0,
+        Reply::Error {
+            code: ErrorCode::LimitExceeded
+        }
+    );
+    assert_eq!(open_request(&e, b).unwrap().reason.as_deref(), Some("two"));
+}
+
+#[test]
+fn an_unanswered_request_lapses_and_the_gap_still_holds() {
+    let mut e = asking_engine();
+    let (_a, b) = two(&mut e);
+    ask(&mut e, b, None, 10);
+    e.apply(Command::Tick, 500);
+    assert!(open_request(&e, b).is_some());
+    let (_, ev) = e.apply(Command::Tick, 1_010);
+    assert!(open_request(&e, b).is_none());
+    assert!(ev.iter().any(|v| matches!(
+        v,
+        Event::QueueChanged { queue, .. } if queue[0].request.is_none()
+    )));
+    // It may ask again once the gap has passed.
+    assert_eq!(ask(&mut e, b, None, 1_100).0, Reply::Ok);
+}
+
+#[test]
+fn the_owner_can_decline_and_only_the_owner() {
+    let mut e = asking_engine();
+    let (a, b) = two(&mut e);
+    ask(&mut e, b, None, 10);
+    assert_eq!(
+        decline(&mut e, b, b, 20).0,
+        Reply::Error {
+            code: ErrorCode::NotOwner
+        }
+    );
+    let (r, ev) = decline(&mut e, a, b, 20);
+    assert_eq!(r, Reply::Ok);
+    assert!(ev.iter().any(|v| matches!(
+        v,
+        Event::TurnDeclined { token, note, actor, .. }
+            if *token == b && note.as_deref() == Some("not yet") && actor.id == "a"
+    )));
+    assert!(open_request(&e, b).is_none());
+    // Nothing left to decline.
+    assert_eq!(
+        decline(&mut e, a, b, 30).0,
+        Reply::Error {
+            code: ErrorCode::NotQueued
+        }
+    );
+}
+
+#[test]
+fn accepting_is_delegate_and_the_grant_carries_the_request() {
+    let mut e = asking_engine();
+    let (a, b) = two(&mut e);
+    ask(&mut e, b, Some("urgent fix"), 10);
+    let (r, ev) = e.apply(
+        Command::Delegate {
+            key: K.into(),
+            token: a,
+            to: b,
+        },
+        20,
+    );
+    assert_eq!(r, Reply::Ok);
+    assert!(ev.iter().any(|v| matches!(
+        v,
+        Event::Granted { token, request: Some(q), .. }
+            if *token == b && q.reason.as_deref() == Some("urgent fix")
+    )));
+    assert!(e
+        .status(K)
+        .unwrap()
+        .owner
+        .as_ref()
+        .unwrap()
+        .request
+        .is_none());
+}
+
+#[test]
+fn a_request_ends_when_the_claim_leaves() {
+    let mut e = asking_engine();
+    let (_a, b) = two(&mut e);
+    ask(&mut e, b, None, 10);
+    e.apply(
+        Command::Leave {
+            key: K.into(),
+            token: b,
+        },
+        20,
+    );
+    assert!(e.requests("", 30).is_empty());
+}
+
+#[test]
+fn requests_lists_open_ones_oldest_first_with_the_owner() {
+    let mut e = asking_engine();
+    let (_a, b) = two(&mut e);
+    let c = token(&acquire(
+        &mut e,
+        "c",
+        ActorKind::Autonomous,
+        WorkClass::Short,
+        100_000,
+        2,
+    ));
+    ask(&mut e, c, Some("later"), 30);
+    ask(&mut e, b, Some("earlier"), 10);
+    let list = e.requests("title/", 40);
+    assert_eq!(list.len(), 2);
+    assert_eq!((list[0].token, list[0].owner.as_deref()), (b, Some("a")));
+    assert_eq!(list[1].token, c);
+    assert!(list[0].reserved_ms_left.is_none());
+    assert!(e.requests("other/", 40).is_empty());
+}
+
+#[test]
+fn a_request_to_a_reservation_is_recorded_with_time_left() {
+    let mut e = Engine::new(Config {
+        request_ttl_ms: 1_000_000,
+        reserve_max_ms: 10_000,
+        reserve_max_total_ms: 25_000,
+        resume_gap_ms: 0,
+        ..Config::default()
+    });
+    let (a, b) = two(&mut e);
+    reserve_cmd(&mut e, a, 10_000, 2);
+    ask(&mut e, b, Some("please"), 10);
+    // The owner cannot delegate, so cannot accept.
+    assert_eq!(
+        e.apply(
+            Command::Delegate {
+                key: K.into(),
+                token: a,
+                to: b
+            },
+            11
+        )
+        .0,
+        Reply::Error {
+            code: ErrorCode::Reserved
+        }
+    );
+    let list = e.requests("", 3_000);
+    // The lease window (100 s) outlasts the 10 s reservation, so it sets the end.
+    assert_eq!(list[0].reserved_ms_left, Some(97_000));
+}
+
+#[test]
+fn break_with_then_serves_the_named_waiter_with_why_admin() {
+    let mut e = asking_engine();
+    let (a, b) = two(&mut e);
+    let c = token(&acquire(
+        &mut e,
+        "c",
+        ActorKind::Human,
+        WorkClass::Long,
+        100_000,
+        2,
+    ));
+    ask(&mut e, c, Some("on call"), 10);
+    // A waiter that is not queued is refused and nothing changes.
+    assert_eq!(
+        e.apply(
+            Command::Break {
+                key: K.into(),
+                then: Some(999)
+            },
+            20
+        )
+        .0,
+        Reply::Error {
+            code: ErrorCode::NotQueued
+        }
+    );
+    assert_eq!(owner(&e), Some(a));
+    let (r, ev) = e.apply(
+        Command::Break {
+            key: K.into(),
+            then: Some(c),
+        },
+        20,
+    );
+    assert_eq!(r, Reply::Ok);
+    assert!(ev.iter().any(|v| matches!(
+        v,
+        Event::Ended { token, reason: EndReason::Broken, .. } if *token == a
+    )));
+    assert!(ev.iter().any(|v| matches!(
+        v,
+        Event::Granted { token, why: Some(Why::Admin), request: Some(_), .. } if *token == c
+    )));
+    assert_eq!(owner(&e), Some(c));
+    // The old owner's token no longer works; b is still waiting.
+    assert_eq!(
+        renew(&mut e, a, 21),
+        Reply::Error {
+            code: ErrorCode::UnknownToken
+        }
+    );
+    assert_eq!(e.queue_view(K, 21)[0].token, b);
+}
+
+#[test]
+fn break_on_a_plain_lease_without_then_uses_the_usual_order() {
+    let mut e = asking_engine();
+    let (a, b) = two(&mut e);
+    let (r, ev) = e.apply(
+        Command::Break {
+            key: K.into(),
+            then: None,
+        },
+        5,
+    );
+    assert_eq!(r, Reply::Ok);
+    assert!(ev.iter().any(|v| matches!(
+        v,
+        Event::Granted { token, why: Some(Why::Fifo), .. } if *token == b
+    )));
+    assert_eq!(owner(&e), Some(b));
+    assert_ne!(owner(&e), Some(a));
+}
+
+#[test]
+fn requests_survive_a_snapshot_round_trip() {
+    let mut e = asking_engine();
+    let (_a, b) = two(&mut e);
+    ask(&mut e, b, Some("keep"), 10);
+    let json = serde_json::to_string(&e).unwrap();
+    let back: Engine = serde_json::from_str(&json).unwrap();
+    assert_eq!(open_request(&back, b), open_request(&e, b));
+}
+
+#[test]
+fn the_wire_forms_of_the_new_commands_parse() {
+    let c: Command = serde_json::from_str(r#"{"op":"break","key":"k"}"#).unwrap();
+    assert_eq!(
+        c,
+        Command::Break {
+            key: "k".into(),
+            then: None
+        }
+    );
+    let c: Command = serde_json::from_str(
+        r#"{"op":"request_turn","key":"k","token":2,"actor":{"id":"ben","kind":"human"},"reason":"x"}"#,
+    )
+    .unwrap();
+    assert!(matches!(c, Command::RequestTurn { need_ms: None, .. }));
+    let c: Command =
+        serde_json::from_str(r#"{"op":"decline_turn","key":"k","token":1,"to":2}"#).unwrap();
+    assert!(matches!(c, Command::DeclineTurn { note: None, .. }));
 }

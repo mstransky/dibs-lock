@@ -145,8 +145,9 @@ fn capabilities_gate_reserve_extend_and_break() {
     assert_ne!(w["result"], "owner", "{w}");
     let r = ed.call(json!({"op": "break", "key": "doc/1"}));
     assert_eq!(code(&r), "forbidden", "{r}");
+    // doc/2 is held by a plain lease; break ends that too (ADR 0013).
     let r = op.call(json!({"op": "break", "key": "doc/2"}));
-    assert_eq!(code(&r), "not_reserved", "{r}");
+    assert_eq!(r["result"], "ok", "{r}");
     let r = op.call(json!({"op": "break", "key": "doc/1"}));
     assert_eq!(r["result"], "ok", "{r}");
     let st = op.call(json!({"op": "status", "key": "doc/1"}));

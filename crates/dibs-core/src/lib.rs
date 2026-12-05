@@ -77,6 +77,8 @@ pub enum Why {
     CutIn,
     /// Arrival order.
     Fifo,
+    /// An administrator named this waiter when ending the owner's hold (`break` with `then`).
+    Admin,
 }
 
 /// Per key-prefix overrides of the global [`Config`]. A field left `None`
@@ -139,6 +141,43 @@ pub struct Claim {
     /// lease deadline is the reservation's end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reservation: Option<Reservation>,
+    /// The waiter's open request for a turn (ADR 0013); ends when the claim leaves the queue or is granted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<TurnRequest>,
+    /// When this claim last asked, kept after the request ends so the minimum gap holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_at: Option<Millis>,
+}
+
+/// A waiter's request that the owner go ahead (ADR 0013). A message with a lifetime: it changes no order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnRequest {
+    /// Who asked (may be a human asking for an agent in the queue).
+    pub actor: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// How long the waiter says it needs; information for people, never enforced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub need_ms: Option<Millis>,
+    pub at: Millis,
+    /// The request lapses at this time if nobody answers.
+    pub expires_at: Millis,
+}
+
+/// One open request as an administrator sees it (`requests`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenRequest {
+    pub key: String,
+    /// The waiter's token and actor id.
+    pub token: Token,
+    pub waiter: String,
+    pub request: TurnRequest,
+    /// The current owner, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// Time left of the owner's reservation, when it is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reserved_ms_left: Option<Millis>,
 }
 
 /// What makes an owner a reservation.
@@ -162,6 +201,9 @@ pub struct QueueEntry {
     /// What the waiter declared it will do (`acquire.intent`), so a screen can say "Ben is deleting".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub intent: Option<Vec<String>>,
+    /// The waiter's open request for a turn, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<TurnRequest>,
 }
 
 /// `token` moved ahead of the waiters in `over`, because of `why`.
@@ -303,6 +345,12 @@ pub struct Config {
     /// A command arriving this long after the previous one counts as the end of an outage: reservations are moved
     /// later by the gap, so they do not run down while nobody serves. 0 turns it off (the manual test clock).
     pub resume_gap_ms: Millis,
+    /// How long an unanswered request for a turn stays open (ADR 0013).
+    pub request_ttl_ms: Millis,
+    /// Minimum time between two requests from one claim.
+    pub request_gap_ms: Millis,
+    /// Longest `reason` or decline note, in bytes.
+    pub max_reason_bytes: usize,
 }
 
 impl Default for Config {
@@ -325,6 +373,9 @@ impl Default for Config {
             reserve_max_ms: 12 * 3_600_000,
             reserve_max_total_ms: 7 * 24 * 3_600_000,
             resume_gap_ms: 30_000,
+            request_ttl_ms: 10 * 60_000,
+            request_gap_ms: 30_000,
+            max_reason_bytes: 280,
         }
     }
 }
@@ -410,8 +461,31 @@ pub enum Command {
         token: Token,
         duration_ms: Millis,
     },
-    /// End the reservation on `key` whoever holds it. Who may do this is decided by the caller, not here.
-    Break { key: String },
+    /// End the owner's hold on `key`, reservation or plain lease, whoever holds it; `then` (a waiter) goes next,
+    /// else the usual order. Who may do this is decided by the caller, not here.
+    Break {
+        key: String,
+        #[serde(default)]
+        then: Option<Token>,
+    },
+    /// A queued claim asks the owner to go ahead. Replaces its earlier request.
+    RequestTurn {
+        key: String,
+        token: Token,
+        actor: Actor,
+        #[serde(default)]
+        reason: Option<String>,
+        #[serde(default)]
+        need_ms: Option<Millis>,
+    },
+    /// The owner turns down the request of waiter `to`.
+    DeclineTurn {
+        key: String,
+        token: Token,
+        to: Token,
+        #[serde(default)]
+        note: Option<String>,
+    },
     /// Expire lapsed leases and old outcomes.
     Tick,
 }
@@ -493,6 +567,9 @@ pub enum Event {
         /// Why this waiter was picked; `None` for a delegation.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         why: Option<Why>,
+        /// The request for a turn this grant answered, if the grantee had one open.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<TurnRequest>,
     },
     /// The delegator `token` owns `key` again.
     Reverted {
@@ -533,6 +610,22 @@ pub enum Event {
         to: Urgency,
         actor: Actor,
     },
+    /// Waiter `token` asked the owner of `key` to go ahead.
+    TurnRequested {
+        seq: u64,
+        key: String,
+        token: Token,
+        request: TurnRequest,
+    },
+    /// The owner (`actor`) declined the request of waiter `token`.
+    TurnDeclined {
+        seq: u64,
+        key: String,
+        token: Token,
+        actor: Actor,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
     /// `token` holds `key` as an offline reservation until `expires_at`; `first_at` is when it began.
     Reserved {
         seq: u64,
@@ -565,6 +658,8 @@ impl Event {
             | Event::QueueChanged { key, .. }
             | Event::Reprioritized { key, .. }
             | Event::Reserved { key, .. }
+            | Event::TurnRequested { key, .. }
+            | Event::TurnDeclined { key, .. }
             | Event::ViewerJoined { key, .. }
             | Event::ViewerLeft { key, .. } => key,
         }
@@ -579,6 +674,8 @@ impl Event {
             | Event::QueueChanged { seq, .. }
             | Event::Reprioritized { seq, .. }
             | Event::Reserved { seq, .. }
+            | Event::TurnRequested { seq, .. }
+            | Event::TurnDeclined { seq, .. }
             | Event::ViewerJoined { seq, .. }
             | Event::ViewerLeft { seq, .. } => *seq,
         }
@@ -593,6 +690,8 @@ impl Event {
             | Event::QueueChanged { seq, .. }
             | Event::Reprioritized { seq, .. }
             | Event::Reserved { seq, .. }
+            | Event::TurnRequested { seq, .. }
+            | Event::TurnDeclined { seq, .. }
             | Event::ViewerJoined { seq, .. }
             | Event::ViewerLeft { seq, .. } => seq,
         }
@@ -832,7 +931,20 @@ impl Engine {
                 token,
                 duration_ms,
             } => self.reserve(&key, token, duration_ms, true, now, &mut ev),
-            Command::Break { key } => self.break_reservation(&key, now, &mut ev),
+            Command::Break { key, then } => self.break_hold(&key, then, now, &mut ev),
+            Command::RequestTurn {
+                key,
+                token,
+                actor,
+                reason,
+                need_ms,
+            } => self.request_turn(key, token, actor, reason, need_ms, now, &mut ev),
+            Command::DeclineTurn {
+                key,
+                token,
+                to,
+                note,
+            } => self.decline_turn(key, token, to, note, &mut ev),
             Command::Tick => {
                 self.tick(now, sweep, &mut ev);
                 Reply::Ok
@@ -863,7 +975,10 @@ impl Engine {
         let keys: Vec<String> = self
             .records
             .iter()
-            .filter(|(_, r)| r.owner.as_ref().is_some_and(|o| o.reservation.is_some()))
+            .filter(|(_, r)| {
+                r.owner.as_ref().is_some_and(|o| o.reservation.is_some())
+                    || r.queue.iter().any(|c| c.request.is_some())
+            })
             .map(|(k, _)| k.clone())
             .collect();
         for k in keys {
@@ -877,6 +992,9 @@ impl Engine {
                 if let Some(r) = o.reservation.as_mut() {
                     r.first_at = r.first_at.saturating_add(gap);
                 }
+            }
+            for q in rec.queue.iter_mut().filter_map(|c| c.request.as_mut()) {
+                q.expires_at = q.expires_at.saturating_add(gap);
             }
         }
         self.next_due = 0;
@@ -1026,6 +1144,8 @@ impl Engine {
             urgency,
             aged: false,
             reservation: None,
+            request: None,
+            asked_at: None,
         };
         let doomed = |c: &Claim| {
             c.intent
@@ -1414,22 +1534,159 @@ impl Engine {
         }
     }
 
-    fn break_reservation(&mut self, key: &str, now: Millis, ev: &mut Vec<Event>) -> Reply {
-        let token = match self.records.get(key).and_then(|r| r.owner.as_ref()) {
-            None => {
-                return Reply::Error {
-                    code: ErrorCode::UnknownToken,
-                }
-            }
-            Some(o) if o.reservation.is_none() => {
-                return Reply::Error {
-                    code: ErrorCode::NotReserved,
-                }
-            }
-            Some(o) => o.token,
+    fn break_hold(
+        &mut self,
+        key: &str,
+        then: Option<Token>,
+        now: Millis,
+        ev: &mut Vec<Event>,
+    ) -> Reply {
+        let Some(rec) = self.records.get(key) else {
+            return Reply::Error {
+                code: ErrorCode::UnknownToken,
+            };
         };
-        self.end(key, token, EndReason::Broken, now, ev);
+        let Some(o) = rec.owner.as_ref() else {
+            return Reply::Error {
+                code: ErrorCode::UnknownToken,
+            };
+        };
+        if then.is_some_and(|t| rec.position(t).is_none()) {
+            return Reply::Error {
+                code: ErrorCode::NotQueued,
+            };
+        }
+        let token = o.token;
+        self.end_then(key, token, EndReason::Broken, then, now, ev);
         Reply::Ok
+    }
+
+    /// A queued claim asks the owner to go ahead (ADR 0013). Changes no order and no ownership.
+    #[allow(clippy::too_many_arguments)]
+    fn request_turn(
+        &mut self,
+        key: String,
+        token: Token,
+        actor: Actor,
+        reason: Option<String>,
+        need_ms: Option<Millis>,
+        now: Millis,
+        ev: &mut Vec<Event>,
+    ) -> Reply {
+        let l = self.limits(&key);
+        let (ttl, gap, max) = (
+            self.config.request_ttl_ms,
+            self.config.request_gap_ms,
+            self.config.max_reason_bytes,
+        );
+        let Some(rec) = self.records.get_mut(&key).map(Arc::make_mut) else {
+            return Reply::Error {
+                code: ErrorCode::NotQueued,
+            };
+        };
+        let Some(i) = rec.position(token) else {
+            return Reply::Error {
+                code: ErrorCode::NotQueued,
+            };
+        };
+        if reason.as_ref().is_some_and(|r| r.len() > max)
+            || rec.queue[i]
+                .asked_at
+                .is_some_and(|a| now < a.saturating_add(gap))
+        {
+            return Reply::Error {
+                code: ErrorCode::LimitExceeded,
+            };
+        }
+        let request = TurnRequest {
+            actor: actor.id,
+            reason,
+            need_ms,
+            at: now,
+            expires_at: now.saturating_add(ttl),
+        };
+        rec.queue[i].request = Some(request.clone());
+        rec.queue[i].asked_at = Some(now);
+        ev.push(Event::TurnRequested {
+            seq: 0,
+            key: key.clone(),
+            token,
+            request,
+        });
+        ev.push(queue_event(&key, entries(rec, l, now, true), None));
+        Reply::Ok
+    }
+
+    /// The owner turns down waiter `to`'s request; only clears it and tells the waiter.
+    fn decline_turn(
+        &mut self,
+        key: String,
+        token: Token,
+        to: Token,
+        note: Option<String>,
+        ev: &mut Vec<Event>,
+    ) -> Reply {
+        let max = self.config.max_reason_bytes;
+        let l = self.limits(&key);
+        let clock = self.clock;
+        let Some(rec) = self.records.get_mut(&key).map(Arc::make_mut) else {
+            return Reply::Error {
+                code: ErrorCode::NotOwner,
+            };
+        };
+        let Some(owner) = rec.owner.as_ref().filter(|o| o.token == token) else {
+            return Reply::Error {
+                code: ErrorCode::NotOwner,
+            };
+        };
+        if note.as_ref().is_some_and(|n| n.len() > max) {
+            return Reply::Error {
+                code: ErrorCode::LimitExceeded,
+            };
+        }
+        let actor = owner.actor.clone();
+        let Some(i) = rec.position(to).filter(|&i| rec.queue[i].request.is_some()) else {
+            return Reply::Error {
+                code: ErrorCode::NotQueued,
+            };
+        };
+        rec.queue[i].request = None;
+        ev.push(Event::TurnDeclined {
+            seq: 0,
+            key: key.clone(),
+            token: to,
+            actor,
+            note,
+        });
+        ev.push(queue_event(&key, entries(rec, l, clock, true), None));
+        Reply::Ok
+    }
+
+    /// Open requests under `prefix`, oldest first (administrator view).
+    pub fn requests(&self, prefix: &str, now: Millis) -> Vec<OpenRequest> {
+        let mut out: Vec<OpenRequest> = Vec::new();
+        for (k, r) in self.records.iter() {
+            if !k.starts_with(prefix) {
+                continue;
+            }
+            for c in &r.queue {
+                let Some(q) = &c.request else { continue };
+                out.push(OpenRequest {
+                    key: k.clone(),
+                    token: c.token,
+                    waiter: c.actor.id.clone(),
+                    request: q.clone(),
+                    owner: r.owner.as_ref().map(|o| o.actor.id.clone()),
+                    reserved_ms_left: r
+                        .owner
+                        .as_ref()
+                        .filter(|o| o.reservation.is_some())
+                        .map(|o| o.expires_at.saturating_sub(now)),
+                });
+            }
+        }
+        out.sort_by(|a, b| (a.request.at, &a.key, a.token).cmp(&(b.request.at, &b.key, b.token)));
+        out
     }
 
     fn delegate(
@@ -1468,8 +1725,8 @@ impl Engine {
         };
         let mut delegate = rec.queue.remove(i).expect("position is in range");
         rec.suspended = rec.owner.take();
-        grant(&mut delegate, now, false);
-        ev.push(granted(key, &delegate, None));
+        let answered = grant(&mut delegate, now, false);
+        ev.push(granted(key, &delegate, None, answered));
         ev.push(queue_event(key, entries(rec, l, now, true), None));
         rec.owner = Some(delegate);
         Reply::Ok
@@ -1479,6 +1736,7 @@ impl Engine {
         if now >= self.next_due {
             let mut lapsed: Vec<(String, Token, EndReason)> = Vec::new();
             let mut stale: Vec<(String, Token)> = Vec::new();
+            let mut unasked: Vec<String> = Vec::new();
             let mut next = Millis::MAX;
             for (k, r) in self.records.iter() {
                 if let Some(o) = &r.owner {
@@ -1493,6 +1751,17 @@ impl Engine {
                         next = next.min(o.expires_at);
                     }
                 }
+                let mut lapsed_req = false;
+                for q in r.queue.iter().filter_map(|c| c.request.as_ref()) {
+                    if q.expires_at <= now {
+                        lapsed_req = true;
+                    } else {
+                        next = next.min(q.expires_at);
+                    }
+                }
+                if lapsed_req {
+                    unasked.push(k.clone());
+                }
                 for v in &r.viewers {
                     if v.expires_at <= now {
                         stale.push((k.clone(), v.token));
@@ -1504,12 +1773,16 @@ impl Engine {
             // Records come in shard order; the events go out in key order, as they always have.
             lapsed.sort_by(|a, b| a.0.cmp(&b.0));
             stale.sort_by(|a, b| a.0.cmp(&b.0));
+            unasked.sort();
             let from = ev.len();
             for (key, token, reason) in lapsed {
                 self.end(&key, token, reason, now, ev);
             }
             for (key, token) in stale {
                 self.end(&key, token, EndReason::Expired, now, ev);
+            }
+            for key in unasked {
+                self.lapse_requests(&key, now, ev);
             }
             // Ending an owner may have promoted a waiter or reverted a delegation: those leases are new.
             for e in &ev[from..] {
@@ -1524,6 +1797,24 @@ impl Engine {
             self.records.retain(|r| !r.is_empty());
             let ttl = self.config.outcome_ttl_ms;
             self.outcomes.retain(|_, o| now.saturating_sub(o.at) < ttl);
+        }
+    }
+
+    /// Drop the requests of `key` whose time is up and tell the queue.
+    fn lapse_requests(&mut self, key: &str, now: Millis, ev: &mut Vec<Event>) {
+        let l = self.limits(key);
+        let Some(rec) = self.records.get_mut(key).map(Arc::make_mut) else {
+            return;
+        };
+        let mut any = false;
+        for c in rec.queue.iter_mut() {
+            if c.request.as_ref().is_some_and(|q| q.expires_at <= now) {
+                c.request = None;
+                any = true;
+            }
+        }
+        if any {
+            ev.push(queue_event(key, entries(rec, l, now, true), None));
         }
     }
 
@@ -1565,6 +1856,19 @@ impl Engine {
         now: Millis,
         ev: &mut Vec<Event>,
     ) -> bool {
+        self.end_then(key, token, reason, None, now, ev)
+    }
+
+    /// [`Self::end`], where `then` (a queued token) is promoted next if the owner's hold ended.
+    fn end_then(
+        &mut self,
+        key: &str,
+        token: Token,
+        reason: EndReason,
+        then: Option<Token>,
+        now: Millis,
+        ev: &mut Vec<Event>,
+    ) -> bool {
         let l = self.limits(key);
         let Some(rec) = self.records.get_mut(key).map(Arc::make_mut) else {
             return false;
@@ -1591,7 +1895,7 @@ impl Engine {
                 });
                 rec.owner = Some(back);
             } else {
-                promote(key, rec, l, now, ev);
+                promote(key, rec, l, now, then, ev);
             }
             true
         } else if rec.suspended.as_ref().is_some_and(|s| s.token == token) {
@@ -1633,14 +1937,16 @@ impl Engine {
     }
 }
 
-fn grant(c: &mut Claim, now: Millis, cut_in: bool) {
+/// Start `c`'s lease. Returns the request for a turn it had open, which this grant answers.
+fn grant(c: &mut Claim, now: Millis, cut_in: bool) -> Option<TurnRequest> {
     c.since = now;
     c.expires_at = now.saturating_add(c.window_ms);
     c.acked = false;
     c.cut_in = cut_in;
+    c.request.take()
 }
 
-fn granted(key: &str, c: &Claim, why: Option<Why>) -> Event {
+fn granted(key: &str, c: &Claim, why: Option<Why>, request: Option<TurnRequest>) -> Event {
     Event::Granted {
         seq: 0,
         key: key.to_owned(),
@@ -1648,6 +1954,7 @@ fn granted(key: &str, c: &Claim, why: Option<Why>) -> Event {
         expires_at: c.expires_at,
         cut_in: c.cut_in,
         why,
+        request,
     }
 }
 
@@ -1721,6 +2028,7 @@ fn entries(rec: &Record, l: Limits, now: Millis, live: bool) -> Vec<QueueEntry> 
                 effective: eff[i],
                 why,
                 intent: c.intent.clone(),
+                request: c.request.clone(),
             }
         })
         .collect()
@@ -1770,7 +2078,14 @@ fn queue_event(key: &str, queue: Vec<QueueEntry>, bypassed_by: Option<Bypass>) -
 /// Hand the free key to the next waiter. Highest effective urgency goes
 /// first. Within that level, the first `Short` waiter cuts in ahead of the
 /// level's head while the cut-in budget lasts; otherwise the head goes.
-fn promote(key: &str, rec: &mut Record, l: Limits, now: Millis, ev: &mut Vec<Event>) {
+fn promote(
+    key: &str,
+    rec: &mut Record,
+    l: Limits,
+    now: Millis,
+    then: Option<Token>,
+    ev: &mut Vec<Event>,
+) {
     if rec.queue.is_empty() {
         rec.cutin_spent_ms = 0;
         return;
@@ -1791,7 +2106,9 @@ fn promote(key: &str, rec: &mut Record, l: Limits, now: Millis, ev: &mut Vec<Eve
     } else {
         None
     };
+    let named = then.and_then(|t| rec.position(t));
     let (i, why) = match short {
+        _ if named.is_some() => (named.expect("checked"), Why::Admin),
         Some(i) if i != head => (i, Why::CutIn),
         _ if rec.queue[head].urgency == Urgency::High => (head, Why::Urgent),
         _ if top == Urgency::High => (head, Why::Aged),
@@ -1803,8 +2120,8 @@ fn promote(key: &str, rec: &mut Record, l: Limits, now: Millis, ev: &mut Vec<Eve
         rec.cutin_spent_ms = 0;
     }
     let mut next = rec.queue.remove(i).expect("index is in range");
-    grant(&mut next, now, why == Why::CutIn);
-    ev.push(granted(key, &next, Some(why)));
+    let answered = grant(&mut next, now, why == Why::CutIn);
+    ev.push(granted(key, &next, Some(why), answered));
     ev.push(queue_event(key, entries(rec, l, now, true), None));
     rec.owner = Some(next);
 }

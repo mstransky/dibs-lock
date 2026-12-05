@@ -69,7 +69,9 @@ impl Metrics {
             Event::QueueChanged { .. } => &self.queue_changed,
             Event::Reprioritized { .. } => &self.reprioritized,
             Event::ViewerJoined { .. } => &self.viewers_joined,
-            Event::ViewerLeft { .. } => return,
+            Event::ViewerLeft { .. } | Event::TurnRequested { .. } | Event::TurnDeclined { .. } => {
+                return
+            }
         };
         c.fetch_add(1, Relaxed);
     }

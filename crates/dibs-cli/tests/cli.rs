@@ -442,8 +442,10 @@ fn reserve_extend_status_and_break() {
     assert_eq!(s.json(&["break", "doc/7"])["result"], "ok");
     let (_, out, _) = s.dibs(&["status", "doc/7"]);
     assert!(out.contains("held by bo"), "{out}");
+    // A plain lease can be broken too (ADR 0013).
+    assert_eq!(s.json(&["break", "doc/7"])["result"], "ok");
     let (code, _, _) = s.dibs(&["break", "doc/7"]);
-    assert_eq!(code, 1, "the new owner holds a lease, not a reservation");
+    assert_eq!(code, 1, "nobody holds the key any more");
     drop(s);
     let _ = std::fs::remove_dir_all(&dir);
 }

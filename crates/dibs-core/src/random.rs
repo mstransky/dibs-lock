@@ -228,7 +228,23 @@ impl Run {
                 token: self.token(),
                 duration_ms: 1 + self.rng.below(4_000),
             },
-            94 => Command::Break { key },
+            94 => Command::Break {
+                key,
+                then: self.rng.chance(40).then(|| self.token()),
+            },
+            95..=96 => Command::RequestTurn {
+                key,
+                token: self.token(),
+                actor: self.actor(),
+                reason: self.rng.chance(50).then(|| "why".to_string()),
+                need_ms: self.rng.chance(50).then(|| self.rng.below(5_000)),
+            },
+            97 => Command::DeclineTurn {
+                key,
+                token: self.token(),
+                to: self.token(),
+                note: None,
+            },
             _ => Command::Tick,
         }
     }
