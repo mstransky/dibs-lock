@@ -156,6 +156,10 @@ reconnect the client renews what it holds, and a dropped connection shorter than
 If a write gets `unavailable`, Dibs may or may not have applied it: ask `outcome(idempotency_key)` before you retry.
 A new leader is normally ready in about 1.5 s. See [docs/deploy.md](https://gitlab.com/mstransky/dibs-lock/-/blob/main/docs/deploy.md) (HA).
 
+## Who is calling
+
+`connect({ actor: { id: "nightly-sync", kind: "code" } })`, or `connect(endpoint, actor)`. Kinds: `human`, `assisted` (an AI drafting for a present person), `autonomous` (an AI on its own), `code` (jobs and integrations). Without an actor the name comes from `$DIBS_ACTOR` (kind `$DIBS_ACTOR_KIND`, default `code`), else `<process>-<pid>`.
+
 ## See who has it
 
 <!-- docs:status-ts -->

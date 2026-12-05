@@ -11,7 +11,7 @@ dibs.connect("127.0.0.1:7878")          # or set DIBS_ENDPOINT and call nothing
 
 ## Install
 
-`pip install dibs-lock`, then `import dibs_lock`. Durations are seconds, as floats: `window=30`, `wait_timeout=120`.
+`pip install dibs-lock`, then `import dibs_lock`. Durations are seconds, as floats: `window=30`, `wait_timeout=120`. The exception is the `_ms` names (`set_policy(..., age_to_high_ms=...)`), which are milliseconds.
 
 ## Guard a function: one line
 
@@ -148,7 +148,7 @@ front: Dibs does not check who may call these routes. Routes, bodies and events:
 
 `dibs.connect(actor=dibs.Actor("nightly-sync", "code"))`. Kinds: `human`, `assisted` (an AI drafting
 for a present person), `autonomous` (an AI on its own), `code` (jobs and integrations). Without an
-actor the name comes from `$DIBS_ACTOR` (kind `$DIBS_ACTOR_KIND`, default `code`).
+actor the name comes from `$DIBS_ACTOR` (kind `$DIBS_ACTOR_KIND`, default `code`), else `<script>-<pid>`.
 
 ## Several nodes (a cluster)
 

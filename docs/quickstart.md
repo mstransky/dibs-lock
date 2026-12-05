@@ -13,7 +13,7 @@ Pick one.
 ```sh
 git clone https://gitlab.com/mstransky/dibs-lock.git && cd dibs-lock
 docker build -t dibs .
-docker run -d --name dibs -p 7878:7878 dibs
+docker run -d --name dibs -p 7878:7878 -v dibs-data:/data dibs
 ```
 
 **A release binary:** download `dibsd` and `dibs` from the project's releases (once a release is published), then
@@ -28,8 +28,9 @@ TLS and auth).
 
 ## 2. See the queue
 
-`dibs` is the command-line client. With Docker, run it as `docker exec dibs dibs ...`; otherwise point it at the server
-with `--addr 127.0.0.1:7878`.
+`dibs` is the command-line client. With Docker it is inside the image: `docker exec dibs dibs ...`. Built from source it
+is `target/release/dibs` (put that folder on your PATH, or type the path). It talks to `127.0.0.1:7878` unless you pass
+`--addr HOST:PORT` or set `DIBS_ADDR`. No server yet? `dibs dev` starts a throwaway one.
 
 ```sh
 dibs ping                                                            # ok now=...

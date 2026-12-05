@@ -20,7 +20,8 @@ docker exec dibs dibs ping          # prints: ok now=...
 
 That is a single node listening on port 7878 with state saved to a volume.
 No flags, no cluster, no config file. Point your app at `localhost:7878`.
-Without Docker: `cargo run --release -p dibsd` (in memory, `127.0.0.1:7878`).
+Without Docker: `cargo run --release -p dibsd -- --data ./data` (`127.0.0.1:7878`, state saved in `./data`; leave out
+`--data` for a memory-only server).
 
 ## 0. What exists today
 
@@ -190,7 +191,7 @@ lease.Report(version, "total", "status");
   screen opens, keep it alive with a heartbeat through your backend (the exposed API: `POST /dibs/leases/{id}/heartbeat`),
   and release on save or close. Your save endpoint still checks the version.
 - **Background tabs.** Browsers throttle timers in hidden tabs (often to one tick a minute), so a 30 s lease can lapse while
-  the tab is hidden. Use a longer lease for edit sessions, send a heartbeat when the tab becomes visible again, and treat
+  the tab is hidden. Raise `dibs.lease-ttl` (Java; `ExposeLeaseTtl` in .NET, `leaseTtl` in TypeScript, `lease_ttl` in Python) for edit sessions, send a heartbeat when the tab becomes visible again, and treat
   `ok: false` as "someone may have edited meanwhile: re-read before saving".
 - **Offline work is not supported.** A lease is a liveness claim: with no renewals it lapses, and the next waiter goes
   ahead. For hours offline, keep the draft and the base version locally; on return take the key through the queue and let

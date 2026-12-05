@@ -21,13 +21,15 @@ check.
   eslint-plugin step. Two things only Linux CI showed were fixed: a clippy error on Rust 1.88 in the soak tool, and a
   socket-buffer assumption in one test. `rust-windows` is manual (it needs GitLab's paid Windows runner).
 - `dibs lint`, the agent kit and its fresh-clone check, 29 compiled doc snippets, a "how it works inside" page per SDK,
-  Java Testcontainers, the manual publish jobs (never run).
+  Java Testcontainers, the manual publish jobs (`publish-maven-central` has run, for 0.2.0; the PyPI, npm and NuGet
+  packages were uploaded by hand from a laptop, and those three CI jobs have never run).
 - SDKs and CLI send the secret and speak TLS; connection cap and rate limit; tokens bound to the caller's name; fuzz
   targets; certificate reload.
 
 **Missing or open, roughly by how much it matters before a public release**
-1. **Not yet seen in CI:** the `v0.1.1` tag pipeline result (kaniko and manifest-tool images, `release-windows`,
-   `bundle-dibsd`), the scheduled `bench`, `audit`, `soak` and `fuzz` jobs (they need a pipeline schedule) and every
+1. **Not yet seen in CI:** the scheduled `bench`, `audit`, `soak` and `fuzz` jobs (a schedule exists; wait for its
+   first run) and the `publish-npm`, `publish-pypi` and `publish-nuget` jobs (`publish-maven-central` has run). The
+   `v0.2.0` and `v0.2.1` tag pipelines were green.
    `publish-*` job.
 2. **Stress and chaos** (M6): a days-long run. **The first 24-hour run (laptop, 2026-11-30) failed with one "two owners"
    violation, cause unknown; the rerun (2026-12-02) passed with 0 violations (see [performance.md](performance.md)).** A one-hour soak on a three-node arm64 cluster passed, and so are kills,
@@ -39,11 +41,12 @@ check.
 5. **Operate** (M5): a reboot check on Windows Server. (Metrics, the Grafana dashboard and alert rules are done; the
    version-conflict rate was dropped on purpose, see M5.)
 6. **Adoption** (not engineering, but it decides whether anyone finds Dibs): a quick start that needs only Docker, a
-   recorded demo, honest limits on the first screen, a docs site (the `pages` job is written, never run), a push mirror (set up 2026-12-01, to a private GitHub repo until launch) and registry listings. Written already: the Question issue template, a good
+   recorded demo, honest limits on the first screen, a docs site (live at https://mstransky.gitlab.io/dibs-lock/), a push mirror (a public, read-only GitHub copy) and registry listings (done, see 7). Written already: the Question issue template, a good
    first issues note, the settings, mirror and launch text ([going-public.md](going-public.md)), comparison pages
    ([compare.md](compare.md)), [for-agents.md](for-agents.md), an examples index and a two-agent demo.
 7. **Registries:** the names are final (`dibs-lock` everywhere, [ADR 0005](decisions/0005-naming-and-registry-ids.md);
-   register them soon) and the publish jobs are written but never run.
+   registered) and published: PyPI, npm and NuGet 0.2.1, Maven Central 0.2.0. The 0.2.1 Java packages are not on Central
+   yet (same code; the `publish-maven-central` job on the `v0.2.1` pipeline is still manual).
 
 ## To do for you (only you can do these)
 
@@ -51,20 +54,23 @@ Things the agents cannot do: they need an account, a credential, a runner, or a 
 
 **Accounts and credentials**
 - [x] Name: `dibs` stays (decided). It is taken on crates.io, npm and PyPI, so the public registries need a scope or another name later.
-- [ ] **Publish to GitLab (private for now), after the SDKs, tests, full function set and the readable docs are done.**
-  Plan: the GitLab Package Registry (NuGet, npm, PyPI, Maven), a tag-triggered CI job that publishes with `CI_JOB_TOKEN`,
-  and a read-only deploy token for anyone who installs. Needs from you: the GitLab host and the group path (the npm
-  scope and the Maven `groupId` follow from it). Public registries (NuGet, npm, PyPI, Maven Central) wait until people use it.
+- [x] **Published to the public registries** (not the GitLab Package Registry, which was the first plan): PyPI, npm and
+  NuGet 0.2.1 (uploaded by hand from a laptop), Maven Central 0.2.0 (the manual `publish-maven-central` job). CI jobs
+  for the three hand uploads, with protected variables, are a later idea; the existing `publish-npm`, `publish-pypi`
+  and `publish-nuget` jobs have never run.
 - [ ] A release page for the prebuilt binaries. The tag pipeline now builds Linux x86_64 and aarch64 (static) and pushes the `dibs` image to the registry (`container-image`, kaniko; written, first run on the next tag). The image is now one tag for amd64 and arm64 (a kaniko run per platform, then `manifest-tool`; the Dockerfile has no RUN step so arm64 needs no emulation), and a tag also builds the Windows binaries into a zip and runs the service smoke test on GitLab's Windows runner (`release-windows`), plus a manual `rust-arm64` test job. All written, none run yet: the first tag is the test.
-- [ ] Pipeline schedules in GitLab for the `bench`, `audit` and `fuzz` jobs; they have never run. Look at the first
-  pipeline of the current commit, the Windows job in particular (it is allowed to fail until you have seen it pass).
+- [x] Pipeline schedule in GitLab for the `bench`, `audit`, `soak` and `fuzz` jobs (created). Still to do: look at the
+  first scheduled run, job by job (they are allowed to fail, so the pipeline colour alone says nothing).
 - [ ] **Security audit, two passes.** (1) Done 2026-12-04, source `bdd6e77`: an AI-assisted pass (not an external review) found four issues, fixed with tests in `f515924`, `d9afb76` and `81249ab` (`set_policy` not bound to the caller's prefixes, a `release` overwriting another client's idempotency outcome, no caps on key size and record, viewer and outcome counts, silent connections filling every slot), and left two CI questions that only the GitLab project settings can answer (separate caches for protected refs; protected variables and a protected `v*` tag). The planned pass was: An AI-assisted pass with the Cloudflare `security-audit` skill
   (github.com/cloudflare/security-audit-skill, MIT; read on 2026-12-01: no network code, source-first, needs a no-network
   sandbox for any execution, so Docker with the network off on this machine). Run it after the 24-hour chaos run, scoped to
   the `dibsd` request path, auth and TLS, Raft and snapshots, the CLI and the CI and publish jobs. Every confirmed finding gets
   a fix and a test or a written accepted risk in [security.md](security.md); call it an AI-assisted audit, never an external
   review. (2) The external human review: you ask for it.
-- [ ] Maven Central: the namespace `io.gitlab.mstransky` is verified (2026-12-01). The `publish-maven-central` job and a `central` profile in every Java pom (sources, javadoc, signatures, upload; checked locally with a throwaway key) are written, never run. Still yours: a Central user token and a GPG key (public part to a key server), stored as the masked, protected CI variables `CENTRAL_USERNAME`, `CENTRAL_PASSWORD`, `GPG_PRIVATE_KEY` (base64) and `GPG_PASSPHRASE`. Uploads wait in the portal until you press Publish.
+- [x] Maven Central: the namespace `io.gitlab.mstransky` is verified (2026-12-01) and 0.2.0 is published (all seven
+  modules). The masked, protected CI variables `CENTRAL_USERNAME`, `CENTRAL_PASSWORD`, `GPG_PRIVATE_KEY` (base64) and
+  `GPG_PASSPHRASE` are set. 0.2.1 is not published (same Java code). Still yours: check that the public GPG key is on a
+  key server. Uploads wait in the portal until you press Publish.
 
 **Decisions**
 - [x] **Conformance runs in the SDKs: decided not to (2026-11-28, option a).** The Rust runner checks the server against the fixtures and each SDK has its own tests against a real `dibsd`; a second runner per language would repeat the server check. Revisit when someone outside the project writes an SDK and wants a conformance kit. The options were: The fixtures (`conformance/*.ndjson`) are ops and expected events, but the SDKs
@@ -86,7 +92,7 @@ Things the agents cannot do: they need an account, a credential, a runner, or a 
 - A coverage table (every protocol op has one call in every SDK) in `docs/sdk-spec.md`.
 
 **What is left in the SDKs (approved; agents do these)**
-- All four: publishing (above). The `dibsd` binary now ships inside the test-server packages (`scripts/bundle-dibsd.sh`); the `bundle-dibsd` CI job runs it for linux-x64 on tags (other platforms and the packing jobs come with publishing). The manual `publish-npm`, `publish-pypi`, `publish-maven` and `publish-nuget` jobs (tags only, job token, GitLab Package Registry) are written but have never run; `publish-maven` deploys the client and then jpa, spring, junit, testcontainers, starter and starter-test, in that order (each its own project; the client is installed locally first because the rest depend on it).
+- All four: published to PyPI, npm, NuGet and Maven Central (see above). The `dibsd` binary now ships inside the test-server packages (`scripts/bundle-dibsd.sh`); the `bundle-dibsd` CI job runs it for linux-x64 on tags (other platforms and the packing jobs come with publishing). The manual `publish-npm`, `publish-pypi`, `publish-maven` and `publish-nuget` jobs (tags only, job token, GitLab Package Registry) are written but have never run; `publish-maven` deploys the client and then jpa, spring, junit, testcontainers, starter and starter-test, in that order (each its own project; the client is installed locally first because the rest depend on it).
 - Java: (`dibs-testcontainers` is done too; `@Held`, the Boot starters `dibs-spring-boot-starter` and `-test`, the Spring Data JPA
   sample `examples/notes-api-spring` and the WebFlux filter `DibsWebFilter` are done.)
 - Readable docs: `docs/sdks.md` (one task-by-task page for all four languages) is written; still to do is a short
@@ -306,7 +312,7 @@ searching each SDK's source, so a "?" means the search found nothing and I did n
   has already aged stays aged when the policy is removed.
 - [x] **Web middleware** for the other stacks: Python ASGI and WSGI are done (`dibs_lock.web`, one rule per
   route, 423/503/400 like the others, tested against a real `dibsd`); TypeScript has `guard`. Java too now: `DibsFilter` in `sdk/java/spring` (Servlet filter plus Spring Boot auto-configuration from `dibs.*`
-  properties, tested against a real `dibsd`). Not done: a WebFlux variant.
+  properties, tested against a real `dibsd`). WebFlux has `DibsWebFilter` too (the exposed HTTP API is servlet only).
 - [x] **`poll(keys, last)`** in all four SDKs: records that changed since the last look (owner, queue, viewers,
   version), for a page that polls and takes the lock when the person starts typing; tested against a real `dibsd`.
   Server-side filtering by a per-record revision would save bandwidth; not needed yet.

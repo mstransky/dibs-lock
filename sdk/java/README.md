@@ -157,12 +157,14 @@ dibs.lease-ttl=30s
 
 | Route | Does |
 |---|---|
-| `POST /dibs/hold` `{key, queue?, window_ms?, wait_timeout_ms?, urgency?, intent?}` | takes the key; answers `{lease, token, idempotency_key}` |
+| `POST /dibs/hold` `{key, queue?, window_ms?, wait_timeout_ms?, urgency?, short_work?, intent?}` | takes the key; answers `{lease, token, idempotency_key}` |
 | `POST /dibs/leases/{lease}/heartbeat` | "I am still here"; answers `{ok, lost, reason}` |
 | `POST /dibs/leases/{lease}/report` `{version, fields}` | the version you saved, sent with the release |
 | `POST /dibs/leases/{lease}/delegate` `{to}` | hand the key to another actor |
 | `DELETE /dibs/leases/{lease}` | release |
 | `POST /dibs/reprioritize`, `PUT /dibs/policy` | operator actions: put these behind your own role check |
+
+Two defaults to know. `queue` is **false**: if someone else has the key the call answers `423 locked` at once. Send `"queue": true` (with `wait_timeout_ms`) to wait in line; the call then blocks until your turn, and a wait that runs out answers `423` too. And `window_ms` is the lease window inside Dibs (default 30 s), which your app renews for you. It is not the heartbeat limit: that is `dibs.lease-ttl`.
 
 The whole lifecycle from a page:
 
@@ -183,6 +185,13 @@ clearInterval(beat);
 await fetch(`/dibs/leases/${lease}`, { method: "DELETE" });
 // on pagehide: fetch(url, { method: "DELETE", keepalive: true })
 ```
+
+**Hidden tabs.** Browsers slow timers in a background tab (often to one tick a minute), so a 10 s heartbeat can go quiet for longer than `dibs.lease-ttl` and the lease is released. For an edit screen raise `dibs.lease-ttl` (for example `5m`), and send one heartbeat as soon as the tab is visible again:
+
+```js
+document.addEventListener("visibilitychange", () => { if (!document.hidden) beatNow(); });
+```
+If that heartbeat answers `ok: false`, someone may have edited meanwhile: re-read the record before saving.
 
 How it works, so you can reason about failures:
 
@@ -224,7 +233,7 @@ Map<String, Object> rec = dibs.status("order/42");   // owner, queue, viewers, o
 
 `Dibs.connect(endpoint, new Actor("nightly-sync", "code"))`. Kinds: `human`, `assisted` (an AI drafting for a
 present person), `autonomous` (an AI on its own), `code` (jobs and integrations). Without an actor the name
-comes from `$DIBS_ACTOR` (kind `$DIBS_ACTOR_KIND`, default `code`).
+comes from `$DIBS_ACTOR` (kind `$DIBS_ACTOR_KIND`, default `code`), else `java-<pid>`.
 
 ## A server with a secret or TLS
 
