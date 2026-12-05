@@ -231,6 +231,7 @@ impl Run {
             94 => Command::Break {
                 key,
                 then: self.rng.chance(40).then(|| self.token()),
+                by: None,
             },
             95..=96 => Command::RequestTurn {
                 key,

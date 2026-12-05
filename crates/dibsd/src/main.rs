@@ -232,6 +232,9 @@ fn parse_opts() -> Result<Opts, String> {
             "--max-window-ms" => o.config.max_window_ms = num(val()?)?,
             "--reserve-max-ms" => o.config.reserve_max_ms = num(val()?)?,
             "--reserve-max-total-ms" => o.config.reserve_max_total_ms = num(val()?)?,
+            "--request-ttl-ms" => o.config.request_ttl_ms = num(val()?)?,
+            "--request-gap-ms" => o.config.request_gap_ms = num(val()?)?,
+            "--max-reason-bytes" => o.config.max_reason_bytes = num(val()?)? as usize,
             "--event-queue-max" => o.config.event_queue_max = num(val()?)? as usize,
             "--change-log-len" => o.config.change_log_len = num(val()?)? as usize,
             "--change-log-ttl-ms" => o.config.change_log_ttl_ms = num(val()?)?,
@@ -239,7 +242,7 @@ fn parse_opts() -> Result<Opts, String> {
                 println!(
                     "dibsd [--dev [--manual-clock]] [--listen ADDR] [--data DIR] [--tick-ms N] [--snapshot-ms N]\n      \
                      [--cutin-cap-ms N] [--outcome-ttl-ms N] [--max-queue N] [--event-queue-max N]\n      \
-                     [--tls-cert FILE --tls-key FILE [--tls-client-ca FILE]] [--tls-reload-secs N] [--auth-file FILE] [--peer-secret-file FILE] [--peer-tls-cert FILE --peer-tls-key FILE --peer-tls-ca FILE] [--max-window-ms N] [--reserve-max-ms N] [--reserve-max-total-ms N] [--max-line-bytes N] [--max-status-keys N] [--max-subscriptions N] [--max-outbound-bytes N] [--idle-timeout-ms N] [--first-request-timeout-ms N] [--max-key-bytes N] [--max-list-entries N] [--max-viewers N] [--max-records N] [--max-outcomes N] [--refuse-behind INTENT,...] [--max-connections N] [--max-connections-per-ip N] [--max-requests-per-sec N] [--request-burst N]\n      \
+                     [--tls-cert FILE --tls-key FILE [--tls-client-ca FILE]] [--tls-reload-secs N] [--auth-file FILE] [--peer-secret-file FILE] [--peer-tls-cert FILE --peer-tls-key FILE --peer-tls-ca FILE] [--max-window-ms N] [--reserve-max-ms N] [--reserve-max-total-ms N] [--request-ttl-ms N] [--request-gap-ms N] [--max-reason-bytes N] [--max-line-bytes N] [--max-status-keys N] [--max-subscriptions N] [--max-outbound-bytes N] [--idle-timeout-ms N] [--first-request-timeout-ms N] [--max-key-bytes N] [--max-list-entries N] [--max-viewers N] [--max-records N] [--max-outcomes N] [--refuse-behind INTENT,...] [--max-connections N] [--max-connections-per-ip N] [--max-requests-per-sec N] [--request-burst N]\n      \
                      [--change-log-len N] [--change-log-ttl-ms N]\n      \
                      [--age-to-high-ms N] [--policy FILE] [--admin-listen ADDR] [--audit-log FILE|-]\n      \
                      [--node-id N --peers ID=PEER@CLIENT,... --data DIR [--no-flush]]"
@@ -841,11 +844,22 @@ impl Hub {
                 ),
             );
         }
-        if op == "break" && !who.break_ {
+        if matches!(op, "break" | "requests") && !who.break_ {
             return deny(
                 "forbidden",
                 format!("`{}` has no `+break` capability in the auth file", who.name),
             );
+        }
+        // `requests` names a range of keys by `prefix`: the same scoping as `set_policy`, and no prefix at all means
+        // every key, so only an identity without key prefixes may ask that.
+        if op == "requests" {
+            let p = req.get("prefix").and_then(Value::as_str).unwrap_or("");
+            if !who.may_set_policy(p) {
+                return deny(
+                    "forbidden",
+                    format!("`{}` may not list requests for prefix `{p}`", who.name),
+                );
+            }
         }
         // `set_policy` names a range of keys by `prefix`, not by `key`, so it needs the same scoping: every key under
         // the prefix must be one the client may use. A missing prefix falls through to the parse error.
@@ -864,7 +878,7 @@ impl Hub {
         // key (ended, or never issued) goes through: the engine answers it as it would anyway.
         if matches!(
             op,
-            "renew" | "release" | "leave" | "delegate" | "reserve" | "extend"
+            "renew" | "release" | "leave" | "delegate" | "decline_turn" | "reserve" | "extend"
         ) {
             let key = req.get("key").and_then(Value::as_str);
             let token = req.get("token").and_then(Value::as_u64);
@@ -887,7 +901,7 @@ impl Hub {
     /// Handle one request line; returns the reply line.
     fn handle(&mut self, conn: ConnId, line: &str) -> Value {
         self.metrics.request();
-        let req: Value = match serde_json::from_str(line) {
+        let mut req: Value = match serde_json::from_str(line) {
             Ok(v) => v,
             Err(e) => {
                 return json!({"result": "error", "code": "bad_request", "message": e.to_string()})
@@ -899,6 +913,17 @@ impl Hub {
         if let Some(refusal) = self.check_auth(conn, &req, &id, op) {
             return refusal;
         }
+        // The audit names who broke a hold: the authenticated client, never a name the caller sends.
+        if op == "break" {
+            let by = self.who.get(&conn).map(|w| json!(w.name));
+            if let Some(o) = req.as_object_mut() {
+                match by {
+                    Some(by) => o.insert("by".into(), by),
+                    None => o.remove("by"),
+                };
+            }
+        }
+        let op = req.get("op").and_then(Value::as_str).unwrap_or("");
         if matches!(op, "reserve" | "extend") && !self.durable {
             return json!({"id": id, "result": "error", "code": "bad_request",
                 "message": "a reservation must survive a restart: start dibsd with --data (or as a cluster node; --dev is for tests)"});
@@ -1012,6 +1037,13 @@ impl Hub {
                 self.subscribe(&k, conn);
                 self.watching.insert((k.clone(), conn));
                 return Value::Null;
+            }
+            ("requests", _) => {
+                let prefix = req.get("prefix").and_then(Value::as_str).unwrap_or("");
+                let now = self.now();
+                let list = self
+                    .read(|e| serde_json::to_value(e.requests(prefix, now)).expect("serialize"));
+                json!({"result": "requests", "requests": list})
             }
             ("unwatch", Some(k)) => {
                 self.unsubscribe(&k, conn);

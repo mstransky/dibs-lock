@@ -59,7 +59,7 @@ pub const ERRORS: &[ErrorInfo] = &[
     },
     ErrorInfo {
         code: "not_reserved",
-        hint: "the key is not held as an offline reservation: reserve it first, or there is nothing to extend or break.",
+        hint: "the key is not held as an offline reservation: reserve it first, or there is nothing to extend.",
     },
     ErrorInfo {
         code: "reserved",

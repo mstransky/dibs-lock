@@ -19,7 +19,10 @@ A reply is always written before the events it caused.
 | `delegate` | `key`, `token` (owner), `to` (waiter token) | `ok` · `error` |
 | `reserve` | `key`, `token` (owner), `duration_ms` | `owner{token,expires_at}` · `error` (`invalid_window`, `limit_exceeded`, `not_owner`, `unknown_token`, or `bad_request` on a server without `--data`). Needs `+reserve` with `--auth-file`. See *Offline reservations* |
 | `extend` | `key`, `token` (owner), `duration_ms` | `owner{token,expires_at}` · `error` (`not_reserved`, and the `reserve` ones). Never moves the end earlier. Needs `+reserve` |
-| `break` | `key` | `ok` · `error` (`not_reserved`, `unknown_token`). Ends the reservation whoever holds it and promotes the next waiter. Needs `+break` |
+| `break` | `key`, `then?` (a queued token) | `ok` · `error` (`unknown_token` when nobody holds the key, `not_queued` when `then` is not waiting). Ends a lease or a reservation whoever holds it (reason `broken`) and promotes `then`, else the next waiter. The grant carries `why: admin` when `then` is named. Needs `+break`; the audit names the authenticated client |
+| `request_turn` | `key`, `token` (a waiter), `actor{id,kind,principal?}` (who asks), `reason?`, `need_ms?` | `ok` · `error` (`not_queued`, `limit_exceeded`). One open request per claim; a new one replaces it after `--request-gap-ms`. See *Request for turn* |
+| `decline_turn` | `key`, `token` (owner), `to` (the asking waiter's token), `note?` | `ok` · `error` (`not_owner`, `not_queued`, `limit_exceeded`) |
+| `requests` | `prefix?` | `requests{requests[]}`: open requests oldest first, each `{key, token, waiter, request, owner?, reserved_ms_left?}`. Needs `+break`, and a prefix inside the credential's key prefixes |
 | `observe` | `key`, `actor{id,kind,principal?}`, `window_ms`, `fields?` (string[]) | `viewer{token,expires_at}` · `error` |
 | `status` | `key` | `status{record, queue}` (`record` is `null` if idle) |
 | `status_many` | `keys` (string[]) | `status_many{records}` (map key → record; idle keys omitted) |
@@ -137,6 +140,23 @@ Design and reasons: [ADR 0012](decisions/0012-offline-reservations.md).
 - CLI: `dibs reserve KEY TOKEN --duration-ms N`, `dibs extend KEY TOKEN --duration-ms N`, `dibs break KEY`; `dibs status`
   shows "reserved for offline editing (no heartbeat), ends in N ms"; `dibs set-policy PREFIX --reserve-max-total-ms N`.
 
+## Request for turn
+
+A waiter asks the owner for the key ([ADR 0013](decisions/0013-request-for-turn.md)); nothing is taken from anyone.
+
+- `request_turn{key, token, actor, reason?, need_ms?}` records one open request on a queued claim. The queue shows it in
+  `status.queue[].request` and in `queue_changed`, and a `turn_requested` event is sent. `actor` is who asks (a human
+  may ask for an agent). A new request replaces the old one once `--request-gap-ms` has passed (default 30 s, else
+  `limit_exceeded`); `reason` is at most `--max-reason-bytes` (default 280). It lapses after `--request-ttl-ms` (default
+  10 minutes) of silence. The order of the queue never changes.
+- The owner accepts with `delegate` (the grant carries the request it answered) or declines with `decline_turn`, which
+  sends `turn_declined`. A reservation owner cannot delegate, so only an administrator sees its request.
+- An administrator lists requests with `requests` and may `break` the hold, naming who goes next with `then`.
+  Dibs never breaks a hold itself.
+- Metrics: `dibs_turn_requests_total`, `dibs_turn_declines_total`, `dibs_turn_requests_answered_total`,
+  `dibs_grants_admin_total`. The audit log has `turn_requested`, `turn_declined`, `broken` (with `by`) and
+  `answered_request` on `granted`.
+
 ## Cluster
 
 `dibsd --node-id N --peers 1=PEER@CLIENT,2=PEER@CLIENT,3=PEER@CLIENT --data DIR`
@@ -229,10 +249,13 @@ writes its own log.
 
 | `event` | Extra fields |
 |---|---|
-| `granted` | `why` (`immediate` for a free key, else `urgent`/`aged`/`cut_in`/`fifo`, or `null`), `delegated` (true when `why` is null), `cut_in`, `expires_at`, `seq` |
+| `granted` | `why` (`immediate` for a free key, else `urgent`/`aged`/`cut_in`/`fifo`/`admin`, or `null`), `delegated` (true when `why` is null), `cut_in`, `expires_at`, `answered_request`, `seq` |
 | `reverted` | `seq` |
 | `ended` | `reason` (`released`/`left`/`expired`/`not_acked`), `seq` |
 | `reprioritized` | `from`, `to`, `by`, `seq` |
+| `turn_requested` | `by`, `reason`, `need_ms`, `seq` |
+| `turn_declined` | `by`, `note`, `seq` |
+| `broken` | `by` (the administrator), `then` |
 
 A node that restarts replays entries after its last snapshot, so lines can
 repeat; `(key, seq)` identifies one (an `immediate` grant has no `seq`).
@@ -273,7 +296,7 @@ is:
 - A credential with key prefixes may only name keys that start with one of them (`key` and every entry of `keys`), else
   `error{forbidden}`. Without prefixes any key is allowed.
 - Words that start with `+` after the name are capabilities, not prefixes: `SECRET NAME [PREFIX ...] [+reserve] [+break]`.
-  Without `+reserve` the ops `reserve` and `extend` get `error{forbidden}`; `break` needs `+break`. Key prefixes still
+  Without `+reserve` the ops `reserve` and `extend` get `error{forbidden}`; `break` and `requests` need `+break`. Key prefixes still
   apply, and a token can only be extended by the client it was issued to.
 
 Authentication belongs to the connection: a new connection, or one reconnected after a leader change, authenticates
@@ -327,7 +350,7 @@ generated from `crates/dibs-core/src/errors.rs`.
 | `intent_refused` | someone ahead of you declared an intent this server will not queue behind (for example delete), so the record is about to change or vanish; nothing was queued. Reload the record and ask again later. |
 | `unauthorized` | this server needs credentials: send an auth request with your token as the first request on the connection. |
 | `forbidden` | your credentials do not allow this actor id, this key or this token (it was issued to another client); see the message for what they allow. |
-| `not_reserved` | the key is not held as an offline reservation: reserve it first, or there is nothing to extend or break. |
+| `not_reserved` | the key is not held as an offline reservation: reserve it first, or there is nothing to extend. |
 | `reserved` | the key is held as an offline reservation, which cannot be delegated: the holder releases it, or an administrator breaks it. |
 | `bad_request` | the request is malformed or the op is unknown; see the message and the op table in docs/protocol.md. |
 | `too_many_keys` | status_many takes at most --max-status-keys keys per request; split the list and ask again. |
@@ -351,13 +374,15 @@ answer), so a UI that shows the owner reads `status` after each event as well; `
 
 | `event` | Fields | Meaning |
 |---|---|---|
-| `granted` | `seq`, `key`, `token`, `expires_at`, `cut_in`, `why?` | `token` owns `key`; must `renew` before `expires_at`. `why` = `urgent`/`aged`/`cut_in`/`fifo` (absent for a delegation) |
+| `granted` | `seq`, `key`, `token`, `expires_at`, `cut_in`, `why?`, `request?` | `token` owns `key`; must `renew` before `expires_at`. `why` = `urgent`/`aged`/`cut_in`/`fifo`/`admin` (absent for a delegation); `request` is the turn request this grant answered |
 | `reverted` | `seq`, `key`, `token`, `expires_at` | delegator owns `key` again |
 | `ended` | `seq`, `key`, `token`, `reason` (`released`/`left`/`expired`/`not_acked`/`broken`) | claim is gone |
 | `reserved` | `seq`, `key`, `token`, `expires_at`, `first_at` | `token` holds `key` as an offline reservation until `expires_at` (sent on `reserve` and on every `extend`) |
 | `changed` | `seq`, `key`, `token`, `change{version,fields}` | a writer committed a new version |
 | `queue_changed` | `seq`, `key`, `depth`, `queue[]`, `bypassed_by?` | waiters changed (UI: "2 actors waiting"). `queue` is the projected promotion order; `bypassed_by{token,why,over[]}` says who was moved ahead of whom |
 | `reprioritized` | `seq`, `key`, `token`, `from`, `to`, `actor` | a waiter's urgency was changed by `actor` (audit) |
+| `turn_requested` | `seq`, `key`, `token`, `request{actor,reason?,need_ms?,at,expires_at}` | waiter `token` asks the owner for a turn |
+| `turn_declined` | `seq`, `key`, `token`, `actor`, `note?` | the owner declined the request of `token` |
 | `viewer_joined` | `seq`, `key`, `token`, `actor` | someone started observing `key` |
 | `viewer_left` | `seq`, `key`, `token`, `reason` (`left`/`expired`) | viewer is gone |
 

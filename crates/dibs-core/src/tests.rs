@@ -2397,6 +2397,7 @@ fn break_ends_a_reservation_and_promotes_the_next_waiter() {
         Command::Break {
             key: K.into(),
             then: None,
+            by: None,
         },
         3,
     );
@@ -2414,7 +2415,8 @@ fn break_ends_a_reservation_and_promotes_the_next_waiter() {
         e.apply(
             Command::Break {
                 key: K.into(),
-                then: None
+                then: None,
+                by: None
             },
             4
         )
@@ -2426,7 +2428,8 @@ fn break_ends_a_reservation_and_promotes_the_next_waiter() {
         e.apply(
             Command::Break {
                 key: K.into(),
-                then: None
+                then: None,
+                by: None
             },
             5
         )
@@ -2898,7 +2901,8 @@ fn break_with_then_serves_the_named_waiter_with_why_admin() {
         e.apply(
             Command::Break {
                 key: K.into(),
-                then: Some(999)
+                then: Some(999),
+                by: None
             },
             20
         )
@@ -2912,6 +2916,7 @@ fn break_with_then_serves_the_named_waiter_with_why_admin() {
         Command::Break {
             key: K.into(),
             then: Some(c),
+            by: None,
         },
         20,
     );
@@ -2943,6 +2948,7 @@ fn break_on_a_plain_lease_without_then_uses_the_usual_order() {
         Command::Break {
             key: K.into(),
             then: None,
+            by: None,
         },
         5,
     );
@@ -2972,7 +2978,8 @@ fn the_wire_forms_of_the_new_commands_parse() {
         c,
         Command::Break {
             key: "k".into(),
-            then: None
+            then: None,
+            by: None
         }
     );
     let c: Command = serde_json::from_str(

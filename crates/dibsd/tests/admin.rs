@@ -132,6 +132,16 @@ fn metrics_follow_the_queue() {
     assert_eq!(keys["keys"][0]["owner"]["actor"], "alice");
     assert_eq!(keys["keys"][0]["waiting"].as_array().unwrap().len(), 2);
 
+    // A request for a turn and an administrator break show up as counters (ADR 0013).
+    let bt = b_token(&mut b);
+    let r = b.call(&format!(
+        r#"{{"id":9,"op":"request_turn","key":"k","token":{bt},"actor":{{"id":"bob","kind":"human"}}}}"#
+    ));
+    assert_eq!(r["result"], "ok");
+    let (_, m) = http(&s.admin, "GET", "/metrics");
+    assert_eq!(sample(&m, "dibs_turn_requests_total"), 1);
+    assert_eq!(sample(&m, "dibs_turn_declines_total"), 0);
+
     // Releasing promotes the waiters one by one: the depth falls.
     let t = ra["token"].as_u64().unwrap();
     let r = a.call(&format!(
@@ -145,6 +155,12 @@ fn metrics_follow_the_queue() {
         m.contains("dibs_claims_ended_total{reason=\"released\"} 1"),
         "{m}"
     );
+}
+
+fn b_token(b: &mut Client) -> u64 {
+    // Bob queued with id 1 above; ask the server for his queue entry through status.
+    let r = b.call(r#"{"id":8,"op":"status","key":"k"}"#);
+    r["queue"][0]["token"].as_u64().unwrap()
 }
 
 fn free_addr() -> String {

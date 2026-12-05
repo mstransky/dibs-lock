@@ -467,6 +467,9 @@ pub enum Command {
         key: String,
         #[serde(default)]
         then: Option<Token>,
+        /// Who ended it (the server fills this from the authenticated client); for the audit only.
+        #[serde(default)]
+        by: Option<String>,
     },
     /// A queued claim asks the owner to go ahead. Replaces its earlier request.
     RequestTurn {
@@ -931,7 +934,7 @@ impl Engine {
                 token,
                 duration_ms,
             } => self.reserve(&key, token, duration_ms, true, now, &mut ev),
-            Command::Break { key, then } => self.break_hold(&key, then, now, &mut ev),
+            Command::Break { key, then, .. } => self.break_hold(&key, then, now, &mut ev),
             Command::RequestTurn {
                 key,
                 token,
