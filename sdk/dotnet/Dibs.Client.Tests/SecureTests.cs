@@ -33,9 +33,10 @@ public class SecureTests
             Assert.Equal("forbidden", e.Code);
         }
 
-        // A wrong or missing secret never gets a connection, so the client reports the server as unavailable.
-        await Assert.ThrowsAsync<DibsUnavailableException>(() =>
+        // A wrong secret is the server's `unauthorized`, not an outage (sdk-spec: it is never retried as if the server were down).
+        var bad = await Assert.ThrowsAsync<DibsProtocolException>(() =>
             DibsClient.ConnectAsync(ok with { Token = "not-the-secret-at-all", ConnectTimeout = TimeSpan.FromMilliseconds(500) }));
+        Assert.Equal("unauthorized", bad.Code);
         await using var conn = await DibsConnection.ConnectAsync(server.Endpoint);
         var denied = await Assert.ThrowsAsync<DibsProtocolException>(() => conn.RenewAsync("team/1", 1));
         Assert.Equal("unauthorized", denied.Code);

@@ -89,7 +89,7 @@ var dibs = await DibsClient.ConnectAsync(new DibsClientOptions
 ```
 
 `new DibsTls()` trusts the system CAs; `ClientCertificate` sends one. The defaults read `$DIBS_SECRET` and `$DIBS_TLS_CA`
-(a CA file). A wrong secret keeps the client from connecting (`DibsUnavailableException`). See
+(a CA file). A wrong secret throws `DibsProtocolException` (`unauthorized`), not `DibsUnavailableException`, so it is never mistaken for an outage. See
 [docs/security.md](https://gitlab.com/mstransky/dibs-lock/-/blob/main/docs/security.md).
 
 ## Web apps

@@ -59,6 +59,7 @@ public sealed class DibsClient : IDibsClient
     private readonly CancellationTokenSource _stop = new();
     private readonly object _gate = new();
     private TaskCompletionSource<DibsConnection> _ready = NewReady();
+    private volatile DibsProtocolException? _authError; // the server refused our secret; cleared when a connection works
     private DibsConnection? _conn;
     private readonly Task _supervisor;
     private readonly ConcurrentDictionary<long, Lease> _leases = new();
@@ -98,7 +99,7 @@ public sealed class DibsClient : IDibsClient
         lock (_gate) t = _ready.Task;
         if (t.IsCompletedSuccessfully) return t.Result;
         try { return await t.WaitAsync(wait, ct); }
-        catch (TimeoutException) { throw new DibsUnavailableException("no connection to dibs"); }
+        catch (TimeoutException) { throw (Exception?)_authError ?? new DibsUnavailableException("no connection to dibs"); }
     }
 
     internal async Task<T> CallAsync<T>(Func<DibsConnection, Task<T>> f, TimeSpan wait, CancellationToken ct)
@@ -132,12 +133,19 @@ public sealed class DibsClient : IDibsClient
                 c = await DibsConnection.ConnectAsync(_opt.Endpoints[ep++ % _opt.Endpoints.Length], _opt.Token, _opt.Tls, cts.Token);
                 c.Event += Dispatch;
                 await ResumeAsync(c);
+                _authError = null;
                 lock (_gate) { _conn = c; _ready.TrySetResult(c); }
                 attempt = 0;
                 refused = 0;
                 await c.Closed;
             }
             catch (DibsRefusedException) { refused++; }
+            catch (DibsProtocolException e) when (e.Code == "unauthorized")
+            {
+                // A wrong secret is not an outage: report it as the server's error. Keep trying at the slow pace, so a rotated secret recovers.
+                _authError = e;
+                lock (_gate) _ready.TrySetException(e);
+            }
             catch (Exception) { /* retry below */ }
             finally
             {
