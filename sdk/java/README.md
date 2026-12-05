@@ -8,6 +8,10 @@ Java 11+, no dependencies (it carries its own small JSON reader), package `dev.d
 Dibs dibs = Dibs.connect("127.0.0.1:7878");     // or Dibs.connect() with $DIBS_ENDPOINT
 ```
 
+## Install
+
+Maven: `io.gitlab.mstransky:dibs-client:0.2.1` (the plain client). Gradle: `implementation("io.gitlab.mstransky:dibs-client:0.2.1")`. Spring Boot users take the starter below.
+
 ## Guard a write: one line
 
 ```java
@@ -196,6 +200,15 @@ How it works, so you can reason about failures:
 To build it yourself without the starter: `new DibsApiFilter(new DibsApi(dibs, DibsApi.Mode.ALL, Duration.ofSeconds(30)))`
 as a servlet filter. Routes, bodies and the event stream:
 [docs/sdk-spec.md](https://gitlab.com/mstransky/dibs-lock/-/blob/main/docs/sdk-spec.md) ("Exposed API").
+
+## Several nodes (a cluster)
+
+Pass every node: `Dibs.connect(new String[] {"n1:7878", "n2:7878", "n3:7878"}, actor, window, timeout)`. Holds, queues and tokens live on the cluster and survive the loss of one node; after a
+reconnect the client renews what it holds, and an outage shorter than the lease window is invisible to your code.
+**Not yet:** this client tries the endpoints in turn when a connection fails, but it does not follow a follower's `not_leader` hint (the Python SDK and the `dibs` CLI do; client routing for the other SDKs is planned in [docs/roadmap.md](https://gitlab.com/mstransky/dibs-lock/-/blob/main/docs/roadmap.md)). A request that reaches a follower fails with the server's `not_leader` error. Until it follows the hint, treat a cluster as: list all nodes, expect `not_leader` after a leader change, and retry or reconnect in your own code.
+
+If a write gets `unavailable`, Dibs may or may not have applied it: ask `outcome(idempotency_key)` before you retry.
+A new leader is normally ready in about 1.5 s. See [docs/deploy.md](https://gitlab.com/mstransky/dibs-lock/-/blob/main/docs/deploy.md) (HA).
 
 ## See who has it
 

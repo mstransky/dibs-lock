@@ -185,6 +185,16 @@ lease.Report(version, "total", "status");
 - **Don't hold across user think-time unless it is an editor session.** For
   an edit screen, acquire on open, renew while the page is alive, release on
   save or close.
+- **Per-request guard or edit session?** `.WithDibs`, `@dibs.held` and the other one-line guards hold the key only while
+  one request runs. An editor that stays open for minutes needs a hold that lives as long as the page: take it when the
+  screen opens, keep it alive with a heartbeat through your backend (the exposed API: `POST /dibs/leases/{id}/heartbeat`),
+  and release on save or close. Your save endpoint still checks the version.
+- **Background tabs.** Browsers throttle timers in hidden tabs (often to one tick a minute), so a 30 s lease can lapse while
+  the tab is hidden. Use a longer lease for edit sessions, send a heartbeat when the tab becomes visible again, and treat
+  `ok: false` as "someone may have edited meanwhile: re-read before saving".
+- **Offline work is not supported.** A lease is a liveness claim: with no renewals it lapses, and the next waiter goes
+  ahead. For hours offline, keep the draft and the base version locally; on return take the key through the queue and let
+  your version check decide. A check-out style reservation is an open design question, not a feature.
 
 ### 3c. EF Core: make child edits fail a stale write too
 

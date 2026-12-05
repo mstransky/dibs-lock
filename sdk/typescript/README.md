@@ -9,6 +9,10 @@ import { connect } from "@mstransky/dibs-lock";
 const dibs = await connect("127.0.0.1:7878");        // or set DIBS_ENDPOINT and call connect()
 ```
 
+## Install
+
+`npm install @mstransky/dibs-lock`. Durations are seconds (`window`, `waitTimeout`).
+
 ## Guard a route: one line (Express / Connect)
 
 ```ts
@@ -142,6 +146,15 @@ app.use(dibsApi(dibs, { expose: "all" }));    // adds hold + heartbeat + release
 A lease taken over HTTP is renewed by your server and released when the caller stops sending heartbeats
 (`leaseTtl`, 30 s) or the lease is lost. Only the actor that took it may use it. Put your own authentication in
 front: Dibs does not check who may call these routes. Routes, bodies and events: `docs/sdk-spec.md`, "Exposed API".
+
+## Several nodes (a cluster)
+
+Pass every node: `connect({ endpoints: ["n1:7878", "n2:7878", "n3:7878"] })`. Holds, queues and tokens live on the cluster and survive the loss of one node; after a
+reconnect the client renews what it holds, and an outage shorter than the lease window is invisible to your code.
+**Not yet:** this client tries the endpoints in turn when a connection fails, but it does not follow a follower's `not_leader` hint (the Python SDK and the `dibs` CLI do; client routing for the other SDKs is planned in [docs/roadmap.md](https://gitlab.com/mstransky/dibs-lock/-/blob/main/docs/roadmap.md)). A request that reaches a follower fails with the server's `not_leader` error. Until it follows the hint, treat a cluster as: list all nodes, expect `not_leader` after a leader change, and retry or reconnect in your own code.
+
+If a write gets `unavailable`, Dibs may or may not have applied it: ask `outcome(idempotency_key)` before you retry.
+A new leader is normally ready in about 1.5 s. See [docs/deploy.md](https://gitlab.com/mstransky/dibs-lock/-/blob/main/docs/deploy.md) (HA).
 
 ## See who has it
 

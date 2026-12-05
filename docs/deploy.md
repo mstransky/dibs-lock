@@ -143,6 +143,18 @@ Run 3 nodes (tolerates 1 failure) or 5 (tolerates 2), each with its own
 local data directory. Keep all nodes on the same OS family and version.
 Clients get the full endpoint list.
 
+Every node gets the same `--peers` (`ID=PEER_ADDR@CLIENT_ADDR`: the address other nodes use, then the address clients
+use), and its own `--node-id` and `--data`. Three hosts, run on each with its own id:
+
+```sh
+dibsd --node-id 1 --data /var/lib/dibs \
+      --peers 1=10.0.0.1:7979@10.0.0.1:7878,2=10.0.0.2:7979@10.0.0.2:7878,3=10.0.0.3:7979@10.0.0.3:7878
+```
+
+The client address is the one in `--peers`, so `--listen` is not needed. Add `--auth-file` and `--tls-cert`/`--tls-key`
+for clients, and `--peer-secret-file` or `--peer-tls-*` between nodes ([security.md](security.md)). Under systemd or a
+container runtime, repeat the same flags in the unit or `command:`.
+
 A node whose disk fails (full, read-only, fsync error) does not stay up half
 working: it writes a message to stderr and exits with code 2, and the other
 nodes elect a leader and go on. Run it under a supervisor (systemd

@@ -1,7 +1,7 @@
 # Using Dibs from your language
 
 Start here if you write TypeScript, Python, Java or C# and want to know what to type. Every SDK does the same
-things with the same names, so learn it once. The full reference for each is its README
+things with the same names, so learn it once. Where they differ (today: following a cluster leader), each README says so. The full reference for each is its README
 ([TypeScript](../sdk/typescript/README.md), [Python](../sdk/python/README.md), [Java](../sdk/java/README.md),
 [.NET](../sdk/dotnet/README.md)); the exact contract is [sdk-spec.md](sdk-spec.md).
 
@@ -18,7 +18,8 @@ Your app asks it before a risky write and tells it afterwards. Three things to r
    and reads keep working.
 
 The SDK does the housekeeping: it keeps your hold alive while you work, reconnects, takes your place back after a
-dropped connection, and releases on success or error.
+dropped connection, and releases on success or error. Against a cluster, only the Python SDK and the CLI follow the
+leader hint so far; the other READMEs have a "Several nodes" section.
 
 ## 1. Connect
 

@@ -9,6 +9,10 @@ import dibs_lock as dibs
 dibs.connect("127.0.0.1:7878")          # or set DIBS_ENDPOINT and call nothing
 ```
 
+## Install
+
+`pip install dibs-lock`, then `import dibs_lock`. Durations are seconds, as floats: `window=30`, `wait_timeout=120`.
+
 ## Guard a function: one line
 
 ```python
@@ -145,6 +149,10 @@ front: Dibs does not check who may call these routes. Routes, bodies and events:
 `dibs.connect(actor=dibs.Actor("nightly-sync", "code"))`. Kinds: `human`, `assisted` (an AI drafting
 for a present person), `autonomous` (an AI on its own), `code` (jobs and integrations). Without an
 actor the name comes from `$DIBS_ACTOR` (kind `$DIBS_ACTOR_KIND`, default `code`).
+
+## Several nodes (a cluster)
+
+Pass every node: `dibs.connect(["n1:7878", "n2:7878", "n3:7878"])`. This SDK follows a follower's `not_leader{leader}` hint and moves to the leader, so a write sent to a follower still lands. Holds, queues and tokens survive the loss of one node, and the client renews what it holds after the reconnect. If a write gets `DibsUnavailable`, Dibs may or may not have applied it: ask `outcome(idempotency_key)` before you retry. A new leader is normally ready in about 1.5 s.
 
 ## A server with a secret or TLS
 

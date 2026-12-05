@@ -19,9 +19,11 @@ docker run -d --name dibs -p 7878:7878 dibs
 **A release binary:** download `dibsd` and `dibs` from the project's releases (once a release is published), then
 `dibsd --dev --listen 127.0.0.1:7878`.
 
-**From source:** `cargo run --release -p dibsd -- --dev --listen 127.0.0.1:7878`.
+**From source:** build both programs once with `cargo build --release -p dibsd -p dibs-cli`. The server is
+`target/release/dibsd` and the command-line client is `target/release/dibs` (`.exe` on Windows). Start the server
+with `target/release/dibsd --dev --listen 127.0.0.1:7878`.
 
-`--dev` is for trying things out. For a real service see [deploy.md](deploy.md) (single node, a three-node cluster,
+`--dev` is an in-memory test server (a random port unless you pass `--listen`). It is for trying things out. For a real service see [deploy.md](deploy.md) (single node, a three-node cluster,
 TLS and auth).
 
 ## 2. See the queue
@@ -36,12 +38,13 @@ dibs acquire order/42 --actor agent-1 --kind autonomous --no-wait    # busy (exi
 dibs status order/42                                                 # order/42: held by ana (human), token 1, lease ends in ... ms
 ```
 
-Without `--no-wait` the second caller would wait in line and be told when it is its turn. `--hold -- COMMAND` runs a
+A plain `acquire` does not renew, so its lease lapses after the CLI's default window of 30 s (`--window MS`):
+run the three commands within that time, or use `--hold`. Without `--no-wait` the second caller would wait in line and be told when it is its turn. `--hold -- COMMAND` runs a
 command while owning the record and keeps the lease alive.
 
 ## 3. Guard your code: one line
 
-Python (standard library only; `pip install -e sdk/python` from a clone until it is published):
+Python (standard library only; `pip install dibs-lock`):
 
 ```python
 import dibs_lock as dibs
