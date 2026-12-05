@@ -105,6 +105,14 @@
   <p class="lead">One record, <code>title/42</code>. Start with the <b>simple</b> story (two people and a watcher), then see the <b>advanced</b> one: a nightly job that checks the line and comes back later, a statistics agent that Ann lets go ahead by hand, and an urgent security correction. Then <b>offline work</b>: Ann reserves the record, closes her laptop, and comes back. Every move is something Dibs really does (<a href="design.md">design rules</a>, <a href="protocol.md">protocol</a>).</p>
   <div class="tabs"><button class="c main" id="tab-simple" type="button">Simple usage</button> <button class="c" id="tab-adv" type="button">Advanced usage</button> <button class="c" id="tab-res" type="button">Offline work</button></div>
 
+  <div class="controls">
+    <button class="c" id="prev" type="button">Back</button>
+    <button class="c main" id="play" type="button">Play</button>
+    <button class="c" id="next" type="button">Next</button>
+    <button class="c" id="restart" type="button">Restart</button>
+    <div class="dots" id="dots"></div>
+  </div>
+
   <div class="stage" id="stage" aria-label="Animated diagram of who owns the record and who waits">
     <div class="rec"><span>record <b>title/42</b></span><span>version <span class="ver" id="ver">v7</span></span></div>
     <div class="lane own"><span>owner</span></div>
@@ -121,13 +129,6 @@
     <div class="actor gone view" id="dana"><b>Dana</b><small>human, watching</small><span class="note"></span></div>
   </div>
 
-  <div class="controls">
-    <button class="c" id="prev" type="button">Back</button>
-    <button class="c main" id="play" type="button">Play</button>
-    <button class="c" id="next" type="button">Next</button>
-    <button class="c" id="restart" type="button">Restart</button>
-    <div class="dots" id="dots"></div>
-  </div>
 
   <div class="say" id="say" aria-live="polite"></div>
 
