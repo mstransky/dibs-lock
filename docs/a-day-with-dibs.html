@@ -57,6 +57,7 @@
   .lease { position: absolute; left: 2%; top: 246px; width: 25%; font-size: .72rem; color: var(--muted); }
   .lease i { display: block; height: 6px; border-radius: 3px; background: var(--owner); margin-top: 3px; transform-origin: left; transition: opacity .3s; }
   .lease.off i { opacity: .15; }
+  .stage.frozen .lease i { animation-play-state: paused; }
   .lease:not(.off) i { animation: drain 6s linear infinite; }
   @keyframes drain { from { transform: scaleX(1); } to { transform: scaleX(.25); } }
 
@@ -218,6 +219,7 @@
     var tag = a.querySelector(".tag"); if (tag && spec[0] === "own") tag.style.display = "none"; else if (tag) tag.style.display = "";
   }
   function show(i) {
+    el("stage").classList.remove("frozen");
     cur = Math.max(0, Math.min(steps.length - 1, i));
     var s = steps[cur];
     names.forEach(function (n) { place(n, s.pos[n]); });
@@ -235,6 +237,7 @@
     if (cur === steps.length - 1) stop();
   }
   function play() {
+    el("stage").classList.remove("frozen");
     if (cur >= steps.length - 1) show(0);
     el("play").textContent = "Pause"; el("play").classList.remove("idle");
     var tick = function () { timer = setTimeout(function () { show(cur + 1); if (timer) tick(); }, cur === 0 ? 1500 : 4800); };
@@ -254,7 +257,7 @@
   el("tab-simple").onclick = function () { setMode("simple"); };
   el("tab-res").onclick = function () { setMode("res"); };
   el("tab-adv").onclick = function () { setMode("adv"); };
-  el("play").onclick = function () { timer ? stop() : play(); };
+  el("play").onclick = function () { if (timer) { stop(); el("stage").classList.add("frozen"); } else play(); };
   el("next").onclick = function () { stop(); show(cur + 1); };
   el("prev").onclick = function () { stop(); show(cur - 1); };
   el("restart").onclick = function () { stop(); show(0); };
