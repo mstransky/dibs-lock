@@ -153,6 +153,8 @@ A waiter asks the owner for the key ([ADR 0013](decisions/0013-request-for-turn.
   sends `turn_declined`. A reservation owner cannot delegate, so only an administrator sees its request.
 - An administrator lists requests with `requests` and may `break` the hold, naming who goes next with `then`.
   Dibs never breaks a hold itself.
+- CLI: `dibs request KEY TOKEN --reason TEXT --need-ms N`, `dibs decline KEY TOKEN --to TOKEN --note TEXT`,
+  `dibs requests [--prefix P]`, `dibs break KEY --then TOKEN`; `dibs status` shows the request under the waiter.
 - Metrics: `dibs_turn_requests_total`, `dibs_turn_declines_total`, `dibs_turn_requests_answered_total`,
   `dibs_grants_admin_total`. The audit log has `turn_requested`, `turn_declined`, `broken` (with `by`) and
   `answered_request` on `granted`.

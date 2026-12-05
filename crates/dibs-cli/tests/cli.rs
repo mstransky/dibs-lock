@@ -449,3 +449,59 @@ fn reserve_extend_status_and_break() {
     drop(s);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn request_decline_requests_and_break_then() {
+    let s = Server::start_with(&["--listen", "127.0.0.1:0", "--dev", "--request-gap-ms", "0"]);
+    let a = s.json(&["acquire", "doc/9", "--actor", "ed", "--kind", "human"]);
+    let at = a["token"].as_u64().unwrap().to_string();
+    let b = s.json(&["acquire", "doc/9", "--actor", "bo", "--kind", "human"]);
+    let bt = b["token"].as_u64().unwrap().to_string();
+    let c = s.json(&["acquire", "doc/9", "--actor", "cy", "--kind", "human"]);
+    let ct = c["token"].as_u64().unwrap().to_string();
+
+    let r = s.json(&[
+        "request",
+        "doc/9",
+        &ct,
+        "--actor",
+        "cy",
+        "--kind",
+        "human",
+        "--reason",
+        "release deadline",
+        "--need-ms",
+        "600000",
+    ]);
+    assert_eq!(r["result"], "ok", "{r}");
+    let (_, out, _) = s.dibs(&["status", "doc/9"]);
+    assert!(
+        out.contains("asks for a turn: by cy, \"release deadline\", needs 600000 ms"),
+        "{out}"
+    );
+    let (code, out, _) = s.dibs(&["requests", "--prefix", "doc/"]);
+    assert_eq!(code, 0);
+    assert!(
+        out.contains("doc/9: waiter cy") && out.contains("held by ed"),
+        "{out}"
+    );
+
+    let r = s.json(&[
+        "decline",
+        "doc/9",
+        &at,
+        "--to",
+        &ct,
+        "--note",
+        "after lunch",
+    ]);
+    assert_eq!(r["result"], "ok", "{r}");
+    let (_, out, _) = s.dibs(&["requests"]);
+    assert!(out.contains("no open requests"), "{out}");
+
+    // break --then serves the named waiter, not the first in line.
+    assert_eq!(s.json(&["break", "doc/9", "--then", &ct])["result"], "ok");
+    let (_, out, _) = s.dibs(&["status", "doc/9"]);
+    assert!(out.contains("held by cy"), "{out}");
+    assert!(out.contains("1. bo") && out.contains(&bt), "{out}");
+}
