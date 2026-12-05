@@ -188,7 +188,7 @@ lease.Report(version, "total", "status");
   save or close.
 - **Per-request guard or edit session?** `.WithDibs`, `@dibs.held` and the other one-line guards hold the key only while
   one request runs. An editor that stays open for minutes needs a hold that lives as long as the page: take it when the
-  screen opens, keep it alive with a heartbeat through your backend (the exposed API: `POST /dibs/leases/{id}/heartbeat`),
+  screen opens, keep it alive with a heartbeat (the same as a protocol `renew`) through your backend (the exposed API: `POST /dibs/leases/{id}/heartbeat`),
   and release on save or close. Your save endpoint still checks the version.
 - **Background tabs.** Browsers throttle timers in hidden tabs (often to one tick a minute), so a 30 s lease can lapse while
   the tab is hidden. Raise `dibs.lease-ttl` (Java; `ExposeLeaseTtl` in .NET, `leaseTtl` in TypeScript, `lease_ttl` in Python) for edit sessions, send a heartbeat when the tab becomes visible again, and treat

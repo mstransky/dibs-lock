@@ -30,6 +30,11 @@ A reply is always written before the events it caused.
 | `ping` | – | `ok{now}`; on a cluster node also `role` (`leader` only while it leads and a quorum acknowledged it within the last 1.5 s, else `follower`) and `leader` (client address or `null`) |
 | `advance` | `to` (ms) | `ok{now}` · `error` (`bad_request`); test-only, see below |
 
+**`renew` is the heartbeat.** There is no separate heartbeat op: a client keeps a lease by sending `renew{key, token}`
+before `expires_at` (the SDKs' heartbeat timers and `POST /dibs/leases/{id}/heartbeat` both send it). Each `renew` moves
+the end to now plus the window. Send it about every third of the window; an `error` (`not_owner`, `unknown_token`) or a
+`queued` reply means the claim is lost, so stop editing.
+
 `watch` subscribes the connection. With `since`, the server then writes every
 retained `changed` event of `key` with `seq > since`, oldest first, before any
 live event. If the log cannot prove it holds all of them (`since` older than

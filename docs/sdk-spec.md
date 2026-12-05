@@ -128,7 +128,7 @@ Dibs. Setting `dibs.expose` (or the SDK's equivalent) to `off` (default), `read`
 | read | `POST /poll` `{keys, last}` | `{changed, state}` |
 | read | `GET /observe?key=&fields=` | the subscription, as server-sent events (below) |
 | all | `POST /hold` `{key, queue?, window_ms?, wait_timeout_ms?, urgency?, short_work?, intent?}` | `{lease, token, idempotency_key}` |
-| all | `POST /leases/{id}/heartbeat` | `{ok, lost, reason}` |
+| all | `POST /leases/{id}/heartbeat` | `{ok, lost, reason}` (a heartbeat is one protocol `renew`) |
 | all | `POST /leases/{id}/report` `{version, fields}` | sent with the release |
 | all | `POST /leases/{id}/delegate` `{to}` | |
 | all | `DELETE /leases/{id}` | release |
