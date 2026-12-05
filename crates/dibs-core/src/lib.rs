@@ -535,7 +535,7 @@ pub enum ErrorCode {
     LimitExceeded,
     /// An owner or waiter ahead declared an intent the server refuses to queue behind (for example `delete`).
     IntentRefused,
-    /// The owner is not a reservation (nothing to extend or break).
+    /// The owner is not a reservation (nothing to extend).
     NotReserved,
     /// The owner is an offline reservation, which cannot be delegated (hand-over is by release).
     Reserved,
@@ -550,7 +550,7 @@ pub enum EndReason {
     Expired,
     /// Granted but never acknowledged; skipped.
     NotAcked,
-    /// An administrator ended a reservation.
+    /// An administrator ended a lease or a reservation.
     Broken,
 }
 
@@ -991,8 +991,9 @@ impl Engine {
                 .map(Arc::make_mut)
                 .expect("listed above");
             if let Some(o) = rec.owner.as_mut() {
-                o.expires_at = o.expires_at.saturating_add(gap);
+                // Only a reservation is held across the outage; a plain lease keeps its end.
                 if let Some(r) = o.reservation.as_mut() {
+                    o.expires_at = o.expires_at.saturating_add(gap);
                     r.first_at = r.first_at.saturating_add(gap);
                 }
             }
@@ -1593,6 +1594,7 @@ impl Engine {
             };
         };
         if reason.as_ref().is_some_and(|r| r.len() > max)
+            || actor.id.len() > self.config.max_key_bytes
             || rec.queue[i]
                 .asked_at
                 .is_some_and(|a| now < a.saturating_add(gap))

@@ -386,7 +386,7 @@ fn delegation_reverts_to_delegator() {
                 token: sync,
                 change: Some(Change {
                     version: "v8".into(),
-                    fields: vec!["iswc".into()],
+                    fields: vec!["title".into()],
                 }),
                 idempotency_key: None,
             },
@@ -2990,4 +2990,35 @@ fn the_wire_forms_of_the_new_commands_parse() {
     let c: Command =
         serde_json::from_str(r#"{"op":"decline_turn","key":"k","token":1,"to":2}"#).unwrap();
     assert!(matches!(c, Command::DeclineTurn { note: None, .. }));
+}
+
+#[test]
+fn an_outage_moves_a_request_but_not_the_end_of_a_plain_lease() {
+    let mut e = Engine::new(Config {
+        request_ttl_ms: 1_000_000,
+        request_gap_ms: 100,
+        resume_gap_ms: 5_000,
+        ..Config::default()
+    });
+    let a = token(&acquire(
+        &mut e,
+        "a",
+        ActorKind::Human,
+        WorkClass::Long,
+        1_000,
+        0,
+    ));
+    let b = token(&acquire(
+        &mut e,
+        "b",
+        ActorKind::Human,
+        WorkClass::Long,
+        1_000,
+        1,
+    ));
+    ask(&mut e, b, None, 10);
+    // Everything was down for 99 s: a plain lease has no offline right, so it lapses and b goes next.
+    e.apply(Command::Tick, 100_000);
+    assert_ne!(owner(&e), Some(a));
+    assert_eq!(owner(&e), Some(b));
 }

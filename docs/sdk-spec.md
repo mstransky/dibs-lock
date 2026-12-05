@@ -126,7 +126,7 @@ resuming an observation, the secret on every connection).
 | `ping` | `ping` | `ping` | `ping` | `PingAsync` |
 | `advance` (test server only) | `advanceClock` | `advance_clock` | `advanceClock` | `AdvanceClockAsync` |
 
-The exposed API below is the same set over HTTP, in all four SDKs.
+The exposed API below is the same set over HTTP, in all four SDKs, except `break`, `requests` and `advance`.
 
 ## Exposed API (optional, off by default)
 

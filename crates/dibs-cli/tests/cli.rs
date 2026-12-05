@@ -89,9 +89,9 @@ impl Drop for Server {
 }
 
 #[test]
-fn version_is_0_3_0() {
+fn version_is_0_4_0() {
     let o = Command::new(DIBS).arg("--version").output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "dibs 0.3.0");
+    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "dibs 0.4.0");
 }
 
 #[test]

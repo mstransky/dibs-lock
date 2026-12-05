@@ -460,7 +460,7 @@
     <tr><td><code>released</code></td><td>The owner</td><td>Finished normally. The change is recorded even if the lease had just lapsed, because the write really happened.</td><td>The next waiter is called; watchers get <code>changed</code>.</td></tr>
     <tr><td><code>left</code></td><td>A waiter or viewer</td><td>Gave up waiting, or closed the screen.</td><td>The line closes up behind them.</td></tr>
     <tr><td><code>expired</code></td><td>Time</td><td>No renew within the window: a person walked away, or a program crashed. Dibs treats both alike.</td><td>The next waiter is called. The away person's draft stays on their own machine; coming back, they join the line again and read the <code>changed</code> events they missed.</td></tr>
-    <tr><td><code>broken</code></td><td>An administrator</td><td>Ended an offline reservation (section 8a) with <code>break</code>. Only a reservation can be broken; a plain lease just lapses.</td><td>The next waiter is called; the owner's token stops working.</td></tr>
+    <tr><td><code>broken</code></td><td>An administrator</td><td>Ended a lease or an offline reservation (section 8a) with <code>break</code>, which may name who goes next (<code>then</code>). Dibs never breaks on its own.</td><td>The next waiter is called; the owner's token stops working.</td></tr>
     <tr><td><code>not_acked</code></td><td>Time</td><td>Called, but never answered.</td><td>Skipped; the next waiter is called. Re-acquiring later is a brand new claim at the back, with a new clock.</td></tr>
   </table>
 
@@ -921,6 +921,20 @@ title/42: held by alice (human), token 7, lease ends in 24s
     <tr><td>If Dibs restarts?</td><td>A reservation is replicated and saved like any write. Its time only runs while a server is serving, so a power cut does not use up someone's offline hours. It needs <code>--data</code>, <code>--dev</code> or a cluster; otherwise <code>reserve</code> is refused.</td></tr>
   </table>
   <div class="callout"><b>Correctness is still yours.</b> A reservation keeps people out of the queue's way; it does not make a stale draft safe. The save still carries a version check, and someone returning with an old base version gets the usual conflict.</div>
+
+  <h3 id="request-turn">8b. Request for turn: asking the owner to go first</h3>
+  <p>A waiter who needs the record sooner can <b>ask</b>; nothing is taken from anyone. The request sits on the waiter's
+  claim and the owner (and everyone watching) hears <code>turn_requested</code>. The owner answers, or does not.</p>
+  <table>
+    <tr><th>Question</th><th>Answer</th></tr>
+    <tr><td>Who may ask?</td><td>A queued claim: <code>request_turn(key, token, reason?, need?)</code> with the waiter's own token (from <code>queue</code>). One open request per claim; a new one replaces it after <code>request_gap_ms</code> (30 s). The reason is capped at 280 bytes. A human may ask on behalf of an agent (<code>by</code>).</td></tr>
+    <tr><td>How does the owner accept?</td><td>With the existing <code>delegate</code> to that waiter. The owner is suspended, not expired, and the key comes back when the waiter releases. The grant event carries the request it answered.</td></tr>
+    <tr><td>How does the owner refuse?</td><td><code>decline_turn(key, token, to, note?)</code>: the request is cleared and the waiter hears <code>turn_declined</code> with the note. The owner keeps the lease and the waiter keeps the place.</td></tr>
+    <tr><td>If the owner is silent?</td><td>The request lapses after <code>request_ttl_ms</code> (10 minutes). Nothing is broken and nobody is punished.</td></tr>
+    <tr><td>Where does an administrator come in?</td><td><code>requests(prefix?)</code> lists open ones (needs <code>+break</code>); <code>break(key, then?)</code> ends any lease or reservation and names who goes next (grant <code>why: admin</code>). The audit log names the administrator and the metrics count requests, declines and answers.</td></tr>
+    <tr><td>What does a reservation change?</td><td>Its owner cannot delegate, so the request shows the time left on the reservation; only an administrator can end it.</td></tr>
+  </table>
+  <div class="callout"><b>Dibs never decides.</b> A request is a message with a place to live. The owner, a person or an agent, answers it, and your application decides who may break. The version check at your database stays the last word.</div>
 </section>
 
 <!-- ============================================================ 9 -->
@@ -1053,6 +1067,8 @@ title/42: held by alice (human), token 7, lease ends in 24s
     <tr><td><code>dibs acquire title/42 --hold -- make deploy</code></td><td>Waits for the key, runs the command while keeping the lease alive, then releases. The command gets <code>DIBS_KEY</code> and <code>DIBS_TOKEN</code>. Stops the command if the lease is lost.</td></tr>
     <tr><td><code>dibs release title/42 7 --version v9 --fields name</code></td><td>Releases and reports the change that was written.</td></tr>
     <tr><td><code>dibs reserve title/42 7 --duration-ms 28800000</code></td><td>Turns your lease (token 7) into an offline reservation for 8 hours. <code>dibs extend</code> moves the end later; <code>dibs break title/42</code> ends one for good (administrators). Needs <code>+reserve</code> / <code>+break</code> with an auth file.</td></tr>
+    <tr><td><code>dibs request title/42 9 --reason "release at five" --need-ms 600000</code></td><td>A waiter (token 9) asks the owner for a turn. The owner answers with <code>dibs delegate</code> (accept) or <code>dibs decline title/42 7 --to 9 --note "after lunch"</code>.</td></tr>
+    <tr><td><code>dibs requests --prefix title/</code></td><td>Open requests, oldest first (administrators). <code>dibs break title/42 --then 9</code> ends the hold and puts token 9 next.</td></tr>
     <tr><td><code>dibs observe title/42 --actor carol</code></td><td>Shows up as a viewer and stays until you stop it.</td></tr>
     <tr><td><code>dibs --json ...</code></td><td>Machine-readable output for scripts and agents.</td></tr>
   </table>

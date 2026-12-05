@@ -6,7 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-dibs-core = { path = "../dibs-core", version = "0.3.0" }
+dibs-core = { path = "../dibs-core", version = "0.4.0" }
 serde_json.workspace = true
 
 [[bin]]

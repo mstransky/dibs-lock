@@ -4,7 +4,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>io.gitlab.mstransky</groupId>
   <artifactId>dibs-spring</artifactId>
-  <version>0.3.0</version>
+  <version>0.4.0</version>
   <packaging>jar</packaging>
   <name>Dibs Spring filter</name>
   <description>Servlet filter and Spring Boot auto-configuration: hold a record while a request that changes it runs.</description>
@@ -47,7 +47,7 @@
     <dependency>
       <groupId>io.gitlab.mstransky</groupId>
       <artifactId>dibs-client</artifactId>
-      <version>0.3.0</version>
+      <version>0.4.0</version>
     </dependency>
     <dependency>
       <groupId>org.springframework</groupId>

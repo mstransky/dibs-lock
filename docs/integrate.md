@@ -199,6 +199,13 @@ lease.Report(version, "total", "status");
   the draft; extend or release from any device of the same actor. The secret needs `+reserve` when the server uses an
   auth file. Your save still checks the version ([ADR 0012](decisions/0012-offline-reservations.md)). Without it, keep
   the draft and base version locally and take the key through the queue on return.
+- **Let a waiter ask for a turn (opt-in).** A person who needs the record sooner calls `requestTurn(key, token, {reason})`
+  (Python `request_turn`, Java `requestTurn`, .NET `RequestTurnAsync`; the token is the waiter's own, from `queue`). Over HTTP it
+  is `POST /dibs/request-turn`. The owner's screen hears `turn_requested` (watch or observe) and answers with a button:
+  accept is the lease's `delegate(waiterToken)`, no is `declineTurn(key, ownerToken, waiterToken, note)` (HTTP
+  `POST /dibs/leases/{id}/decline`). A silent owner lets it lapse after 10 minutes. Administrators list open requests
+  with `requests(prefix)` and may `break(key, then)`; those two are not exposed over HTTP and need `+break`
+  ([ADR 0013](decisions/0013-request-for-turn.md)).
 
 ### 3c. EF Core: make child edits fail a stale write too
 
@@ -449,9 +456,9 @@ The middleware's 400 (`code: "bad_actor_kind"`: `X-Dibs-Actor-Kind` is not one o
 | `queue_full` | the line for this key is at --max-queue; you got no token. Retry later or use wait:false to see the owner. |
 | `unknown_token` | no live claim has this token: it expired, was released or never existed. Acquire again; your version check protects the data. |
 | `not_owner` | only the current owner can do this; check status for who owns the key now. |
-| `not_queued` | this token is not waiting in the line (it may already own the key); check status. |
+| `not_queued` | this token is not waiting in the line (it may already own the key), or it has no open request to decline; check status. |
 | `nested_delegation` | a delegate cannot delegate again; release or wait until the key returns to the delegator. |
-| `limit_exceeded` | a size or count cap was hit (--max-key-bytes, --max-list-entries, --max-viewers, --max-records); nothing was changed. Shorten the key, actor id or list, or free some keys. |
+| `limit_exceeded` | a size, count or rate cap was hit (--max-key-bytes, --max-list-entries, --max-viewers, --max-records, --max-reason-bytes, or a second request for a turn inside --request-gap-ms); nothing was changed. Shorten the key, actor id, reason or list, wait a little, or free some keys. |
 | `intent_refused` | someone ahead of you declared an intent this server will not queue behind (for example delete), so the record is about to change or vanish; nothing was queued. Reload the record and ask again later. |
 | `unauthorized` | this server needs credentials: send an auth request with your token as the first request on the connection. |
 | `forbidden` | your credentials do not allow this actor id, this key or this token (it was issued to another client); see the message for what they allow. |

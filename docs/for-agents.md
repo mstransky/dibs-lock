@@ -34,6 +34,9 @@ meanwhile. Other languages: [sdks.md](sdks.md).
 - Holds end on their own if the agent crashes, so a dead agent does not block the record for long.
 - For a task that outlasts a lease, the agent can `lease.reserve(seconds)` (needs `+reserve`). It is capped by the server,
   waiters see the time left, and the agent must still `release` it ([example](../examples/offline-reservation-python/)).
+- A waiting agent can `request_turn(key, token, reason=...)` when its task is urgent, and an owning agent should watch
+  for `turn_requested` and either `delegate` to the asker or `decline_turn(..., note=...)`. Silence is allowed: the
+  request lapses. Only an administrator (`+break`) can end someone else's hold.
 
 ## What this is not
 

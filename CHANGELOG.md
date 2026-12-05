@@ -3,6 +3,24 @@
 Versions are git tags. Until 1.0 the wire protocol (`docs/protocol.md`) and the SDK APIs may still change; every change
 to the protocol is listed here.
 
+## 0.4.0 (2026-12-05)
+
+Request for turn ([ADR 0013](docs/decisions/0013-request-for-turn.md)). A waiter can ask the owner to go first; the owner
+accepts, declines or stays silent; an administrator can see open requests and break any hold. Dibs never breaks on its own.
+
+- Protocol additions (see `docs/protocol.md`): the ops `request_turn`, `decline_turn` and `requests` (needs `+break`);
+  `break` now also ends a plain lease and takes `then` to name who goes next; the events `turn_requested` and
+  `turn_declined`; `granted.request` (the request an accepted `delegate` answered) and `why: admin`; the options
+  `--request-ttl-ms`, `--request-gap-ms` and `--max-reason-bytes`; audit, metrics and event routing for all of it.
+- Exposed HTTP API (mode `all`): `POST /request-turn` and `POST /leases/{id}/decline`, in all four adapters.
+  `break` and `requests` are not exposed.
+- SDKs: `requestTurn`, `declineTurn`, `requests` and `break(key, then)` in TypeScript, Python, Java and .NET.
+- CLI: `dibs request`, `decline`, `requests` and `break --then`.
+- Fixed: after an outage longer than `resume_gap_ms`, `resume` moved the end of plain leases on a record that had an open
+  request; it now moves only reservations and open requests.
+- `request_turn` also refuses an actor id longer than `--max-key-bytes` (`limit_exceeded`).
+- Docs: how Dibs works (section 8b), the "Request for turn" tab in A day with Dibs, integrate, quickstart, security, deploy.
+
 ## 0.3.0 (2026-12-05)
 
 Offline reservations ([ADR 0012](docs/decisions/0012-offline-reservations.md)). Opt-in: nothing changes for a caller that

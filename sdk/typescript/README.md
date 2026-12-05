@@ -140,7 +140,7 @@ Off by default. Mount one middleware and the client is a small HTTP API under `/
 import { dibsApi } from "@mstransky/dibs-lock/api";
 
 app.use(dibsApi(dibs, { expose: "read" }));   // status, queue, poll, live observe (server-sent events)
-app.use(dibsApi(dibs, { expose: "all" }));    // adds hold + heartbeat + release, reprioritize, policy
+app.use(dibsApi(dibs, { expose: "all" }));    // adds hold + heartbeat + release, reprioritize, request-turn, decline, policy
 ```
 
 A lease taken over HTTP is renewed by your server and released when the caller stops sending heartbeats
@@ -169,7 +169,10 @@ await client.extend(res.key, res.token, 4 * 3_600_000);
 await client.release(res.key, res.token, { version: saved });
 ```
 
-`client.reservation(key)` tells a waiter who is ahead of them (`remainingMs`). `client.break(key)` is for administrators (`+break`); `reserve` and `extend` need `+reserve` when the server uses an auth file. Your save still checks the version. See [ADR 0012](https://gitlab.com/mstransky/dibs-lock/-/blob/main/docs/decisions/0012-offline-reservations.md).
+`client.reservation(key)` tells a waiter who is ahead of them (`remainingMs`). `client.break(key, then?)` is for administrators (`+break`; it ends a plain lease too, and `then` names who goes next); `reserve` and `extend` need `+reserve` when the server uses an auth file. Your save still checks the version. See [ADR 0012](https://gitlab.com/mstransky/dibs-lock/-/blob/main/docs/decisions/0012-offline-reservations.md).
+
+**Request for turn.** A waiter who needs the record sooner calls `client.requestTurn(key, token, { reason, needMs })` (its own token, from `queue`). The owner hears `turn_requested` and accepts with `lease.delegate(token)` or declines with `client.declineTurn(key, ownerToken, waiterToken, note)`; silence lets it lapse. `client.requests(prefix?)` lists open ones for administrators (`+break`). See [ADR 0013](https://gitlab.com/mstransky/dibs-lock/-/blob/main/docs/decisions/0013-request-for-turn.md).
+
 
 ## See who has it
 

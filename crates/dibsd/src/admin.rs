@@ -365,7 +365,7 @@ fn render_metrics(hub: &Hub) -> String {
     counter(
         &mut o,
         "turn_requests_answered_total",
-        "Grants to a waiter that had a request open (the owner delegated, or an administrator broke the hold).",
+        "Grants to a waiter that had a request for a turn open, by any route (delegate, an administrator, or the normal order).",
         g(&m.turn_answered),
     );
     counter(
