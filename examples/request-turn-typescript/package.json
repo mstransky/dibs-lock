@@ -1,0 +1,8 @@
+{
+  "name": "request-turn-typescript",
+  "private": true,
+  "type": "module",
+  "scripts": { "start": "tsx demo.ts" },
+  "dependencies": { "@mstransky/dibs-lock": "file:../../sdk/typescript" },
+  "devDependencies": { "tsx": "^4.19.0", "typescript": "^5.4.0", "@types/node": "^20.0.0" }
+}

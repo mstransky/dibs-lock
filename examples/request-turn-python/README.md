@@ -26,6 +26,8 @@ The demo plays three actors in about 100 lines:
    `break_(key, then=token)`, naming who goes next (the grant says `why: admin`, the audit log names the
    administrator).
 
+The same story in [TypeScript](../request-turn-typescript/) and [.NET](../request-turn-dotnet/).
+
 What to copy into your own code:
 
 - The waiter needs only its own token: `[w["token"] for w in client.queue(key) if w["actor"] == me]`.

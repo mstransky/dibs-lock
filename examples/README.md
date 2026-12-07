@@ -9,6 +9,8 @@ Runnable examples, smallest first. Each one has its own README with the exact co
 | [two-agents-python](two-agents-python/) | Python | Two simulated agents, one record, with and without Dibs; no LLM | You build with AI agents and want the point in a minute |
 | [offline-reservation-python](offline-reservation-python/) | Python | Reserve a record, go offline, come back, extend and release while another caller queues (0.3) | You have work that outlasts a heartbeat |
 | [request-turn-python](request-turn-python/) | Python | A waiter asks the owner for a turn; the owner declines, then accepts; an administrator lists requests and breaks a hold (0.4) | You build a UI where people or agents need a record urgently |
+| [request-turn-typescript](request-turn-typescript/) | TypeScript | The same request-for-turn story in TypeScript (0.4) | You are on Node |
+| [request-turn-dotnet](request-turn-dotnet/) | .NET | The same request-for-turn story in C# (0.4) | You are on .NET |
 | [notes-api-dotnet](notes-api-dotnet/) | .NET (minimal API) | A notes service governed with one line per endpoint | You are on ASP.NET |
 | [notes-api-spring](notes-api-spring/) | Java (Spring Boot, JPA) | The same service with a Spring guard and JPA version check | You are on Spring |
 | [notes-sidecar-python](notes-sidecar-python/) | Python (standard library) | Dibs next to the API as a sidecar; one file of about 150 lines | You want the smallest readable example |
