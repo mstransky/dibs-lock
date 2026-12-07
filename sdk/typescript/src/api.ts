@@ -7,7 +7,7 @@
  *
  * `read` serves `/dibs/ping`, `status`, `status-many`, `queue`, `outcome`, `poll` and the live `observe` stream
  * (server-sent events, same events as `serveLive`). `all` adds `hold` (with a lease you heartbeat and release),
- * `reprioritize`, `policy` and the offline reservations (`leases/{id}/reserve`, `reservations/extend`, `reservations/release`;
+ * `reprioritize`, `request-turn`, `leases/{id}/decline`, `policy` and the offline reservations (`leases/{id}/reserve`, `reservations/extend`, `reservations/release`;
  * `GET reservation` is in `read`). Routes, bodies and events: `docs/sdk-spec.md`, "Exposed API". Your own authentication
  * goes in front: Dibs does not check who may call these routes.
  *
@@ -29,7 +29,7 @@ export interface DibsApiOptions {
   actor?: (req: any) => Actor | undefined;
 }
 
-const ROUTES = new Set(["ping", "status", "status-many", "queue", "outcome", "poll", "observe", "hold", "leases", "reservation", "reservations", "reprioritize", "policy"]);
+const ROUTES = new Set(["ping", "status", "status-many", "queue", "outcome", "poll", "observe", "hold", "leases", "reservation", "reservations", "reprioritize", "request-turn", "policy"]);
 type Json = Record<string, any>;
 interface Reply { status: number; body: Json; headers?: Record<string, string> }
 
@@ -94,6 +94,7 @@ export function dibsApi(dibs: Client, o: DibsApiOptions = {}): (req: any, res: a
         return { status: 200, body: { key: res.key, token: res.token, expires_at: res.expiresAt } };
       }
       if (p[2] === "delegate") { await h.lease.delegate(Number(need(b, "to"))); return { status: 200, body: { ok: true } }; }
+      if (p[2] === "decline") { await dibs.declineTurn(h.lease.key, h.lease.token, Number(need(b, "to")), b.note ?? undefined); return { status: 200, body: { ok: true } }; }
     }
     return err(404, "not_found", "no such lease route");
   };
@@ -140,6 +141,11 @@ export function dibsApi(dibs: Client, o: DibsApiOptions = {}): (req: any, res: a
     if (r === "reprioritize") {
       if (method !== "POST") return wrong("POST");
       await dibs.reprioritize(need(b, "key"), Number(need(b, "token")), need(b, "urgency"), actor);
+      return { status: 200, body: { ok: true } };
+    }
+    if (r === "request-turn") {
+      if (method !== "POST") return wrong("POST");
+      await dibs.requestTurn(need(b, "key"), Number(need(b, "token")), { reason: b.reason ?? undefined, needMs: b.need_ms ?? undefined, by: actor });
       return { status: 200, body: { ok: true } };
     }
     if (r === "policy") {

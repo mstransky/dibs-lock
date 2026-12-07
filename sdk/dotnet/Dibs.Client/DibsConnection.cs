@@ -243,8 +243,51 @@ public sealed class DibsConnection : IAsyncDisposable
         return r.GetProperty("expires_at").GetInt64();
     }
 
-    public Task BreakAsync(string key, CancellationToken ct = default) =>
-        RequestAsync(new JsonObject { ["op"] = "break", ["key"] = key }, ct);
+    public Task BreakAsync(string key, CancellationToken ct = default) => BreakAsync(key, null, ct);
+
+    public Task BreakAsync(string key, long? then, CancellationToken ct = default)
+    {
+        var req = new JsonObject { ["op"] = "break", ["key"] = key };
+        if (then is { } t) req["then"] = t;
+        return RequestAsync(req, ct);
+    }
+
+    public Task RequestTurnAsync(string key, long token, DibsActor by, string? reason, TimeSpan? need, CancellationToken ct = default)
+    {
+        var req = new JsonObject { ["op"] = "request_turn", ["key"] = key, ["token"] = token, ["actor"] = ActorJson(by) };
+        if (reason is not null) req["reason"] = reason;
+        if (need is { } n) req["need_ms"] = Math.Max(1L, (long)n.TotalMilliseconds);
+        return RequestAsync(req, ct);
+    }
+
+    public Task DeclineTurnAsync(string key, long token, long to, string? note, CancellationToken ct = default)
+    {
+        var req = new JsonObject { ["op"] = "decline_turn", ["key"] = key, ["token"] = token, ["to"] = to };
+        if (note is not null) req["note"] = note;
+        return RequestAsync(req, ct);
+    }
+
+    public async Task<IReadOnlyList<DibsOpenRequest>> RequestsAsync(string? prefix, CancellationToken ct = default)
+    {
+        var req = new JsonObject { ["op"] = "requests" };
+        if (prefix is not null) req["prefix"] = prefix;
+        var r = await RequestAsync(req, ct);
+        var list = new List<DibsOpenRequest>();
+        if (!r.TryGetProperty("requests", out var arr)) return list;
+        foreach (var q in arr.EnumerateArray())
+        {
+            var t = q.GetProperty("request");
+            TimeSpan? Ms(JsonElement e, string name) =>
+                e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number ? TimeSpan.FromMilliseconds(v.GetInt64()) : null;
+            string? Str(JsonElement e, string name) =>
+                e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+            list.Add(new DibsOpenRequest(q.GetProperty("key").GetString()!, q.GetProperty("token").GetInt64(), q.GetProperty("waiter").GetString()!,
+                new DibsTurnRequest(t.GetProperty("actor").GetString()!, Str(t, "reason"), Ms(t, "need_ms"),
+                    t.GetProperty("at").GetInt64(), t.GetProperty("expires_at").GetInt64()),
+                Str(q, "owner"), Ms(q, "reserved_ms_left")));
+        }
+        return list;
+    }
 
     public Task DelegateAsync(string key, long ownerToken, long toToken, CancellationToken ct = default) =>
         RequestAsync(new JsonObject { ["op"] = "delegate", ["key"] = key, ["token"] = ownerToken, ["to"] = toToken }, ct);

@@ -61,7 +61,7 @@ dibsd --listen 0.0.0.0:7878 --data /var/lib/dibs --auth-file /etc/dibs/auth.txt 
 ## Setting up client credentials
 
 ```text
-# auth.txt, one line per client: SECRET NAME [KEY-PREFIX ...]
+# auth.txt, one line per client: SECRET NAME [+reserve] [+break] [KEY-PREFIX ...]
 9f2c1d7e4b8a6035c1e2f4a7   backend
 0b6e8a3d5c7f19246e8d0a2b   etl      import/ report/
 ```
@@ -102,9 +102,10 @@ have a known advisory or be yanked. Two copies of a crate only warn.
 | Guessing a secret | Compared in constant time over all entries; each miss is counted in `dibs_auth_failures_total`. No lockout or delay yet, so use long random secrets and alert on the counter | **Accepted risk**: `--max-requests-per-sec` slows guessing on one connection, `--max-connections-per-ip` bounds the connections one address can use, but there is no lockout |
 | Client acts as another | `forbidden` for an `actor.id` outside its name | Tested |
 | Client touches other keys | `forbidden` outside its prefixes | Tested |
-| Client uses another client's token number | Tokens are small increasing integers. With `--auth-file`, `renew`, `release`, `leave` and `delegate` are refused (`forbidden`) when the token on that key was issued to an actor outside the caller's name; a token that is not on the key goes to the engine as before. `reprioritize` is open to anyone by design. Without `--auth-file` there is no name to bind to | **Mitigated** with `--auth-file`; the version check still protects the data either way (ADR 0003) |
+| Client uses another client's token number | Tokens are small increasing integers. With `--auth-file`, `renew`, `release`, `leave`, `delegate`, `decline_turn`, `reserve` and `extend` are refused (`forbidden`) when the token on that key was issued to an actor outside the caller's name; a token that is not on the key goes to the engine as before. `reprioritize` and `request_turn` are open to anyone by design (a request takes nothing: the owner answers it). Without `--auth-file` there is no name to bind to | **Mitigated** with `--auth-file`; the version check still protects the data either way (ADR 0003) |
 | `outcome` reads a result by idempotency key | Not limited by prefix. Keys are your choice: make them unguessable (a UUID) | **Accepted risk** |
 | A release reuses another client's idempotency key | The first outcome for a key stands until it expires (`outcome_ttl_ms`); a later release with the same key does not replace it. The version bump and `changed` event of a release with a token that is not on the key stay as design rule 3 says | Tested (`crates/dibs-core/src/tests.rs`) |
+| A `+break` holder ends someone's lease | `break` and `requests` need the `+break` capability and a prefix that covers the key; the audit log names who broke it (`broken` line). Dibs never breaks on its own | **By design**: give `+break` only to administrators |
 | Client sets a policy for other tenants' keys | `set_policy` is refused (`forbidden`) unless its prefix lies inside the caller's prefixes | Tested (`crates/dibsd/tests/auth.rs`) |
 | Flooding: huge lines, a client that stops reading, connections that say nothing | Limits close or refuse them | Tested (`limits.rs`): `--max-connections` (default 10000), `--first-request-timeout-ms` (default 15000: a connection that sends nothing, or with `--auth-file` never authenticates, is closed), `--max-connections-per-ip` and `--max-requests-per-sec` (both off until you set them: they depend on whether clients share an address). `--idle-timeout-ms` is off by default because a `watch` is legitimately quiet; without `--auth-file` a client that sends one `ping` is past the first-request deadline, so set it too if you cannot trust the network |
 | Memory growth: very long keys or lists, millions of keys, viewers or outcomes | Size and count caps refuse the request with `limit_exceeded` before anything is created: `--max-key-bytes` (1024), `--max-list-entries` (64), `--max-viewers` (1024 per key), `--max-records` and `--max-outcomes` (10 million each, about 1 KB per record). The ceilings are generous: lower them to your RAM | Tested (`crates/dibs-core/src/tests.rs`, `limits.rs`) |

@@ -4,7 +4,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>io.gitlab.mstransky</groupId>
   <artifactId>dibs-jpa</artifactId>
-  <version>0.3.0</version>
+  <version>0.4.0</version>
   <packaging>jar</packaging>
   <name>Dibs JPA</name>
   <description>Scope annotations, key resolver and a Hibernate listener that bumps the root version when a child row changes.</description>

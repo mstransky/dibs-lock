@@ -57,12 +57,14 @@ decide how the shared state behaves.
 | | `--age-to-high-ms N` | 300000 | A normal waiter counts as high urgency after this long; 0 = never. |
 | | `--max-queue N` | 1024 | Longest line per key. |
 | | `--refuse-behind WORD,...` | none | Refuse new requests behind a claim that declared one of these intents, such as `delete`. |
-| | `--policy FILE` | none | JSON `{prefix: {cutin_cap_ms, age_to_high_ms, refuse_behind}}` that overrides the above per key prefix. |
+| | `--policy FILE` | none | JSON `{prefix: {cutin_cap_ms, age_to_high_ms, refuse_behind, reserve_max_total_ms}}` that overrides the above per key prefix. |
+| | `--reserve-max-ms N`, `--reserve-max-total-ms N` | 43200000, 604800000 | Longest single offline reservation grant, and longest total from the first grant (ADR 0012). |
+| | `--request-ttl-ms N`, `--request-gap-ms N` | 600000, 30000 | How long a waiter's request for a turn stays open, and the least time before the same claim asks again (ADR 0013). |
 | | `--max-window-ms N`, `--outcome-ttl-ms N` | 86400000 each | Longest lease a client may ask for; how long an idempotency answer is kept. |
 | Events | `--event-queue-max N` | 20 | Entries in a `queue_changed` event. |
 | | `--change-log-len N`, `--change-log-ttl-ms N` | 64, 600000 | How many changes per key, and for how long, a reconnecting watcher can replay. |
 | Limits | `--max-*`, `--idle-timeout-ms`, `--first-request-timeout-ms`, `--request-burst` | see [protocol.md](protocol.md#limits) | Size, count, connection and rate caps. |
-| Security | `--auth-file FILE` | off | Who may connect and which key prefixes they may use. |
+| Security | `--auth-file FILE` | off | Who may connect, which key prefixes they may use, and the `+reserve` / `+break` capabilities. |
 | | `--tls-cert FILE --tls-key FILE [--tls-client-ca FILE]` | off | TLS, and client certificates. `--tls-reload-secs N` (30) re-reads them. |
 | Cluster | `--node-id N --peers ID=PEER@CLIENT,...` | none | Run as a Raft node (needs `--data`). See HA below. |
 | | `--peer-secret-file FILE`, `--peer-tls-cert/--peer-tls-key/--peer-tls-ca` | off | Authenticate and encrypt traffic between nodes. |

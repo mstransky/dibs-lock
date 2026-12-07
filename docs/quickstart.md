@@ -71,6 +71,13 @@ A lease lapses without heartbeats. For work done offline (a train, a long agent 
 It is opt-in and the server caps it. Try [offline-reservation-python](../examples/offline-reservation-python/), or
 `dibs reserve KEY TOKEN --duration-ms 3600000` from the shell ([ADR 0012](decisions/0012-offline-reservations.md)).
 
+## 6. Optional: ask the owner for a turn
+
+If you are waiting and need the record sooner, ask: `dibs request KEY TOKEN --reason "release at five"` (your own token,
+from `dibs status KEY`). The owner accepts with `dibs delegate` or declines with `dibs decline KEY OWNER_TOKEN --to TOKEN --note "after lunch"`;
+a silent owner lets the request lapse after 10 minutes. In code it is `requestTurn` / `request_turn` / `RequestTurnAsync`
+([ADR 0013](decisions/0013-request-for-turn.md)).
+
 ## Before you rely on it
 
 - Run **shadow mode** first: your handlers behave as before and Dibs counts what it would have queued or refused

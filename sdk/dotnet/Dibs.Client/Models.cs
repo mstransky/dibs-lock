@@ -16,6 +16,13 @@ public sealed record DibsClaim(string Result, long Token, long ExpiresAt, int Po
 /// <see cref="FirstAt"/> and <see cref="Remaining"/> are set by <c>ReservationAsync</c> only.</summary>
 public sealed record DibsReservation(string Key, long Token, long ExpiresAt, long? FirstAt = null, TimeSpan? Remaining = null);
 
+/// <summary>A waiter's request for a turn (ADR 0013). <see cref="At"/> and <see cref="ExpiresAt"/> are server epoch ms.</summary>
+public sealed record DibsTurnRequest(string Actor, string? Reason, TimeSpan? Need, long At, long ExpiresAt);
+
+/// <summary>An open request as an administrator sees it (<c>RequestsAsync</c>). <see cref="ReservedLeft"/> is set when the owner holds
+/// an offline reservation, which cannot be delegated.</summary>
+public sealed record DibsOpenRequest(string Key, long Token, string Waiter, DibsTurnRequest Request, string? Owner = null, TimeSpan? ReservedLeft = null);
+
 public enum LeaseClass { Long, Short }
 
 public enum Urgency { Normal, High }

@@ -592,6 +592,37 @@ public final class DibsTest {
                 }
             });
 
+            test("a waiter asks for a turn over the exposed API and the owner's lease declines", () -> {
+                try (DibsTestServer server = DibsTestServer.start()) {
+                    Dibs admin = server.connect("admin", "human");
+                    DibsApi api = new DibsApi(server.connect("alice", "human"), DibsApi.Mode.ALL);
+                    DibsApi read = new DibsApi(admin, DibsApi.Mode.READ);
+                    Actor alice = new Actor("alice", "human"), bob = new Actor("bob", "human"), mallory = new Actor("mallory", "human");
+                    Map<String, List<String>> none = Map.of();
+                    String id = (String) api.handle("POST", "/hold", none, "{\"key\":\"api/rt\"}", alice).body.get("lease");
+                    Dibs bobClient = server.connect("bob", "human");
+                    Lease[] got = new Lease[1];
+                    Thread t = new Thread(() -> got[0] = bobClient.hold("api/rt", new HoldOptions().queue(true)));
+                    t.start();
+                    for (int i = 0; i < 200 && admin.queue("api/rt").isEmpty(); i++) sleep(25);
+                    long token = ((Number) admin.queue("api/rt").get(0).get("token")).longValue();
+                    String ask = "{\"key\":\"api/rt\",\"token\":" + token + ",\"reason\":\"release deadline\",\"need_ms\":600000}";
+                    check(read.handle("POST", "/request-turn", none, ask, bob).status == 403, "read mode refuses");
+                    check(api.handle("GET", "/request-turn", none, null, bob).status == 405, "POST only");
+                    check(api.handle("POST", "/request-turn", none, "{\"key\":\"api/rt\"}", bob).status == 400, "token needed");
+                    check(api.handle("POST", "/request-turn", none, ask, bob).status == 200, "asked");
+                    List<OpenRequest> open = admin.requests("api/");
+                    check(open.size() == 1 && "release deadline".equals(open.get(0).request().reason()), "one open request");
+                    check(api.handle("POST", "/leases/" + id + "/decline", none, "{\"to\":" + token + "}", mallory).status == 403, "not yours");
+                    check(api.handle("POST", "/leases/" + id + "/decline", none, "{\"to\":999999}", alice).status == 409, "not queued");
+                    check(api.handle("POST", "/leases/" + id + "/decline", none, "{\"to\":" + token + ",\"note\":\"after lunch\"}", alice).status == 200, "declined");
+                    check(admin.requests("api/").isEmpty(), "closed");
+                    check(api.handle("DELETE", "/leases/" + id, none, null, alice).status == 200, "released");
+                    try { t.join(10000); } catch (InterruptedException e) { throw new RuntimeException(e); }
+                    got[0].close();
+                }
+            });
+
             test("advanceClock ends a lease without waiting", () -> {
                 try (DibsTestServer server = DibsTestServer.start("--manual-clock")) {
                     Dibs a = server.connect("alice", "human");
@@ -635,6 +666,44 @@ public final class DibsTest {
                     ed.hold("res/3").reserve(Duration.ofMinutes(1));
                     ed.breakReservation("res/3");
                     check(ed.status("res/3") == null, "broken");
+                }
+            });
+
+            test("a waiter asks, the owner declines, an administrator breaks and names who goes next", () -> {
+                try (DibsTestServer server = DibsTestServer.start("--manual-clock", "--request-gap-ms", "0")) {
+                    Dibs ed = server.connect("ed", "human");
+                    Dibs bo = server.connect("bo", "human");
+                    Dibs cy = server.connect("cy", "human");
+                    Lease lease = ed.hold("req/1");
+                    Lease[] got = new Lease[2];
+                    Thread tb = new Thread(() -> got[0] = bo.hold("req/1"));
+                    tb.start();
+                    for (int i = 0; i < 100 && ed.queue("req/1").size() < 1; i++) sleep(20);
+                    Thread tc = new Thread(() -> got[1] = cy.hold("req/1"));
+                    tc.start();
+                    for (int i = 0; i < 100 && ed.queue("req/1").size() < 2; i++) sleep(20);
+                    long boToken = ((Number) ed.queue("req/1").get(0).get("token")).longValue();
+                    long cyToken = ((Number) ed.queue("req/1").get(1).get("token")).longValue();
+                    bo.requestTurn("req/1", boToken, "release deadline", Duration.ofMinutes(10));
+                    List<OpenRequest> open = ed.requests("req/");
+                    check(open.size() == 1, "one open request");
+                    check("bo".equals(open.get(0).waiter()) && "ed".equals(open.get(0).owner()), "waiter and owner");
+                    check("release deadline".equals(open.get(0).request().reason()), "reason");
+                    check(Duration.ofMinutes(10).equals(open.get(0).request().need()), "need");
+                    try { ed.requestTurn("req/1", lease.token(), null, null); check(false, "should fail"); }
+                    catch (DibsException.Protocol e) { check("not_queued".equals(e.code()), e.code()); }
+                    ed.declineTurn("req/1", lease.token(), boToken, "after lunch");
+                    check(ed.requests(null).isEmpty(), "declined");
+                    cy.requestTurn("req/1", cyToken, "on call", null);
+                    ed.breakHold("req/1", cyToken);
+                    check("cy".equals(((Map<?, ?>) ((Map<?, ?>) ed.status("req/1").get("owner")).get("actor")).get("id")), "cy goes next");
+                    try { ed.breakHold("req/1", 999999L); check(false, "should fail"); }
+                    catch (DibsException.Protocol e) { check("not_queued".equals(e.code()), e.code()); }
+                    lease.close();
+                    try { tc.join(5000); } catch (InterruptedException ie) { throw new RuntimeException(ie); }
+                    got[1].close();
+                    try { tb.join(5000); } catch (InterruptedException ie) { throw new RuntimeException(ie); }
+                    got[0].close();
                 }
             });
 

@@ -180,6 +180,40 @@ public class TestServerTests
     }
 
     [Fact]
+    public async Task A_waiter_asks_the_owner_declines_and_an_administrator_breaks_and_names_who_goes_next()
+    {
+        using var server = new DibsTestServer("--manual-clock", "--request-gap-ms", "0");
+        var ed = await server.ConnectAsync("ed");
+        var bo = await server.ConnectAsync("bo");
+        var cy = await server.ConnectAsync("cy");
+        var lease = await ed.HoldAsync("req/1");
+        var boHold = bo.HoldAsync("req/1");
+        for (var i = 0; i < 100 && (await ed.QueueAsync("req/1")).GetArrayLength() < 1; i++) await Task.Delay(20);
+        var cyHold = cy.HoldAsync("req/1");
+        for (var i = 0; i < 100 && (await ed.QueueAsync("req/1")).GetArrayLength() < 2; i++) await Task.Delay(20);
+        var q = (await ed.QueueAsync("req/1")).EnumerateArray().ToList();
+        var boToken = q[0].GetProperty("token").GetInt64();
+        var cyToken = q[1].GetProperty("token").GetInt64();
+
+        await bo.RequestTurnAsync("req/1", boToken, "release deadline", TimeSpan.FromMinutes(10));
+        var open = await ed.RequestsAsync("req/");
+        var one = Assert.Single(open);
+        Assert.Equal(("bo", "ed", "release deadline", TimeSpan.FromMinutes(10)), (one.Waiter, one.Owner, one.Request.Reason, one.Request.Need));
+        var e = await Assert.ThrowsAsync<DibsProtocolException>(() => ed.RequestTurnAsync("req/1", lease.Token));
+        Assert.Equal("not_queued", e.Code);
+        await ed.DeclineTurnAsync("req/1", lease.Token, boToken, "after lunch");
+        Assert.Empty(await ed.RequestsAsync());
+        await cy.RequestTurnAsync("req/1", cyToken, "on call");
+        await ed.BreakAsync("req/1", cyToken);
+        Assert.Equal("cy", (await ed.StatusAsync("req/1")).GetProperty("owner").GetProperty("actor").GetProperty("id").GetString());
+        e = await Assert.ThrowsAsync<DibsProtocolException>(() => ed.BreakAsync("req/1", 999999L));
+        Assert.Equal("not_queued", e.Code);
+        await lease.DisposeAsync();
+        await (await cyHold).DisposeAsync();
+        await (await boHold).DisposeAsync();
+    }
+
+    [Fact]
     public async Task Ping_reports_the_server_clock()
     {
         using var server = new DibsTestServer("--manual-clock");

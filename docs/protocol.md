@@ -19,7 +19,10 @@ A reply is always written before the events it caused.
 | `delegate` | `key`, `token` (owner), `to` (waiter token) | `ok` · `error` |
 | `reserve` | `key`, `token` (owner), `duration_ms` | `owner{token,expires_at}` · `error` (`invalid_window`, `limit_exceeded`, `not_owner`, `unknown_token`, or `bad_request` on a server without `--data`). Needs `+reserve` with `--auth-file`. See *Offline reservations* |
 | `extend` | `key`, `token` (owner), `duration_ms` | `owner{token,expires_at}` · `error` (`not_reserved`, and the `reserve` ones). Never moves the end earlier. Needs `+reserve` |
-| `break` | `key` | `ok` · `error` (`not_reserved`, `unknown_token`). Ends the reservation whoever holds it and promotes the next waiter. Needs `+break` |
+| `break` | `key`, `then?` (a queued token) | `ok` · `error` (`unknown_token` when nobody holds the key, `not_queued` when `then` is not waiting). Ends a lease or a reservation whoever holds it (reason `broken`) and promotes `then`, else the next waiter. The grant carries `why: admin` when `then` is named. Needs `+break`; the audit names the authenticated client |
+| `request_turn` | `key`, `token` (a waiter), `actor{id,kind,principal?}` (who asks), `reason?`, `need_ms?` | `ok` · `error` (`not_queued`, `limit_exceeded`). One open request per claim; a new one replaces it after `--request-gap-ms`. See *Request for turn* |
+| `decline_turn` | `key`, `token` (owner), `to` (the asking waiter's token), `note?` | `ok` · `error` (`not_owner`, `not_queued`, `limit_exceeded`) |
+| `requests` | `prefix?` | `requests{requests[]}`: open requests oldest first, each `{key, token, waiter, request, owner?, reserved_ms_left?}`. Needs `+break`, and a prefix inside the credential's key prefixes |
 | `observe` | `key`, `actor{id,kind,principal?}`, `window_ms`, `fields?` (string[]) | `viewer{token,expires_at}` · `error` |
 | `status` | `key` | `status{record, queue}` (`record` is `null` if idle) |
 | `status_many` | `keys` (string[]) | `status_many{records}` (map key → record; idle keys omitted) |
@@ -87,7 +90,7 @@ enqueue). Re-`acquire` by a waiting actor is a pure retry and ignores `urgency`.
 no-op (`ok`, no events) when the urgency is unchanged.
 
 `status.queue[]` is the projected order: `{token, actor, class, urgency,
-effective, why, intent?}` with `why` ∈ `urgent` · `aged` · `cut_in` · `fifo`. The same
+effective, why, intent?, request?}` (`request` is the waiter's open request for a turn, see below) with `why` ∈ `urgent` · `aged` · `cut_in` · `fifo` · `admin` (an administrator named it with `break … then`). The same
 shape is in `queue_changed.queue`, which is cut to the first `--event-queue-max` entries (default 20, 0 = no cap) while `depth` stays the full count; `status` always returns the whole line.
 When `depth` is more than the cut, `queue_changed` is sent only to the holder, watchers and viewers, the waiters inside the cut, and the waiters that were inside at the previous event and are not now (one last event). A waiter further back hears nothing about the queue until it is inside the cut; it asks `status` for its rank ([ADR 0010](decisions/0010-queue-event-cut.md)). `queued.position` is the rank in that order, 1-based (1 = next in line).
 A `queue_changed` is also sent when a waiter ages (`bypassed_by.why = aged`)
@@ -111,7 +114,7 @@ It is a hint to save people a pointless wait, not a guarantee: the version check
 and a deleter whose lease expires stops blocking at once. In a cluster, give every node the same flag.
 
 Error codes: `invalid_window`, `queue_full`, `unknown_token`, `not_owner`,
-`not_queued`, `nested_delegation`, `limit_exceeded`, `intent_refused`, `bad_request`, the limit codes in
+`not_queued`, `nested_delegation`, `limit_exceeded`, `intent_refused`, `not_reserved`, `reserved`, `unauthorized`, `forbidden`, `bad_request`, the limit codes in
 "Limits" below; on a cluster also `not_leader` and `unavailable` (next section).
 
 ## Offline reservations
@@ -130,12 +133,31 @@ Design and reasons: [ADR 0012](decisions/0012-offline-reservations.md).
   refuses `reserve` and `extend` (`bad_request`), except under `--dev` (a throwaway server for tests); a cluster
   needs a quorum to grant one. `delegate` on a reservation answers `reserved`.
 - Its time runs only while the service does. If no command reaches the engine for more than 30 s (a restart, a full
-  outage), the end of every reservation moves later by that gap, so a long outage does not eat a reservation. Leases
-  are not moved.
+  outage), the end of every reservation moves later by that gap, so a long outage does not eat a reservation, and so does the
+  expiry of an open request for a turn. Plain leases are not moved.
 - The version check on save stays mandatory (ADR 0003): a reservation lets the holder come back, it does not make
   their copy current.
 - CLI: `dibs reserve KEY TOKEN --duration-ms N`, `dibs extend KEY TOKEN --duration-ms N`, `dibs break KEY`; `dibs status`
   shows "reserved for offline editing (no heartbeat), ends in N ms"; `dibs set-policy PREFIX --reserve-max-total-ms N`.
+
+## Request for turn
+
+A waiter asks the owner for the key ([ADR 0013](decisions/0013-request-for-turn.md)); nothing is taken from anyone.
+
+- `request_turn{key, token, actor, reason?, need_ms?}` records one open request on a queued claim. The queue shows it in
+  `status.queue[].request` and in `queue_changed`, and a `turn_requested` event is sent. `actor` is who asks (a human
+  may ask for an agent). A new request replaces the old one once `--request-gap-ms` has passed (default 30 s, else
+  `limit_exceeded`); `reason` is at most `--max-reason-bytes` (default 280). It lapses after `--request-ttl-ms` (default
+  10 minutes) of silence. The order of the queue never changes.
+- The owner accepts with `delegate` (the grant carries the request it answered) or declines with `decline_turn`, which
+  sends `turn_declined`. A reservation owner cannot delegate, so only an administrator sees its request.
+- An administrator lists requests with `requests` and may `break` the hold, naming who goes next with `then`.
+  Dibs never breaks a hold itself.
+- CLI: `dibs request KEY TOKEN --reason TEXT --need-ms N`, `dibs decline KEY TOKEN --to TOKEN --note TEXT`,
+  `dibs requests [--prefix P]`, `dibs break KEY --then TOKEN`; `dibs status` shows the request under the waiter.
+- Metrics: `dibs_turn_requests_total`, `dibs_turn_declines_total`, `dibs_turn_requests_answered_total`,
+  `dibs_grants_admin_total`. The audit log has `turn_requested`, `turn_declined`, `broken` (with `by`) and
+  `answered_request` on `granted`.
 
 ## Cluster
 
@@ -150,7 +172,7 @@ snapshot is dropped, so `DIR` holds `raft.log` and `snapshot.json`, both bounded
 protocol to every node; the differences:
 
 - **Writes** (`acquire`, `renew`, `release`, `leave`, `delegate`, `observe`,
-  `reprioritize`, `set_policy`) are accepted only by the leader. A follower
+  `reprioritize`, `set_policy`, `reserve`, `extend`, `break`, `request_turn`, `decline_turn`) are accepted only by the leader. A follower
   replies `error{code:"not_leader", leader}` where `leader` is the leader's
   client address, or `null` while no leader is known. Reconnect to `leader` and
   resend.
@@ -160,7 +182,7 @@ protocol to every node; the differences:
   write (fail closed). A write the log has not confirmed within 3 s is answered
   `unavailable` too; a leader cut off from its quorum answers it at once and
   reports `role: follower`, `leader: null` in `ping`.
-- **Reads** (`status`, `status_many`, `outcome`, `watch`) are answered by the
+- **Reads** (`status`, `status_many`, `outcome`, `watch`, `requests`) are answered by the
   node you ask from its own state; a follower may lag the leader slightly
   (stale, the default).
 - **Linearizable reads:** add `"consistent": true` to `status`, `status_many`
@@ -208,7 +230,7 @@ Metrics, all prefixed `dibs_`: gauges `active_keys`, `owned_keys`,
 `tick_lag_max_ms`, and with `--data` `snapshot_age_seconds` and
 `snapshot_duration_ms` (after the first successful snapshot); counters `requests_total`, `slow_readers_closed_total`, `connections_refused_total`, `rate_limited_total`, `tls_reloads_total`, `tls_reload_failures_total`, `grants_total`,
 `cut_in_grants_total`, `reverts_total`, `claims_ended_total{reason}`
-(`released`/`left`/`expired`/`not_acked`), `changes_total`,
+(`released`/`left`/`expired`/`not_acked`/`broken`), `changes_total`, `reservations_total`, `auth_failures_total`, `turn_requests_total`, `turn_declines_total`, `turn_requests_answered_total` (grants to a waiter with a request open, by any route), `grants_admin_total`,
 `queue_changes_total`, `reprioritizations_total`, `viewers_joined_total`,
 `snapshot_failures_total`. On a cluster node the snapshot metrics describe the snapshots Raft takes on that node (age,
 duration, failures), and `no_leader_seconds_total` counts the seconds the node spent with no leader known, which is
@@ -229,10 +251,13 @@ writes its own log.
 
 | `event` | Extra fields |
 |---|---|
-| `granted` | `why` (`immediate` for a free key, else `urgent`/`aged`/`cut_in`/`fifo`, or `null`), `delegated` (true when `why` is null), `cut_in`, `expires_at`, `seq` |
+| `granted` | `why` (`immediate` for a free key, else `urgent`/`aged`/`cut_in`/`fifo`/`admin`, or `null`), `delegated` (true when `why` is null), `cut_in`, `expires_at`, `answered_request`, `seq` |
 | `reverted` | `seq` |
-| `ended` | `reason` (`released`/`left`/`expired`/`not_acked`), `seq` |
+| `ended` | `reason` (`released`/`left`/`expired`/`not_acked`/`broken`), `seq` |
 | `reprioritized` | `from`, `to`, `by`, `seq` |
+| `turn_requested` | `by`, `reason`, `need_ms`, `seq` |
+| `turn_declined` | `by`, `note`, `seq` |
+| `broken` | `by` (the administrator), `then`; it has `key` but no `token`, `actor` or `seq` |
 
 A node that restarts replays entries after its last snapshot, so lines can
 repeat; `(key, seq)` identifies one (an `immediate` grant has no `seq`).
@@ -254,7 +279,8 @@ What one client can make the server hold or read, all set by flags:
 | `--max-requests-per-sec` | 0 (off) | One connection may send this many requests a second, with `--request-burst` (default: one second's worth) at once. A request over it is not run: it gets `error{rate_limited}` with `retry_after_ms`, and the connection stays open. Counted in `dibs_rate_limited_total`. Every request counts, `ping` and a failed `auth` too, so it also slows down guessing a secret on one connection. |
 | `--max-queue` | 1024 | `queue_full` (or `busy` with `wait:false`). |
 | `--first-request-timeout-ms` | 15000 | A connection that has sent no request in this long (with `--auth-file`: has not authenticated) is closed without a reply. It frees slots held by clients that connect and say nothing; once a connection has shown itself the deadline no longer applies, so a quiet `watch` is safe. Without `--auth-file` any request, `ping` included, counts, so use `--idle-timeout-ms` too if you need more. 0 = no deadline. |
-| `--max-key-bytes` | 1024 | `error{limit_exceeded}` for an `acquire`, `observe` or `release` whose `key`, `actor.id`, `actor.principal` or `idempotency_key` is longer, or whose `intent` entry or `observe` field is longer. Nothing is created. |
+| `--max-key-bytes` | 1024 | `error{limit_exceeded}` for an `acquire`, `observe`, `release` or `request_turn` whose `key`, `actor.id`, `actor.principal` or `idempotency_key` is longer, or whose `intent` entry or `observe` field is longer. Nothing is created. |
+| `--request-ttl-ms`, `--request-gap-ms`, `--max-reason-bytes` | 600000 (10 min), 30000 (30 s), 280 | How long a request for a turn stays open without an answer; the least time before the same claim may ask again; the longest `reason` or `note` in bytes. A request that breaks the gap or the size gets `limit_exceeded`. |
 | `--max-list-entries` | 64 | `limit_exceeded` for an `intent` or `observe` field list with more entries. |
 | `--max-viewers` | 1024 | `limit_exceeded` for a new viewer on a key that already has that many. |
 | `--max-records` | 10000000 | `limit_exceeded` for an `acquire` or `observe` that would create a record past it; keys that exist are unaffected. A `release` is never refused for it. About 1 KB of memory per record, so lower it to fit your RAM. 0 = no cap. |
@@ -273,7 +299,7 @@ is:
 - A credential with key prefixes may only name keys that start with one of them (`key` and every entry of `keys`), else
   `error{forbidden}`. Without prefixes any key is allowed.
 - Words that start with `+` after the name are capabilities, not prefixes: `SECRET NAME [PREFIX ...] [+reserve] [+break]`.
-  Without `+reserve` the ops `reserve` and `extend` get `error{forbidden}`; `break` needs `+break`. Key prefixes still
+  Without `+reserve` the ops `reserve` and `extend` get `error{forbidden}`; `break` and `requests` need `+break`. Key prefixes still
   apply, and a token can only be extended by the client it was issued to.
 
 Authentication belongs to the connection: a new connection, or one reconnected after a leader change, authenticates
@@ -321,13 +347,13 @@ generated from `crates/dibs-core/src/errors.rs`.
 | `queue_full` | the line for this key is at --max-queue; you got no token. Retry later or use wait:false to see the owner. |
 | `unknown_token` | no live claim has this token: it expired, was released or never existed. Acquire again; your version check protects the data. |
 | `not_owner` | only the current owner can do this; check status for who owns the key now. |
-| `not_queued` | this token is not waiting in the line (it may already own the key); check status. |
+| `not_queued` | this token is not waiting in the line (it may already own the key), or it has no open request to decline; check status. |
 | `nested_delegation` | a delegate cannot delegate again; release or wait until the key returns to the delegator. |
-| `limit_exceeded` | a size or count cap was hit (--max-key-bytes, --max-list-entries, --max-viewers, --max-records); nothing was changed. Shorten the key, actor id or list, or free some keys. |
+| `limit_exceeded` | a size, count or rate cap was hit (--max-key-bytes, --max-list-entries, --max-viewers, --max-records, --max-reason-bytes, or a second request for a turn inside --request-gap-ms); nothing was changed. Shorten the key, actor id, reason or list, wait a little, or free some keys. |
 | `intent_refused` | someone ahead of you declared an intent this server will not queue behind (for example delete), so the record is about to change or vanish; nothing was queued. Reload the record and ask again later. |
 | `unauthorized` | this server needs credentials: send an auth request with your token as the first request on the connection. |
 | `forbidden` | your credentials do not allow this actor id, this key or this token (it was issued to another client); see the message for what they allow. |
-| `not_reserved` | the key is not held as an offline reservation: reserve it first, or there is nothing to extend or break. |
+| `not_reserved` | the key is not held as an offline reservation: reserve it first, or there is nothing to extend. |
 | `reserved` | the key is held as an offline reservation, which cannot be delegated: the holder releases it, or an administrator breaks it. |
 | `bad_request` | the request is malformed or the op is unknown; see the message and the op table in docs/protocol.md. |
 | `too_many_keys` | status_many takes at most --max-status-keys keys per request; split the list and ask again. |
@@ -345,19 +371,21 @@ generated from `crates/dibs-core/src/errors.rs`.
 `token` and to every connection that `watch`es or `observe`s the key. A connection that only holds or waits does
 not hear them for other tokens: a hand-off costs one message to the new owner, not one to each waiter (with 200
 waiters on one key that was the main cost). Everything else (`changed`, `queue_changed`, `reprioritized`,
-`viewer_joined`, `viewer_left`) goes to every subscriber of the key. A client that needs to see other actors'
+`viewer_joined`, `viewer_left`, `reserved`, `turn_requested`, `turn_declined`) goes to every subscriber of the key. A client that needs to see other actors'
 grants, such as a UI, uses `watch`. Taking a free key sends no `granted` event (the `acquire` reply is the
 answer), so a UI that shows the owner reads `status` after each event as well; `@mstransky/dibs-lock/presence` does this.
 
 | `event` | Fields | Meaning |
 |---|---|---|
-| `granted` | `seq`, `key`, `token`, `expires_at`, `cut_in`, `why?` | `token` owns `key`; must `renew` before `expires_at`. `why` = `urgent`/`aged`/`cut_in`/`fifo` (absent for a delegation) |
+| `granted` | `seq`, `key`, `token`, `expires_at`, `cut_in`, `why?`, `request?` | `token` owns `key`; must `renew` before `expires_at`. `why` = `urgent`/`aged`/`cut_in`/`fifo`/`admin` (absent for a delegation); `request` is the waiter's open request for a turn, cleared by this grant (by `delegate`, `break … then` or the normal order) |
 | `reverted` | `seq`, `key`, `token`, `expires_at` | delegator owns `key` again |
 | `ended` | `seq`, `key`, `token`, `reason` (`released`/`left`/`expired`/`not_acked`/`broken`) | claim is gone |
 | `reserved` | `seq`, `key`, `token`, `expires_at`, `first_at` | `token` holds `key` as an offline reservation until `expires_at` (sent on `reserve` and on every `extend`) |
 | `changed` | `seq`, `key`, `token`, `change{version,fields}` | a writer committed a new version |
 | `queue_changed` | `seq`, `key`, `depth`, `queue[]`, `bypassed_by?` | waiters changed (UI: "2 actors waiting"). `queue` is the projected promotion order; `bypassed_by{token,why,over[]}` says who was moved ahead of whom |
 | `reprioritized` | `seq`, `key`, `token`, `from`, `to`, `actor` | a waiter's urgency was changed by `actor` (audit) |
+| `turn_requested` | `seq`, `key`, `token`, `request{actor,reason?,need_ms?,at,expires_at}` | waiter `token` asks the owner for a turn |
+| `turn_declined` | `seq`, `key`, `token`, `actor`, `note?` | the owner declined the request of `token` |
 | `viewer_joined` | `seq`, `key`, `token`, `actor` | someone started observing `key` |
 | `viewer_left` | `seq`, `key`, `token`, `reason` (`left`/`expired`) | viewer is gone |
 

@@ -101,12 +101,12 @@ section A and [examples/notes-api-dotnet](https://gitlab.com/mstransky/dibs-lock
 **Let a page, an agent or a script use all of it over HTTP** (off by default). Set `Expose` and map the routes:
 
 ```csharp
-builder.Services.AddDibs(o => { o.Expose = DibsExpose.Read; });  // or All: also hold, reprioritize, policy
+builder.Services.AddDibs(o => { o.Expose = DibsExpose.Read; });  // or All: also hold, reprioritize, request-turn, decline, policy
 app.MapDibsApi()?.RequireAuthorization();                        // /dibs/status?key=..., /dibs/observe?key=... (live stream)
 ```
 
 `Read` serves ping, status, status-many, queue, outcome, poll and the `observe` event stream; `All` adds `hold` (the
-lease is kept alive for you and released when the caller stops sending heartbeats), `reprioritize` and `policy`. The lease lives for `ExposeLeaseTtl` (default 30 s) without a heartbeat and the routes live under `ExposePath` (default `/dibs`). The
+lease is kept alive for you and released when the caller stops sending heartbeats), `reprioritize`, `request-turn` (a waiter asks the owner for a turn), `leases/{id}/decline` and `policy`. The lease lives for `ExposeLeaseTtl` (default 30 s) without a heartbeat and the routes live under `ExposePath` (default `/dibs`). The
 routes, bodies and events are in [docs/sdk-spec.md](https://gitlab.com/mstransky/dibs-lock/-/blob/main/docs/sdk-spec.md) ("Exposed API"). Your own authentication
 goes in front: Dibs does not check who may call these routes.
 
@@ -128,7 +128,10 @@ await dibs.ExtendAsync(res.Key, res.Token, TimeSpan.FromHours(4));
 await dibs.ReleaseAsync(res.Key, res.Token, new DibsChange(saved, []));
 ```
 
-`ReservationAsync(key)` tells a waiter who is ahead of them (`Remaining`). `BreakAsync(key)` is for administrators (`+break`); `ReserveAsync` and `ExtendAsync` need `+reserve` when the server uses an auth file. Your save still checks the version. See [ADR 0012](https://gitlab.com/mstransky/dibs-lock/-/blob/main/docs/decisions/0012-offline-reservations.md).
+`ReservationAsync(key)` tells a waiter who is ahead of them (`Remaining`). `BreakAsync(key, then)` is for administrators (`+break`; it ends a plain lease too, and `then` names who goes next); `ReserveAsync` and `ExtendAsync` need `+reserve` when the server uses an auth file. Your save still checks the version. See [ADR 0012](https://gitlab.com/mstransky/dibs-lock/-/blob/main/docs/decisions/0012-offline-reservations.md).
+
+**Request for turn.** A waiter who needs the record sooner calls `RequestTurnAsync(key, token, reason, need)` (its own token, from `QueueAsync`). The owner hears `turn_requested` and accepts with `lease.DelegateAsync(token)` or declines with `DeclineTurnAsync(key, ownerToken, waiterToken, note)`; silence lets it lapse. `RequestsAsync(prefix)` lists open ones for administrators (`+break`). See [ADR 0013](https://gitlab.com/mstransky/dibs-lock/-/blob/main/docs/decisions/0013-request-for-turn.md).
+
 
 ## Who is calling
 

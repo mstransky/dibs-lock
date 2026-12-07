@@ -165,6 +165,8 @@ dibs.lease-ttl=30s
 | `GET /dibs/reservation?key=` | the reservation and `remaining_ms`, or `null` |
 | `POST /dibs/reservations/extend` `{key, token, duration_ms}`, `POST /dibs/reservations/release` `{key, token, version?}` | come back to a reservation (only the actor it was issued to) |
 | `DELETE /dibs/leases/{lease}` | release |
+| `POST /dibs/request-turn` `{key, token, reason?, need_ms?}` | a waiter asks the owner for a turn |
+| `POST /dibs/leases/{lease}/decline` `{to, note?}` | the owner declines a waiter's request |
 | `POST /dibs/reprioritize`, `PUT /dibs/policy` | operator actions: put these behind your own role check |
 
 Two defaults to know. `queue` is **false**: if someone else has the key the call answers `423 locked` at once. Send `"queue": true` (with `wait_timeout_ms`) to wait in line; the call then blocks until your turn, and a wait that runs out answers `423` too. And `window_ms` is the lease window inside Dibs (default 30 s), which your app renews for you. It is not the heartbeat limit: that is `dibs.lease-ttl`.
@@ -234,7 +236,10 @@ dibs.extend(res.key(), res.token(), Duration.ofHours(4));
 dibs.release(res.key(), res.token(), saved);
 ```
 
-`dibs.reservation(key)` tells a waiter who is ahead of them (`remaining()`). `dibs.breakReservation(key)` is for administrators (`+break`); `reserve` and `extend` need `+reserve` when the server uses an auth file. Your save still checks the version. See [ADR 0012](https://gitlab.com/mstransky/dibs-lock/-/blob/main/docs/decisions/0012-offline-reservations.md).
+`dibs.reservation(key)` tells a waiter who is ahead of them (`remaining()`). `dibs.breakHold(key, then)` (or `breakReservation(key)`) is for administrators (`+break`; it ends a plain lease too, and `then` names who goes next); `reserve` and `extend` need `+reserve` when the server uses an auth file. Your save still checks the version. See [ADR 0012](https://gitlab.com/mstransky/dibs-lock/-/blob/main/docs/decisions/0012-offline-reservations.md).
+
+**Request for turn.** A waiter who needs the record sooner calls `dibs.requestTurn(key, token, reason, need)` (its own token, from `queue`). The owner hears `turn_requested` and accepts with `lease.delegate(token)` or declines with `dibs.declineTurn(key, ownerToken, waiterToken, note)`; silence lets it lapse. `dibs.requests(prefix)` lists open ones for administrators (`+break`). See [ADR 0013](https://gitlab.com/mstransky/dibs-lock/-/blob/main/docs/decisions/0013-request-for-turn.md).
+
 
 ## See who has it
 

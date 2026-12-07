@@ -19,7 +19,7 @@ import java.util.function.Consumer;
  *
  * <p>{@link Mode#READ} serves {@code ping}, {@code status}, {@code status-many}, {@code queue}, {@code outcome},
  * {@code poll} and the live {@code observe} stream. {@link Mode#ALL} adds {@code hold} and its lease routes,
- * {@code reprioritize} and {@code policy}. Your own authentication sits in front of these routes; Dibs does not check who
+ * {@code reprioritize}, {@code request-turn}, {@code leases/{id}/decline} and {@code policy}. Your own authentication sits in front of these routes; Dibs does not check who
  * may call them. A lease taken over HTTP is kept alive by this object, and released when the caller stops sending
  * heartbeats for {@code leaseTtl}.
  */
@@ -102,7 +102,7 @@ public final class DibsApi implements AutoCloseable {
         int slash = first.indexOf('/');
         switch (slash < 0 ? first : first.substring(0, slash)) {
             case "ping": case "status": case "status-many": case "queue": case "outcome": case "poll": case "observe":
-            case "hold": case "leases": case "reservation": case "reservations": case "reprioritize": case "policy":
+            case "hold": case "leases": case "reservation": case "reservations": case "reprioritize": case "request-turn": case "policy":
                 return true;
             default:
                 return false;
@@ -179,6 +179,14 @@ public final class DibsApi implements AutoCloseable {
                 dibs.reprioritize(str(b, "key"), num(b, "token"), str(b, "urgency"), actor);
                 return ok(Dibs.map("ok", true));
             }
+            case "request-turn": {
+                if (!method.equals("POST")) return wrongMethod("POST");
+                Map<String, Object> b = json(body);
+                Long needMs = optNum(b, "need_ms");
+                dibs.requestTurn(str(b, "key"), num(b, "token"), b.get("reason") == null ? null : str(b, "reason"),
+                        needMs == null ? null : Duration.ofMillis(needMs), actor);
+                return ok(Dibs.map("ok", true));
+            }
             case "policy": {
                 if (method.equals("PUT")) {
                     Map<String, Object> b = json(body);
@@ -243,6 +251,9 @@ public final class DibsApi implements AutoCloseable {
                 }
                 case "delegate":
                     h.lease.delegate(num(b, "to"));
+                    return ok(Dibs.map("ok", true));
+                case "decline":
+                    dibs.declineTurn(h.lease.key(), h.lease.token(), num(b, "to"), b.get("note") == null ? null : str(b, "note"));
                     return ok(Dibs.map("ok", true));
                 default:
             }

@@ -57,7 +57,10 @@ dibs [--addr HOST:PORT[,HOST:PORT...]] [--json] <command> [args]
   delegate <key> <token> --to <token>
   reserve <key> <token> --duration-ms N   offline reservation: no heartbeat, ends at a fixed time (needs +reserve)
   extend <key> <token> --duration-ms N    move a reservation's end later, never earlier
-  break <key>                        end a reservation held by anyone (needs +break)
+  request <key> <token> [--reason TEXT --need-ms N --actor ... --kind ...]   a waiter asks the owner for a turn
+  decline <key> <token> --to <token> [--note TEXT]   the owner declines a waiter's request
+  requests [--prefix P]              open requests, oldest first (needs +break)
+  break <key> [--then <token>]       end the hold of anyone, a lease or a reservation, and say who goes next (needs +break)
   observe <key> [--actor ... --window MS --fields a,b]   stays and renews
   reprioritize <key> <token> [--urgency high] [--actor ...]
   set-policy <prefix> [--cutin-cap-ms N] [--age-to-high-ms N] [--reserve-max-total-ms N] | --remove
@@ -469,6 +472,7 @@ fn fmt_event(e: &Value) -> String {
 fn fmt_reply(key: &str, v: &Value, now: Option<u64>) -> String {
     match v["result"].as_str().unwrap_or("?") {
         "status" => fmt_status(key, v, now),
+        "requests" => fmt_requests(v),
         "error" => {
             let msg = v["message"].as_str().map(|m| format!(" ({m})"));
             let hint = v["hint"].as_str().map(|h| {
@@ -519,6 +523,48 @@ fn expiry(claim: &Value, now: Option<u64>) -> String {
     }
 }
 
+/// One request in a line: who, why, how long they need.
+fn fmt_request(r: &Value) -> String {
+    let mut s = format!("by {}", r["actor"].as_str().unwrap_or("?"));
+    if let Some(t) = r["reason"].as_str() {
+        s += &format!(", \"{t}\"");
+    }
+    if let Some(n) = r["need_ms"].as_u64() {
+        s += &format!(", needs {n} ms");
+    }
+    s
+}
+
+fn fmt_requests(v: &Value) -> String {
+    let list = v["requests"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    if list.is_empty() {
+        return "no open requests".into();
+    }
+    list.iter()
+        .map(|q| {
+            let owner = match q["owner"].as_str() {
+                Some(o) => format!("held by {o}"),
+                None => "no owner".into(),
+            };
+            let left = q["reserved_ms_left"]
+                .as_u64()
+                .map(|n| format!(", reservation ends in {n} ms"))
+                .unwrap_or_default();
+            format!(
+                "{}: waiter {} token {} {} ({owner}{left})",
+                q["key"].as_str().unwrap_or("?"),
+                q["waiter"].as_str().unwrap_or("?"),
+                q["token"],
+                fmt_request(&q["request"]),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(
+            "
+",
+        )
+}
+
 fn fmt_status(key: &str, v: &Value, now: Option<u64>) -> String {
     let Some(rec) = v.get("record").filter(|r| !r.is_null()) else {
         return format!("{key}: idle");
@@ -550,6 +596,13 @@ fn fmt_status(key: &str, v: &Value, now: Option<u64>) -> String {
             q["effective"].as_str().unwrap_or("?"),
             q["why"].as_str().unwrap_or("?")
         );
+        if let Some(r) = q.get("request").filter(|r| r.is_object()) {
+            s += &format!(
+                "
+     asks for a turn: {}",
+                fmt_request(r)
+            );
+        }
     }
     for w in rec["viewers"].as_array().into_iter().flatten() {
         s += &format!("\n  viewing: {} token {}", actor_str(w), w["token"]);
@@ -1052,7 +1105,42 @@ fn main() {
         }
         "break" => {
             let key = a.arg(0, "key");
-            one_shot(&addr, out, key, json!({"op": "break", "key": key}))
+            let mut req = json!({"op": "break", "key": key});
+            if let Some(t) = a.num("then") {
+                req["then"] = json!(t);
+            }
+            one_shot(&addr, out, key, req)
+        }
+        "request" => {
+            let key = a.arg(0, "key");
+            let mut req = json!({
+                "op": "request_turn", "key": key, "token": a.token(1), "actor": a.actor(),
+            });
+            if let Some(t) = a.flag("reason") {
+                req["reason"] = json!(t);
+            }
+            if let Some(n) = a.num("need-ms") {
+                req["need_ms"] = json!(n);
+            }
+            one_shot(&addr, out, key, req)
+        }
+        "decline" => {
+            let key = a.arg(0, "key");
+            let to = a
+                .num("to")
+                .unwrap_or_else(|| usage_err("decline needs --to <waiter token>"));
+            let mut req = json!({"op": "decline_turn", "key": key, "token": a.token(1), "to": to});
+            if let Some(t) = a.flag("note") {
+                req["note"] = json!(t);
+            }
+            one_shot(&addr, out, key, req)
+        }
+        "requests" => {
+            let mut req = json!({"op": "requests"});
+            if let Some(p) = a.flag("prefix") {
+                req["prefix"] = json!(p);
+            }
+            one_shot(&addr, out, "", req)
         }
         "observe" => cmd_observe(&addr, &a, json_out),
         "reprioritize" => {

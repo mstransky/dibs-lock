@@ -60,14 +60,17 @@ because the version check still rejects it.
    draft locally; on return it re-acquires through the same FIFO queue and
    reconciles against the `changed` events it missed (rule 8). Work that really must outlast a lease uses the opt-in
    **offline reservation** ([ADR 0012](decisions/0012-offline-reservations.md)): no renew, a server cap and a total limit,
-   visible to waiters; it ends by release, extension running out, or `break`.
+   visible to waiters; it ends by release, extension running out, or `break`. An administrator's `break` (any lease or
+   reservation, optionally naming who goes next) is the one exception to "no mid-session preemption"; Dibs never breaks
+   on its own ([ADR 0013](decisions/0013-request-for-turn.md)).
 7. **Delegate** — the owner hands the key to a specific waiter; the delegator
    is suspended (does not expire) and gets the key back (`reverted`) when the
-   delegate releases or expires. Also serves as "let this agent go first".
+   delegate releases or expires. Also serves as "let this agent go first", and as the owner's *accept* of a waiter's
+   request for a turn (`request_turn`, ADR 0013); `decline_turn` is the answer no.
 8. **Subscriptions** — acquiring (owner or waiter) subscribes the connection to
    the key. Observers use `watch` or `observe` (rule 12). Events: `granted`,
-   `reverted`, `ended`, `changed`, `queue_changed`, `viewer_joined`,
-   `viewer_left`. Every event has a per-key monotonic `seq`. The
+   `reverted`, `ended`, `reserved`, `changed`, `queue_changed`, `reprioritized`, `turn_requested`, `turn_declined`,
+   `viewer_joined`, `viewer_left`. Every event has a per-key monotonic `seq`. The
    engine keeps a bounded, TTL-limited log of recent `changed` events per key
    (surviving the key going idle), so `watch` with `since` replays what a
    reconnecting subscriber missed, or answers `gap` when the log no longer

@@ -35,7 +35,7 @@ pub const ERRORS: &[ErrorInfo] = &[
     },
     ErrorInfo {
         code: "not_queued",
-        hint: "this token is not waiting in the line (it may already own the key); check status.",
+        hint: "this token is not waiting in the line (it may already own the key), or it has no open request to decline; check status.",
     },
     ErrorInfo {
         code: "nested_delegation",
@@ -43,7 +43,7 @@ pub const ERRORS: &[ErrorInfo] = &[
     },
     ErrorInfo {
         code: "limit_exceeded",
-        hint: "a size or count cap was hit (--max-key-bytes, --max-list-entries, --max-viewers, --max-records); nothing was changed. Shorten the key, actor id or list, or free some keys.",
+        hint: "a size, count or rate cap was hit (--max-key-bytes, --max-list-entries, --max-viewers, --max-records, --max-reason-bytes, or a second request for a turn inside --request-gap-ms); nothing was changed. Shorten the key, actor id, reason or list, wait a little, or free some keys.",
     },
     ErrorInfo {
         code: "intent_refused",
@@ -59,7 +59,7 @@ pub const ERRORS: &[ErrorInfo] = &[
     },
     ErrorInfo {
         code: "not_reserved",
-        hint: "the key is not held as an offline reservation: reserve it first, or there is nothing to extend or break.",
+        hint: "the key is not held as an offline reservation: reserve it first, or there is nothing to extend.",
     },
     ErrorInfo {
         code: "reserved",

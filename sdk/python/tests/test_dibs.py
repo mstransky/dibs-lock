@@ -548,6 +548,36 @@ class ExposedApiTests(Dibsd):
         self.assertIsNone(w.status("api/3"))
         self.assertEqual(call("POST", f"/dibs/leases/{lid}/heartbeat", body="{}")[0], 404)
 
+    def test_a_waiter_asks_for_a_turn_over_http_and_the_owner_declines(self):
+        call, read = self.serve("all"), self.serve("read")
+        admin = self.client("admin")
+        lid = call("POST", "/dibs/hold", body='{"key":"api/rt"}')[1]["lease"]
+        got = []
+        t = threading.Thread(target=lambda: got.append(self.client("bob").hold("api/rt", queue=True)))
+        t.start()
+        token = None
+        for _ in range(200):
+            q = admin.queue("api/rt")
+            if q:
+                token = q[0]["token"]
+                break
+            time.sleep(0.025)
+        self.assertIsNotNone(token)
+        body = json.dumps({"key": "api/rt", "token": token, "reason": "release deadline", "need_ms": 600000})
+        self.assertEqual(read("POST", "/dibs/request-turn", "bob", body)[0], 403)
+        self.assertEqual(call("GET", "/dibs/request-turn")[0], 405)
+        self.assertEqual(call("POST", "/dibs/request-turn", "bob", '{"key":"api/rt"}')[0], 400)
+        self.assertEqual(call("POST", "/dibs/request-turn", "bob", body)[0], 200)
+        open_ = admin.requests("api/")
+        self.assertEqual((len(open_), open_[0].request.reason), (1, "release deadline"))
+        self.assertEqual(call("POST", f"/dibs/leases/{lid}/decline", "mallory", json.dumps({"to": token}))[0], 403)
+        self.assertEqual(call("POST", f"/dibs/leases/{lid}/decline", "alice", '{"to":999999}')[0], 409)
+        self.assertEqual(call("POST", f"/dibs/leases/{lid}/decline", "alice", json.dumps({"to": token, "note": "after lunch"}))[0], 200)
+        self.assertEqual(admin.requests("api/"), [])
+        self.assertEqual(call("DELETE", f"/dibs/leases/{lid}")[0], 200)
+        t.join(10)
+        got[0].release()
+
     def test_a_reservation_over_http(self):
         call = self.serve("all")
         lid = call("POST", "/dibs/hold", body='{"key":"api/res"}')[1]["lease"]
@@ -776,6 +806,50 @@ class LimitTests(unittest.TestCase):
         for _ in range(10):
             c._note_refused()
         self.assertLess(c._refused_until - time.monotonic(), 5.01)
+
+
+class RequestTurnTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = DibsTestServer("--manual-clock", "--request-gap-ms", "0", exe=EXE)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.stop()
+
+    def test_ask_decline_list_and_break_then(self):
+        ed, bo, cy = self.server.client("ed"), self.server.client("bo"), self.server.client("cy")
+        lease = ed.hold("req/1")
+        held = {}
+        threads = [threading.Thread(target=lambda c=c, n=n: held.__setitem__(n, c.hold("req/1"))) for n, c in (("bo", bo), ("cy", cy))]
+        for i, t in enumerate(threads, 1):
+            t.start()
+            for _ in range(200):
+                if len(ed.status("req/1")["queue"]) >= i:
+                    break
+                time.sleep(0.02)
+        q = {w["actor"]["id"]: w["token"] for w in ed.status("req/1")["queue"]}
+        bo.request_turn("req/1", q["bo"], reason="release deadline", need=600)
+        open_ = ed.requests("req/")
+        self.assertEqual(len(open_), 1)
+        r = open_[0]
+        self.assertEqual((r.waiter, r.owner, r.request.reason, r.request.need), ("bo", "ed", "release deadline", 600))
+        with self.assertRaises(dibs.DibsProtocolError) as c:
+            ed.request_turn("req/1", lease.token)
+        self.assertEqual(c.exception.code, "not_queued")
+        ed.decline_turn("req/1", lease.token, q["bo"], note="after lunch")
+        self.assertEqual(ed.requests(), [])
+        cy.request_turn("req/1", q["cy"], reason="on call")
+        ed.break_("req/1", q["cy"])
+        self.assertEqual(ed.status("req/1")["owner"]["actor"]["id"], "cy")
+        with self.assertRaises(dibs.DibsProtocolError) as c:
+            ed.break_("req/1", 999999)
+        self.assertEqual(c.exception.code, "not_queued")
+        lease.release()
+        threads[1].join(5)
+        held["cy"].release()
+        threads[0].join(5)
+        held["bo"].release()
 
 
 class ReservationTests(unittest.TestCase):

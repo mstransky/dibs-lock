@@ -105,7 +105,7 @@
 <div class="wrap">
   <h1>A day with Dibs</h1>
   <p class="lead">One record, <code>title/42</code>. Start with the <b>simple</b> story (two people and a watcher), then see the <b>advanced</b> one: a nightly job that checks the line and comes back later, a statistics agent that Ann lets go ahead by hand, and an urgent security correction. Then <b>offline work</b>: Ann reserves the record, closes her laptop, and comes back; and an <b>administrator break</b> when she does not. Every move is something Dibs really does (<a href="design.md">design rules</a>, <a href="protocol.md">protocol</a>).</p>
-  <div class="tabs"><button class="c main" id="tab-simple" type="button">Simple usage</button> <button class="c" id="tab-adv" type="button">Advanced usage</button> <button class="c" id="tab-res" type="button">Offline work</button> <button class="c" id="tab-brk" type="button">Administrator break</button></div>
+  <div class="tabs"><button class="c main" id="tab-simple" type="button">Simple usage</button> <button class="c" id="tab-adv" type="button">Advanced usage</button> <button class="c" id="tab-res" type="button">Offline work</button> <button class="c" id="tab-req" type="button">Request for turn</button> <button class="c" id="tab-brk" type="button">Administrator break</button></div>
 
   <div class="controls">
     <button class="c" id="prev" type="button">Back</button>
@@ -209,14 +209,28 @@
         lbl: "reservation: no renewals", rtag: "reserved 8 h", pos: { ann: ["own"] } },
       { h: "Ben waits and sees why", p: "He joins the line and is told the record is reserved for offline editing, with the time left.", r: "<code>status</code> and <code>queue</code> show the reservation as a duration.",
         lbl: "reservation: no renewals", rtag: "7 h 30 min left", note: "Reserved by Ann for offline editing · 7 h 30 min left", pos: { ann: ["own"], ben: ["q", 0], dana: ["view", 0] } },
-      { h: "Ben needs the record now; an administrator steps in", p: "Ann cannot be reached and the change is urgent. Ben asks an administrator. How that request is made and approved is the application's business: Dibs has no roles, it only checks that the caller's secret has <code>+break</code>.", r: "Capability <code>+break</code> per secret. Dibs never decides who may.",
+      { h: "Ben needs the record now; an administrator steps in", p: "Ann cannot be reached and the change is urgent. Ben asks for a turn (<code>request_turn</code>, with a reason) and the administrator sees it in <code>requests</code>. Who may break is the application's business: Dibs has no roles, it only checks that the caller's secret has <code>+break</code>.", r: "Capability <code>+break</code> per secret. Dibs never decides who may, and never breaks on its own.",
         lbl: "reservation: no renewals", rtag: "7 h 29 min left", note: "Reserved by Ann for offline editing · 7 h 29 min left", pos: { ann: ["own"], ben: ["q", 0], dana: ["view", 0], adm: ["view", 1] } },
-      { h: "The administrator breaks the reservation", p: "Ann's reservation ends at once and the key goes to Ben, who has waited longest. Everyone watching sees that it ended and why.", r: "<code>break</code>. End reason <code>broken</code>; event <code>granted</code> (<code>why: fifo</code>) to Ben. A plain lease cannot be broken: <code>not_reserved</code>.",
+      { h: "The administrator breaks the reservation", p: "Ann's reservation ends at once and the key goes to Ben, who has waited longest. Everyone watching sees that it ended and why.", r: "<code>break</code> (a plain lease can be broken too; <code>--then</code> names who goes next). End reason <code>broken</code>; event <code>granted</code> (<code>why: admin</code> when named, else <code>fifo</code>) to Ben. The audit names the administrator.",
         lease: true, ping: "reservation broken", pos: { ben: ["own"], ann: ["gone"], dana: ["view", 0], adm: ["view", 1] } },
       { h: "Ben works, and Ann comes back later", p: "Ann's token no longer works, so her <code>extend</code> is refused. Her draft is still on her laptop. She joins the line again, and her own version check decides what happens to her edit.", r: "<code>unknown_token</code> on extend; a new <code>acquire</code> queues behind Ben. Merging is the application's job.",
         lease: true, pos: { ben: ["own"], ann: ["q", 0], dana: ["view", 0], adm: ["gone"] } },
       { h: "Ben saves and releases; Ann is next", p: "Ann is called with a fresh turn. She reloads the record, merges her offline draft with Ben's change, and saves with the new version.", r: "Event: <code>granted</code> (<code>why: fifo</code>); <code>changed</code> to Dana.",
         ver: "v8", ping: "changed: price", lease: true, pos: { ann: ["own"], ben: ["gone"], dana: ["view", 0] } }
+    ];
+  STORIES.req = [
+      { h: "Ann is editing; Ben is waiting", p: "<code>title/42</code> is at version v7. Ann holds it, Ben is next in line and Dana is watching.", r: "FIFO as usual. Nothing new happens until someone asks.",
+        ver: "v7", lease: true, pos: { ann: ["own"], ben: ["q", 0], dana: ["view", 0] } },
+      { h: "Ben asks for a turn", p: "He has a release at five. He does not take anything: he leaves a request with a reason and the time he needs, and Ann sees it.", r: "<code>request_turn</code> with <code>reason</code> and <code>need_ms</code>; event <code>turn_requested</code>. Only a queued claim may ask, one open request per claim.",
+        lease: true, note: "Ben asked Ann for a turn: \"release at five\"", pos: { ann: ["own"], ben: ["q", 0], dana: ["view", 0] } },
+      { h: "Ann says not now", p: "She is mid-sentence. She declines with a note and keeps working; her lease and her place are untouched.", r: "<code>decline_turn</code> with <code>note</code>; event <code>turn_declined</code>. Ben may ask again after <code>request_gap_ms</code> (30 s by default).",
+        lease: true, note: "Ann: \"after lunch\"", pos: { ann: ["own"], ben: ["q", 0], dana: ["view", 0] } },
+      { h: "Later Ben asks again, and Ann agrees", p: "This time she hands the key over: the same <code>delegate</code> that already means \"let this one go first\". She is suspended, not expired.", r: "<code>delegate</code> accepts the request. Event <code>granted</code> to Ben carrying the request it answered.",
+        lease: true, pos: { ben: ["own"], ann: ["sus"], dana: ["view", 0] } },
+      { h: "Ben saves and releases; the key goes back to Ann", p: "His database checks his version. The key returns to Ann with her place, exactly as with any delegation. Dana sees the change.", r: "Events: <code>changed</code> to Dana, <code>reverted</code> to Ann.",
+        ver: "v8", ping: "changed: price", lease: true, pos: { ann: ["own"], ben: ["gone"], dana: ["view", 0] } },
+      { h: "If Ann never answers", p: "A silent owner is not an error. The request lapses after <code>request_ttl_ms</code> (10 minutes by default) and Ben is still in line. If it is urgent, an administrator can see it and <code>break</code>.", r: "Dibs does not punish silence and never breaks on its own. See the Administrator break tab.",
+        lease: true, pos: { ann: ["own"], dana: ["view", 0] } }
     ];
   var steps = STORIES.simple, mode = "simple";
   var el = function (id) { return document.getElementById(id); };
@@ -267,12 +281,14 @@
     el("tab-simple").classList.toggle("main", m === "simple");
     el("tab-adv").classList.toggle("main", m === "adv");
     el("tab-res").classList.toggle("main", m === "res");
+    el("tab-req").classList.toggle("main", m === "req");
     el("tab-brk").classList.toggle("main", m === "brk");
     dots.innerHTML = "";
     steps.forEach(function (_, k) { var i = document.createElement("i"); i.title = "Step " + (k + 1); i.onclick = function () { stop(); show(k); }; dots.appendChild(i); });
     show(at || 0);
   }
   el("tab-simple").onclick = function () { setMode("simple"); };
+  el("tab-req").onclick = function () { setMode("req"); };
   el("tab-brk").onclick = function () { setMode("brk"); };
   el("tab-res").onclick = function () { setMode("res"); };
   el("tab-adv").onclick = function () { setMode("adv"); };
@@ -284,7 +300,7 @@
     var r = document.documentElement, dark = r.getAttribute("data-theme") === "dark" || (!r.getAttribute("data-theme") && matchMedia("(prefers-color-scheme: dark)").matches);
     r.setAttribute("data-theme", dark ? "light" : "dark");
   };
-  var m = /^#(simple|adv|res|brk)(\d+)$/.exec(location.hash || "");
+  var m = /^#(simple|adv|res|req|brk)(\d+)$/.exec(location.hash || "");
   var at = m ? Math.min(parseInt(m[2], 10), STORIES[m[1]].length) - 1 : 0;
   setMode(m ? m[1] : "simple", at);
   if (!reduce && !m) setTimeout(function () { if (!timer && cur === 0) play(); }, 300);

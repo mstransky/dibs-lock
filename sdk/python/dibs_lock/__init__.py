@@ -36,8 +36,8 @@ from contextlib import asynccontextmanager
 from typing import Any, Callable, Iterable, NamedTuple, Optional
 
 __all__ = [
-    "Client", "Lease", "Actor", "Reservation", "connect", "hold", "ahold", "held", "status", "queue", "reprioritize", "set_policy", "default_client",
-    "reserve", "extend", "break_", "reservation", "release",
+    "Client", "Lease", "Actor", "Reservation", "TurnRequest", "OpenRequest", "connect", "hold", "ahold", "held", "status", "queue", "reprioritize", "set_policy", "default_client",
+    "reserve", "extend", "break_", "reservation", "release", "request_turn", "decline_turn", "requests",
     "DibsError", "DibsUnavailable", "DibsBusy", "DibsWaitTimeout", "DibsCancelled", "DibsProtocolError", "DibsLeaseLost", "DibsConflict", "retry_conflicts",
     "Observation", "observe", "Poll", "fingerprint",
 ]
@@ -53,6 +53,26 @@ class Reservation(NamedTuple):
     expires_at: int
     first_at: Optional[int] = None
     remaining: Optional[float] = None   # seconds left, when known (``Client.reservation``)
+
+
+class TurnRequest(NamedTuple):
+    """A waiter's request for a turn (ADR 0013). ``at`` and ``expires_at`` are server epoch milliseconds, ``need`` is seconds."""
+    actor: str
+    reason: Optional[str]
+    need: Optional[float]
+    at: int
+    expires_at: int
+
+
+class OpenRequest(NamedTuple):
+    """An open request as an administrator sees it (:meth:`Client.requests`). ``reserved_left`` (seconds) is set when
+    the owner holds an offline reservation, which cannot be delegated."""
+    key: str
+    token: int
+    waiter: str
+    request: TurnRequest
+    owner: Optional[str] = None
+    reserved_left: Optional[float] = None
 
 
 class Poll(NamedTuple):
@@ -723,10 +743,52 @@ class Client:
             req["change"] = {"version": str(version), "fields": list(fields)}
         self._request(req)
 
-    def break_(self, key: str) -> None:
-        """End the offline reservation on ``key`` whoever holds it (the next waiter goes ahead). An administrator action:
-        needs the ``+break`` capability; ``DibsProtocolError`` code ``not_reserved`` when the holder has a plain lease."""
-        self._request({"op": "break", "key": key})
+    def break_(self, key: str, then: Optional[int] = None) -> None:
+        """End the hold on ``key``, a lease or a reservation, whoever holds it. ``then`` (a queued token) goes next;
+        without it the usual order applies. An administrator action: needs the ``+break`` capability;
+        ``DibsProtocolError`` code ``unknown_token`` when nobody holds the key, ``not_queued`` when ``then`` is not
+        waiting. The audit log names who broke it."""
+        req: dict = {"op": "break", "key": key}
+        if then is not None:
+            req["then"] = then
+        self._request(req)
+
+    def request_turn(self, key: str, token: int, reason: Optional[str] = None, need: Optional[float] = None,
+                     by: "Actor | str | None" = None) -> None:
+        """A waiter asks the owner for a turn (ADR 0013). ``token`` is the waiter's own (from :meth:`queue`). Nothing is
+        taken from anyone: the owner accepts with ``lease.delegate`` or declines with :meth:`decline_turn`, and a silent
+        owner lets it lapse. ``need`` is the seconds the waiter expects to need. One open request per claim; a new one
+        replaces it after the server's gap (``limit_exceeded`` if too soon or ``reason`` is too long). ``by`` is who asks:
+        a human may ask for an agent."""
+        who = Actor(by) if isinstance(by, str) else (by or self.actor)
+        req: dict = {"op": "request_turn", "key": key, "token": token, "actor": who.to_json()}
+        if reason is not None:
+            req["reason"] = reason
+        if need is not None:
+            req["need_ms"] = _ms(need)
+        self._request(req)
+
+    def decline_turn(self, key: str, token: int, to: int, note: Optional[str] = None) -> None:
+        """The owner (``token``) declines the request of the waiter ``to``, with an optional ``note`` the waiter sees."""
+        req: dict = {"op": "decline_turn", "key": key, "token": token, "to": to}
+        if note is not None:
+            req["note"] = note
+        self._request(req)
+
+    def requests(self, prefix: Optional[str] = None) -> "list[OpenRequest]":
+        """Open requests for turns on keys under ``prefix`` (all keys when omitted), oldest first. An administrator
+        call: needs the ``+break`` capability."""
+        r = self._request({"op": "requests"} if prefix is None else {"op": "requests", "prefix": prefix})
+        out = []
+        for q in r.get("requests", []):
+            t = q["request"]
+            need = t.get("need_ms")
+            left = q.get("reserved_ms_left")
+            out.append(OpenRequest(
+                q["key"], q["token"], q["waiter"],
+                TurnRequest(t["actor"], t.get("reason"), None if need is None else need / 1000, t["at"], t["expires_at"]),
+                q.get("owner"), None if left is None else left / 1000))
+        return out
 
     def reservation(self, key: str) -> Optional[Reservation]:
         """The offline reservation on ``key`` (with the time left), or ``None`` when it is free or held by a plain lease.
@@ -853,8 +915,20 @@ def release(key: str, token: int, version: Any = None, fields: Iterable[str] = (
     return default_client().release(key, token, version, fields)
 
 
-def break_(key: str) -> None:
-    return default_client().break_(key)
+def break_(key: str, then: Optional[int] = None) -> None:
+    return default_client().break_(key, then)
+
+
+def request_turn(key: str, token: int, reason: Optional[str] = None, need: Optional[float] = None, by: "Actor | str | None" = None) -> None:
+    return default_client().request_turn(key, token, reason, need, by)
+
+
+def decline_turn(key: str, token: int, to: int, note: Optional[str] = None) -> None:
+    return default_client().decline_turn(key, token, to, note)
+
+
+def requests(prefix: Optional[str] = None) -> "list[OpenRequest]":
+    return default_client().requests(prefix)
 
 
 def reservation(key: str) -> Optional[Reservation]:

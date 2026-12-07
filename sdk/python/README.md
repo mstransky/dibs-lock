@@ -133,7 +133,10 @@ dibs.extend(res.key, res.token, 4 * 3600)
 dibs.release(res.key, res.token, version=saved)
 ```
 
-`dibs.reservation(key)` tells a waiter who is ahead of them (`remaining`). `dibs.break_(key)` is for administrators (`+break`); `reserve` and `extend` need `+reserve` when the server uses an auth file. Your save still checks the version. See [ADR 0012](https://gitlab.com/mstransky/dibs-lock/-/blob/main/docs/decisions/0012-offline-reservations.md).
+`dibs.reservation(key)` tells a waiter who is ahead of them (`remaining`). `dibs.break_(key, then=None)` is for administrators (`+break`; it ends a plain lease too, and `then` names who goes next); `reserve` and `extend` need `+reserve` when the server uses an auth file. Your save still checks the version. See [ADR 0012](https://gitlab.com/mstransky/dibs-lock/-/blob/main/docs/decisions/0012-offline-reservations.md).
+
+**Request for turn.** A waiter who needs the record sooner calls `dibs.request_turn(key, token, reason, need)` (its own token, from `queue`). The owner hears `turn_requested` and accepts with `lease.delegate(token)` or declines with `dibs.decline_turn(key, owner_token, waiter_token, note)`; silence lets it lapse. `dibs.requests(prefix)` lists open ones for administrators (`+break`). See [ADR 0013](https://gitlab.com/mstransky/dibs-lock/-/blob/main/docs/decisions/0013-request-for-turn.md).
+
 
 ## See who has it
 
@@ -148,7 +151,7 @@ Off by default. One option on the same middleware serves the client as a small H
 
 ```python
 app = DibsASGI(app, rules, expose="read")   # status, queue, poll, live observe (server-sent events)
-app = DibsWSGI(app, rules, expose="all")    # adds hold + heartbeat + release, reprioritize, policy
+app = DibsWSGI(app, rules, expose="all")    # adds hold + heartbeat + release, reprioritize, request-turn, decline, policy
 ```
 
 A lease taken over HTTP is renewed by your server and released when the caller stops sending heartbeats

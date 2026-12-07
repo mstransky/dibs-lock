@@ -84,7 +84,9 @@ heartbeat and release (closing it keeps the reservation); it returns `{key, toke
 `token`, and later calls `extend(key, token, duration)` and `release(key, token)` from any device of the same actor. `break` is
 an administrator call. `reservation(key)` returns the reservation with `firstAt` and the time left (`remaining`, from the
 server clock), or nothing when the key is free or held by a plain lease. A duration of zero or less is refused before it is
-sent. `setPolicy` takes `reserveMaxTotal`. Over HTTP they are part of the exposed API (below), so they exist only when it is switched on. `break` is deliberately not served over HTTP: it is an administrator action, so use the CLI or the SDK call.
+sent. `setPolicy` takes `reserveMaxTotal`. Over HTTP they are part of the exposed API (below), so they exist only when it is switched on. `break` and `requests` are deliberately not served over HTTP: they are administrator actions, so use the CLI or the SDK call.
+
+**Request for turn** (ADR 0013). A waiter calls `requestTurn(key, token, reason?, need?)` with its own token from `queue(key)`; `by` names who asks (a human may ask for an agent). The owner accepts with `lease.delegate` or calls `declineTurn(key, token, to, note?)`. `requests(prefix?)` lists the open ones for an administrator (`+break`) as `{key, token, waiter, request{actor, reason, need, at, expiresAt}, owner?, reservedLeft?}`. `break(key, then)` now ends a plain lease as well as a reservation and serves `then` next. Durations follow each SDK's usual unit (TypeScript ms, Python seconds, Java `Duration`, .NET `TimeSpan`). Over HTTP the exposed API serves only the two waiter and owner calls, `POST /request-turn` and `POST /leases/{id}/decline`.
 
 `retryConflicts(fn, attempts, baseMs, capMs)` handles the caller's
 version-check failures. It uses full-jitter backoff and checks `outcome()`
@@ -115,13 +117,16 @@ resuming an observation, the secret on every connection).
 | `reserve` | `lease.reserve` | `lease.reserve` | `lease.reserve` | `lease.ReserveAsync` |
 | `extend` | `extend` | `extend` | `extend` | `ExtendAsync` |
 | `release` from a stored token | `release(key, token)` | `release(key, token)` | `release(key, token)` | `ReleaseAsync(key, token)` |
-| `break` | `break` | `break_` | `breakReservation` | `BreakAsync` |
+| `break` (`then` names who goes next) | `break(key, then?)` | `break_(key, then=None)` | `breakHold(key, then)` (`breakReservation(key)` kept) | `BreakAsync(key, then)` |
+| `request_turn` | `requestTurn(key, token, {reason, needMs, by})` | `request_turn(key, token, reason, need, by)` | `requestTurn(key, token, reason, need[, by])` | `RequestTurnAsync(key, token, reason, need, by)` |
+| `decline_turn` | `declineTurn(key, token, to, note?)` | `decline_turn(key, token, to, note)` | `declineTurn(key, token, to, note)` | `DeclineTurnAsync(key, token, to, note)` |
+| `requests` | `requests(prefix?)` | `requests(prefix)` | `requests(prefix)` | `RequestsAsync(prefix)` |
 | `status` (the reservation and time left) | `reservation` | `reservation` | `reservation` | `ReservationAsync` |
 | `outcome` | `outcome` | `outcome` | `outcome` | `OutcomeAsync` |
 | `ping` | `ping` | `ping` | `ping` | `PingAsync` |
 | `advance` (test server only) | `advanceClock` | `advance_clock` | `advanceClock` | `AdvanceClockAsync` |
 
-The exposed API below is the same set over HTTP, in all four SDKs.
+The exposed API below is the same set over HTTP, in all four SDKs, except `break`, `requests` and `advance`.
 
 ## Exposed API (optional, off by default)
 
@@ -143,12 +148,14 @@ Dibs. Setting `dibs.expose` (or the SDK's equivalent) to `off` (default), `read`
 | all | `POST /leases/{id}/heartbeat` | `{ok, lost, reason}` (a heartbeat is one protocol `renew`) |
 | all | `POST /leases/{id}/report` `{version, fields}` | sent with the release |
 | all | `POST /leases/{id}/delegate` `{to}` | |
+| all | `POST /leases/{id}/decline` `{to, note?}` | the owner's lease declines the request of the waiter with token `to` |
 | all | `POST /leases/{id}/reserve` `{duration_ms}` | `{key, token, expires_at}`; the lease is gone from the adapter, the reservation stays on Dibs |
 | read | `GET /reservation?key=` | `{reservation: {key, token, expires_at, first_at, remaining_ms} \| null}` |
 | all | `POST /reservations/extend` `{key, token, duration_ms}` | `{key, token, expires_at}` |
 | all | `POST /reservations/release` `{key, token, version?, fields?}` | `{released}` |
 | all | `DELETE /leases/{id}` | release |
 | all | `POST /reprioritize` `{key, token, urgency}` | |
+| all | `POST /request-turn` `{key, token, reason?, need_ms?}` | a waiter (token from `GET /queue`) asks the owner for a turn; the caller's actor is who asks |
 | all | `PUT /policy` `{prefix, cutin_cap_ms?, age_to_high_ms?, reserve_max_total_ms?}`, `DELETE /policy?prefix=` | |
 
 A lease taken over HTTP lives in the adapter; the adapter renews it with Dibs, and releases it when the caller stops

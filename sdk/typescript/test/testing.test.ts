@@ -81,6 +81,33 @@ const tests: Record<string, () => Promise<void>> = {
       assert.equal(await ed.status("res/3"), null);
     } finally { await server.stop(); }
   },
+  async "a waiter asks, the owner declines or accepts, an administrator breaks and names who goes next"() {
+    const server = await DibsTestServer.start({ args: ["--manual-clock", "--request-gap-ms", "0"] });
+    try {
+      const ed = await server.connect({ id: "ed", kind: "human" });
+      const bo = await server.connect({ id: "bo", kind: "human" });
+      const cy = await server.connect({ id: "cy", kind: "human" });
+      const lease = await ed.hold("req/1");
+      const boLease = bo.hold("req/1");
+      const cyLease = cy.hold("req/1");
+      boLease.catch(() => {}); cyLease.catch(() => {});
+      let q: any[] = [];
+      for (let i = 0; i < 50 && q.length < 2; i++) { q = (await ed.status("req/1"))?.queue ?? []; await new Promise((r) => setTimeout(r, 20)); }
+      const tok = (id: string) => q.find((x) => x.actor.id === id).token;
+      await bo.requestTurn("req/1", tok("bo"), { reason: "release deadline", needMs: 600_000 });
+      const open = await ed.requests("req/");
+      assert.equal(open.length, 1);
+      assert.deepEqual([open[0].waiter, open[0].owner, open[0].request.reason, open[0].request.needMs], ["bo", "ed", "release deadline", 600_000]);
+      await assert.rejects(ed.requestTurn("req/1", lease.token), (e: any) => e instanceof DibsProtocolError && e.code === "not_queued");
+      await ed.declineTurn("req/1", lease.token, tok("bo"), "after lunch");
+      assert.equal((await ed.requests()).length, 0);
+      await cy.requestTurn("req/1", tok("cy"), { reason: "on call" });
+      await ed.break("req/1", tok("cy"));
+      assert.equal((await ed.status("req/1"))?.owner?.actor?.id, "cy");
+      await assert.rejects(ed.break("req/1", 999999), (e: any) => e instanceof DibsProtocolError && e.code === "not_queued");
+      await lease.release(); await (await cyLease).release(); await (await boLease).release();
+    } finally { await server.stop(); }
+  },
   async "advanceClock needs the flag"() {
     const server = await DibsTestServer.start();
     try { await assert.rejects(server.advanceClock(1000), /manual-clock/); } finally { await server.stop(); }

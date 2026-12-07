@@ -6,7 +6,7 @@ systems where humans, AI agents and background jobs edit the same data.
 <p align="center"><a href="https://gitlab.com/mstransky/dibs-lock/-/pipelines"><img src="https://gitlab.com/mstransky/dibs-lock/badges/main/pipeline.svg" alt="Pipeline status"></a> <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0"></a> <a href="https://mstransky.gitlab.io/dibs-lock/"><img src="https://img.shields.io/badge/docs-gitlab%20pages-informational" alt="Documentation"></a></p>
 <p align="center"><img src="docs/img/how-dibs-works.svg" alt="Animation: Ana owns a record, an agent and a nightly job queue behind her, Ana finishes and the agent becomes the owner" width="800"></p>
 <p align="center"><img src="docs/img/demo.svg" alt="Terminal recording: one caller takes a record, a second is told it is busy and by whom; two agents editing one record lose an edit without Dibs and keep both with it" width="800"></p>
-<p align="center"><sub>Prefer a story? <a href="https://mstransky.gitlab.io/dibs-lock/a-day-with-dibs.html">A day with Dibs</a> follows one record through a day, in a simple, an advanced and an offline-work version.</sub></p>
+<p align="center"><sub>Prefer a story? <a href="https://mstransky.gitlab.io/dibs-lock/a-day-with-dibs.html">A day with Dibs</a> follows one record through a day, in a simple, an advanced, an offline-work, a request-for-turn and an administrator-break version.</sub></p>
 <p align="center"><sub>Real output from the commands in the <a href="docs/quickstart.md">quick start</a> (<code>scripts/make-demo-svg.py</code> regenerates it).</sub></p>
 
 Dibs is a small, fast, in-memory coordination service. An actor *calls dibs*
@@ -35,6 +35,9 @@ enough. You choose Dibs for what it does around the lock:
   check stays mandatory, so an outage or a bypass costs a retry, never a silent overwrite, as long as every write path carries the check.
 - **Offline work, when you want it (0.3).** An opt-in reservation keeps a key for someone who is away, with a server cap
   and a visible time left. Without it, nothing changes: the one-line guard is as before.
+- **Ask for a turn, when you need one (0.4).** A waiter can ask the owner to go first, with a reason. The owner accepts
+  (`delegate`), declines with a note, or stays silent and the request lapses. Administrators see open requests and can
+  `break` any hold and name who is next. Dibs never breaks on its own.
 - **Small to run and to adopt.** One static binary of about 4 MB, a three-node
   Raft cluster at about 40 MB per node, TLS, auth and metrics included, one line
   per endpoint in .NET, Java, Python and TypeScript.

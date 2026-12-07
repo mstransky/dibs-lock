@@ -6,7 +6,7 @@ Orientation for agents working in this repo.
 Dibs is a standalone, HA, in-memory ownership + FIFO-queue service for records
 edited by humans, AI agents and jobs. Read these in order:
 1. `README.md`
-2. `docs/design.md` (rules 1–11)
+2. `docs/design.md` (rules 1–12)
 3. `docs/protocol.md`
 4. `docs/decisions/`
 5. `docs/agentic-coding.md` — how work is handed to agents and reviewed

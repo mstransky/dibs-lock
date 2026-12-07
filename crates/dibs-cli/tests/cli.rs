@@ -89,9 +89,9 @@ impl Drop for Server {
 }
 
 #[test]
-fn version_is_0_3_0() {
+fn version_is_0_4_0() {
     let o = Command::new(DIBS).arg("--version").output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "dibs 0.3.0");
+    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "dibs 0.4.0");
 }
 
 #[test]
@@ -442,8 +442,66 @@ fn reserve_extend_status_and_break() {
     assert_eq!(s.json(&["break", "doc/7"])["result"], "ok");
     let (_, out, _) = s.dibs(&["status", "doc/7"]);
     assert!(out.contains("held by bo"), "{out}");
+    // A plain lease can be broken too (ADR 0013).
+    assert_eq!(s.json(&["break", "doc/7"])["result"], "ok");
     let (code, _, _) = s.dibs(&["break", "doc/7"]);
-    assert_eq!(code, 1, "the new owner holds a lease, not a reservation");
+    assert_eq!(code, 1, "nobody holds the key any more");
     drop(s);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn request_decline_requests_and_break_then() {
+    let s = Server::start_with(&["--listen", "127.0.0.1:0", "--dev", "--request-gap-ms", "0"]);
+    let a = s.json(&["acquire", "doc/9", "--actor", "ed", "--kind", "human"]);
+    let at = a["token"].as_u64().unwrap().to_string();
+    let b = s.json(&["acquire", "doc/9", "--actor", "bo", "--kind", "human"]);
+    let bt = b["token"].as_u64().unwrap().to_string();
+    let c = s.json(&["acquire", "doc/9", "--actor", "cy", "--kind", "human"]);
+    let ct = c["token"].as_u64().unwrap().to_string();
+
+    let r = s.json(&[
+        "request",
+        "doc/9",
+        &ct,
+        "--actor",
+        "cy",
+        "--kind",
+        "human",
+        "--reason",
+        "release deadline",
+        "--need-ms",
+        "600000",
+    ]);
+    assert_eq!(r["result"], "ok", "{r}");
+    let (_, out, _) = s.dibs(&["status", "doc/9"]);
+    assert!(
+        out.contains("asks for a turn: by cy, \"release deadline\", needs 600000 ms"),
+        "{out}"
+    );
+    let (code, out, _) = s.dibs(&["requests", "--prefix", "doc/"]);
+    assert_eq!(code, 0);
+    assert!(
+        out.contains("doc/9: waiter cy") && out.contains("held by ed"),
+        "{out}"
+    );
+
+    let r = s.json(&[
+        "decline",
+        "doc/9",
+        &at,
+        "--to",
+        &ct,
+        "--note",
+        "after lunch",
+    ]);
+    assert_eq!(r["result"], "ok", "{r}");
+    let (_, out, _) = s.dibs(&["requests"]);
+    assert!(out.contains("no open requests"), "{out}");
+
+    // break --then serves the named waiter, not the first in line.
+    assert_eq!(s.json(&["break", "doc/9", "--then", &ct])["result"], "ok");
+    let (_, out, _) = s.dibs(&["status", "doc/9"]);
+    assert!(out.contains("held by cy"), "{out}");
+    assert!(out.contains("1. bo") && out.contains(&bt), "{out}");
 }

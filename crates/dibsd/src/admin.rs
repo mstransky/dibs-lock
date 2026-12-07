@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
-use dibs_core::{EndReason, Event};
+use dibs_core::{EndReason, Event, Why};
 use dibs_raft::openraft::async_runtime::watch::WatchReceiver;
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -30,6 +30,10 @@ pub struct Metrics {
     changed: AtomicU64,
     queue_changed: AtomicU64,
     reprioritized: AtomicU64,
+    turn_requested: AtomicU64,
+    turn_declined: AtomicU64,
+    turn_answered: AtomicU64,
+    granted_admin: AtomicU64,
     viewers_joined: AtomicU64,
     requests: AtomicU64,
     slow_readers_closed: AtomicU64,
@@ -50,12 +54,25 @@ pub struct Metrics {
 impl Metrics {
     pub fn observe(&self, e: &Event) {
         let c = match e {
-            Event::Granted { cut_in, .. } => {
+            Event::Granted {
+                cut_in,
+                why,
+                request,
+                ..
+            } => {
                 if *cut_in {
                     self.granted_cut_in.fetch_add(1, Relaxed);
                 }
+                if request.is_some() {
+                    self.turn_answered.fetch_add(1, Relaxed);
+                }
+                if *why == Some(Why::Admin) {
+                    self.granted_admin.fetch_add(1, Relaxed);
+                }
                 &self.granted
             }
+            Event::TurnRequested { .. } => &self.turn_requested,
+            Event::TurnDeclined { .. } => &self.turn_declined,
             Event::Reverted { .. } => &self.reverted,
             Event::Reserved { .. } => &self.reserved,
             Event::Ended { reason, .. } => match reason {
@@ -332,6 +349,30 @@ fn render_metrics(hub: &Hub) -> String {
         "queue_changes_total",
         "Queue change events.",
         g(&m.queue_changed),
+    );
+    counter(
+        &mut o,
+        "turn_requests_total",
+        "Requests for a turn made by waiters (ADR 0013).",
+        g(&m.turn_requested),
+    );
+    counter(
+        &mut o,
+        "turn_declines_total",
+        "Requests for a turn that the owner declined.",
+        g(&m.turn_declined),
+    );
+    counter(
+        &mut o,
+        "turn_requests_answered_total",
+        "Grants to a waiter that had a request for a turn open, by any route (delegate, an administrator, or the normal order).",
+        g(&m.turn_answered),
+    );
+    counter(
+        &mut o,
+        "grants_admin_total",
+        "Grants to the waiter an administrator named when breaking a hold.",
+        g(&m.granted_admin),
     );
     counter(
         &mut o,

@@ -8,7 +8,7 @@ timestamp: 2026-12-05
 # 0013 — Request for turn
 
 ## Status
-Accepted. Not built yet (planned for 0.4). Builds on [0006](0006-urgency-and-aging.md) (urgency), the `delegate` rule (design rule 7) and
+Accepted. Built in 0.4. Builds on [0006](0006-urgency-and-aging.md) (urgency), the `delegate` rule (design rule 7) and
 [0012](0012-offline-reservations.md) (reservations). Does not change [0003](0003-report-not-gatekeep.md).
 
 ## Context
@@ -28,7 +28,7 @@ With reservations (0012) the same need is sharper: the owner may be away for hou
 **A. Nothing new.** Keep `reprioritize` and chat. Smallest, but the request stays invisible to Dibs and to everyone else.
 
 **B. A request to the owner (recommended).** A waiter calls `request_turn(key, token, reason?, need_ms?)`. Dibs records it
-on the waiter's claim and sends a `turn_requested` event to the owner and to viewers. The owner answers:
+on the waiter's claim and sends a `turn_requested` event to every subscriber of the key (owner, waiters and watchers). The owner answers:
 - *accept* = the existing `delegate` to that waiter (the owner keeps the right to the key back, as today);
 - *decline* = `decline_turn(key, token, to)`: a `turn_declined` event with an optional short note;
 - or says nothing, and the request lapses (see Decision).
