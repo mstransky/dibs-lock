@@ -205,7 +205,7 @@ lease.Report(version, "total", "status");
   accept is the lease's `delegate(waiterToken)`, no is `declineTurn(key, ownerToken, waiterToken, note)` (HTTP
   `POST /dibs/leases/{id}/decline`). A silent owner lets it lapse after 10 minutes. Administrators list open requests
   with `requests(prefix)` and may `break(key, then)`; those two are not exposed over HTTP and need `+break`
-  ([ADR 0013](decisions/0013-request-for-turn.md)).
+  ([ADR 0013](decisions/0013-request-for-turn.md)). A complete run: [request-turn-python](../examples/request-turn-python/).
 
 ### 3c. EF Core: make child edits fail a stale write too
 

@@ -76,7 +76,7 @@ It is opt-in and the server caps it. Try [offline-reservation-python](../example
 If you are waiting and need the record sooner, ask: `dibs request KEY TOKEN --reason "release at five"` (your own token,
 from `dibs status KEY`). The owner accepts with `dibs delegate` or declines with `dibs decline KEY OWNER_TOKEN --to TOKEN --note "after lunch"`;
 a silent owner lets the request lapse after 10 minutes. In code it is `requestTurn` / `request_turn` / `RequestTurnAsync`
-([ADR 0013](decisions/0013-request-for-turn.md)).
+([ADR 0013](decisions/0013-request-for-turn.md)); a complete run is [request-turn-python](../examples/request-turn-python/).
 
 ## Before you rely on it
 

@@ -109,6 +109,23 @@ Dibs: your backend relays one stream per open page (TypeScript `serveLive`/`watc
 [exposed HTTP API](#7-let-a-page-or-an-agent-use-it-over-http)). If the stream missed something, the handler gets a
 "gap" call: re-read the record from your database.
 
+### Ask the owner for a turn
+
+A waiter who needs the record sooner asks; nothing is taken from anyone. Use the waiter's **own** token from the queue.
+
+```
+TypeScript  await dibs.requestTurn("note/1", myToken, { reason: "release at five", needMs: 600_000 })
+Python      dibs.request_turn("note/1", my_token, reason="release at five", need=600)
+Java        dibs.requestTurn("note/1", myToken, "release at five", Duration.ofMinutes(10))
+C#          await dibs.RequestTurnAsync("note/1", myToken, "release at five", TimeSpan.FromMinutes(10))
+```
+
+The owner hears `turn_requested` through `observe` and answers: accept with `lease.delegate(waiterToken)`, or decline
+with `declineTurn(key, ownerToken, waiterToken, note)` (`decline_turn`, `DeclineTurnAsync`). A silent owner lets it lapse
+after 10 minutes. Administrators (`+break`) list open requests with `requests(prefix)` and end any hold with
+`break(key, then)`. A complete run is in [request-turn-python](../examples/request-turn-python/); the rules are in
+[ADR 0013](decisions/0013-request-for-turn.md).
+
 ## 6. Handle "busy" and "down"
 
 | Situation | TypeScript | Python | Java | C# |
