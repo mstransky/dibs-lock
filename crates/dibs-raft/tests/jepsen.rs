@@ -364,6 +364,14 @@ async fn nemesis(w: Arc<World>, seed: u64, stop: Arc<AtomicBool>) {
     }
 }
 
+/// The engine as JSON without its clock: every command moves the clock (time never goes back), a failed one included,
+/// so it is not part of what "a failed command changes nothing" is about.
+fn state_of(engine: &Engine) -> serde_json::Value {
+    let mut v = serde_json::to_value(engine).unwrap();
+    v.as_object_mut().expect("an object").remove("clock");
+    v
+}
+
 fn js<T: serde::Serialize>(v: &T) -> String {
     serde_json::to_string(v).unwrap()
 }
@@ -482,14 +490,22 @@ fn check(w: &World) -> Result<(), String> {
             return Err(format!("time went backwards at entry {i}"));
         }
         last_now = now;
-        let before = serde_json::to_value(&engine).unwrap();
+        let before = state_of(&engine);
         let (reply, events) = engine.apply(req.cmd.clone(), now);
         if matches!(reply, Reply::Error { .. })
-            && (!events.is_empty() || serde_json::to_value(&engine).unwrap() != before)
+            && (!events.is_empty() || state_of(&engine) != before)
         {
             return Err(format!(
-                "entry {i}: a command that failed ({}) still changed the state or sent events",
-                js(&reply)
+                "entry {i}: a command that failed ({}) still changed the state or sent events
+  command: {}
+  events: {}
+  state before: {}
+  state after: {}",
+                js(&reply),
+                js(&req.cmd),
+                js(&events),
+                before,
+                state_of(&engine)
             ));
         }
         if js(&reply) != js(&resp.reply) || js(&events) != js(&resp.events) {
