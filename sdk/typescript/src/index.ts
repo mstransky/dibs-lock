@@ -44,6 +44,16 @@ export class DibsBusy extends DibsError {
   }
 }
 
+/** `holdAll` found keys held by others. Nothing is held: the keys it took were given back. `blocked` has every blocked key, in key order (`expiresInMs` is an estimate). */
+export class DibsBusyAll extends DibsError {
+  constructor(public blocked: DibsBusy[]) {
+    super(`${blocked.length} key(s) are held by others: ${blocked.map((x) => `${x.key} by ${x.owner?.id ?? "someone"}`).join(", ")}`);
+  }
+}
+
+/** The most keys one `holdAll` call takes. */
+export const HOLD_ALL_MAX_KEYS = 32;
+
 export interface HoldOptions {
   /** false: reject with DibsBusy at once instead of waiting in line. Default true. */
   queue?: boolean;
@@ -199,6 +209,10 @@ class Conn {
 }
 
 const actorOf = (o: any): Actor | undefined => (o && typeof o === "object" ? { id: o.id ?? "", kind: o.kind ?? "human", principal: o.principal } : undefined);
+
+async function giveBack(leases: Lease[]): Promise<void> {
+  for (const l of [...leases].reverse()) await l.release().catch(() => undefined);  // it lapses with its window
+}
 
 export class Lease {
   /** Aborts when the hold ended or the connection stayed down for a whole window. Pass `lease.lost` to your write. */
@@ -482,6 +496,63 @@ export class Client {
     const lease = await this.acquire(key, opts);
     if (!body) return lease;
     try { return await body(lease); } finally { await lease.release(); }
+  }
+
+  /**
+   * Hold every key, or none. Tries the keys in sorted order without waiting; on the first busy key it gives back the
+   * ones it took and rejects with `DibsBusyAll`, which names every blocked key and its owner. Keys this client already
+   * holds are returned as they are and never released by the undo. Not atomic: others may see part of the set for a
+   * moment, and if this process dies half way the taken keys lapse with their window. A set is never queued (waiting
+   * for several keys can deadlock), so `queue: true` throws. Duplicates count once; at most `HOLD_ALL_MAX_KEYS` keys.
+   * The leases come back in sorted key order. Release each one, or pass a `body` to release them all afterwards.
+   */
+  holdAll(keys: string[], opts?: HoldOptions): Promise<Lease[]>;
+  holdAll<T>(keys: string[], body: (leases: Lease[]) => Promise<T> | T): Promise<T>;
+  holdAll<T>(keys: string[], opts: HoldOptions, body: (leases: Lease[]) => Promise<T> | T): Promise<T>;
+  async holdAll<T>(keys: string[], a?: HoldOptions | ((l: Lease[]) => Promise<T> | T), b?: (l: Lease[]) => Promise<T> | T): Promise<Lease[] | T> {
+    const opts: HoldOptions = typeof a === "function" ? {} : a ?? {};
+    const body = typeof a === "function" ? a : b;
+    if (opts.queue === true) throw new RangeError("holdAll does not queue");
+    const wanted = [...new Set(keys)].sort();
+    if (wanted.length === 0) throw new RangeError("holdAll needs at least one key");
+    if (wanted.length > HOLD_ALL_MAX_KEYS) throw new RangeError(`holdAll takes at most ${HOLD_ALL_MAX_KEYS} keys`);
+    const have = new Map<string, Lease>();
+    for (const l of this.leases.values()) if (!l.isLost) have.set(l.key, l);
+    const got = new Map<string, Lease>();
+    const taken: Lease[] = [];
+    const blocked: DibsBusy[] = [];
+    try {
+      for (const key of wanted) {
+        const mine = have.get(key);
+        if (mine) { got.set(key, mine); continue; }
+        try {
+          const lease = await this.acquire(key, { ...opts, queue: false });
+          taken.push(lease);
+          got.set(key, lease);
+        } catch (e) {
+          if (e instanceof DibsBusy) { blocked.push(e); break; }
+          throw e;
+        }
+      }
+    } catch (e) { await giveBack(taken); throw e; }
+    if (blocked.length) {
+      await giveBack(taken);
+      const rest = wanted.filter((k) => k > blocked[0].key && !have.has(k));
+      if (rest.length) {
+        try {
+          const now = Date.now();
+          const recs = await this.statusMany(rest);
+          for (const k of rest) {
+            const owner = recs[k]?.owner;
+            if (owner) blocked.push(new DibsBusy(k, actorOf(owner.actor), Math.max((owner.expires_at ?? 0) - now, 0), (recs[k].queue ?? []).length));
+          }
+        } catch { /* the first blocker is enough */ }
+      }
+      throw new DibsBusyAll(blocked);
+    }
+    const leases = wanted.map((k) => got.get(k)!);
+    if (!body) return leases;
+    try { return await body(leases); } finally { await giveBack(leases); }
   }
 
   private async acquire(key: string, o: HoldOptions): Promise<Lease> {

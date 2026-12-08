@@ -4,7 +4,7 @@ import { execFileSync, spawn } from "child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import * as path from "path";
-import { Client, connect, DibsAborted, DibsBusy, DibsConflict, DibsProtocolError, retryConflicts, DibsUnavailable, DibsWaitTimeout, Actor } from "../src";
+import { Client, connect, DibsAborted, DibsBusy, DibsBusyAll, HOLD_ALL_MAX_KEYS, DibsConflict, DibsProtocolError, retryConflicts, DibsUnavailable, DibsWaitTimeout, Actor } from "../src";
 
 const root = path.resolve(__dirname, "..", "..", "..", "..");
 const exe = process.env.DIBSD ?? path.join(root, "target", "debug", process.platform === "win32" ? "dibsd.exe" : "dibsd");
@@ -142,6 +142,47 @@ async function main() {
         await la.release();
         await Promise.all([wb, wj, wp]);
         assert.deepEqual(order, ["job", "p", "b"]);
+      },
+      async "holdAll takes every key, sorted, and releases them together"() {
+        const a = await c(as("alice")), b = await c(as("bob"));
+        const leases = await a.holdAll(["ha/3", "ha/1", "ha/2", "ha/1"]);
+        assert.deepEqual(leases.map((l) => l.key), ["ha/1", "ha/2", "ha/3"]);
+        assert.equal((await b.status("ha/3"))!.owner.actor.id, "alice");
+        for (const l of leases) await l.release();
+        assert.deepEqual([await b.status("ha/1"), await b.status("ha/2"), await b.status("ha/3")], [null, null, null]);
+      },
+      async "holdAll with a busy key holds nothing and names every blocker"() {
+        const a = await c(as("alice")), b = await c(as("bob")), d = await c(as("carol"));
+        const l2 = await b.hold("hb/2"), l4 = await d.hold("hb/4");
+        try {
+          await assert.rejects(a.holdAll(["hb/1", "hb/2", "hb/3", "hb/4"]), (e: any) => {
+            assert.ok(e instanceof DibsBusyAll);
+            assert.deepEqual(e.blocked.map((x: DibsBusy) => [x.key, x.owner?.id]), [["hb/2", "bob"], ["hb/4", "carol"]]);
+            return true;
+          });
+          assert.deepEqual([await b.status("hb/1"), await b.status("hb/3")], [null, null]);
+        } finally { await l2.release(); await l4.release(); }
+      },
+      async "holdAll keeps keys this client already holds, also when it fails"() {
+        const a = await c(as("alice")), b = await c(as("bob"));
+        const mine = await a.hold("hc/1"), theirs = await b.hold("hc/3");
+        await assert.rejects(a.holdAll(["hc/1", "hc/2", "hc/3"]), (e: any) => e instanceof DibsBusyAll && e.blocked.length === 1 && e.blocked[0].key === "hc/3");
+        assert.equal((await b.status("hc/1"))!.owner.actor.id, "alice");
+        assert.equal(await b.status("hc/2"), null);
+        await theirs.release();
+        const leases = await a.holdAll(["hc/1", "hc/2", "hc/3"]);
+        assert.equal(leases[0], mine);
+        await leases[1].release(); await leases[2].release();
+        assert.equal((await b.status("hc/1"))!.owner.actor.id, "alice");
+        await mine.release();
+      },
+      async "holdAll refuses a queue, an empty list and too many keys; the body form releases after an error"() {
+        const a = await c(as("alice")), b = await c(as("bob"));
+        await assert.rejects(a.holdAll(["hd/1"], { queue: true }), RangeError);
+        await assert.rejects(a.holdAll([]), RangeError);
+        await assert.rejects(a.holdAll(Array.from({ length: HOLD_ALL_MAX_KEYS + 1 }, (_, i) => `hd/many${i}`)), RangeError);
+        await assert.rejects(a.holdAll(["hd/1", "hd/2"], async () => { throw new Error("boom"); }), /boom/);
+        assert.deepEqual([await b.status("hd/1"), await b.status("hd/2")], [null, null]);
       },
       async "a policy for a prefix changes how long a waiter takes to age"() {
         const a = await c(as("a")), b = await c(as("b"));
