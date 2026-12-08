@@ -190,7 +190,8 @@ deny:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   allow_failure: true
   script:
-    - cargo install cargo-deny --locked
+    # 0.20.2 is the last release that builds on the pinned Rust 1.88 (0.22 needs 1.95): raise both together
+    - cargo install cargo-deny --locked --version 0.20.2
     - cargo deny check
     - cd fuzz && cargo deny --config ../deny.toml check
 
