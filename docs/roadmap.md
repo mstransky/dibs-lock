@@ -45,8 +45,10 @@ check.
    first issues note, the settings, mirror and launch text ([going-public.md](going-public.md)), comparison pages
    ([compare.md](compare.md)), [for-agents.md](for-agents.md), an examples index and a two-agent demo.
 7. **Registries:** the names are final (`dibs-lock` everywhere, [ADR 0005](decisions/0005-naming-and-registry-ids.md);
-   registered) and published: PyPI, npm and NuGet 0.2.1, Maven Central 0.2.0. The Java packages stay at 0.2.0 on Central
-   (same code as 0.2.1); publishing to Central is not possible before 2027-01-03.
+   registered) and published: 0.4.0 on PyPI, npm and NuGet (by Trusted Publishing from CI: `publish-pypi-org`, `publish-npm-org`,
+   `publish-nuget-org`) and in the GitLab Package Registry for Java (`publish-maven`, readable without a login). Maven Central has
+   0.2.0 only: Sonatype reported the monthly release limit reached, with a grace period to 2027-01-03; what is blocked after
+   that, and whether one multi-module deployment counts as one release, is not known.
 
 ## To do for you (only you can do these)
 
@@ -71,7 +73,7 @@ Things the agents cannot do: they need an account, a credential, a runner, or a 
   review. (2) The external human review: you ask for it.
 - [x] Maven Central: the namespace `io.gitlab.mstransky` is verified (2026-12-01) and 0.2.0 is published (all seven
   modules). The masked, protected CI variables `CENTRAL_USERNAME`, `CENTRAL_PASSWORD`, `GPG_PRIVATE_KEY` (base64) and
-  `GPG_PASSPHRASE` are set. Central has 0.2.0 only (same Java code as 0.2.1; no Central upload before 2027-01-03). Still yours: check that the public GPG key is on a
+  `GPG_PASSPHRASE` are set. Central has 0.2.0 only (Sonatype's monthly release limit; the portal says releases over it are blocked after 2027-01-03). Still yours: check that the public GPG key is on a
   key server. Uploads wait in the portal until you press Publish.
 
 **Decisions**
