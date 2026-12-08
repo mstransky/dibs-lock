@@ -354,4 +354,4 @@ acquire plus the ack) and N releases. Python SDK, one client, same laptop, relea
 
 On one node or without fsync the helper is fine. With fsync every key is two flushed writes, so eight keys take about
 140 ms. A server-side `acquire_many` would cut that to about the cost of one hold, but it changes the Raft log format
-(an old follower cannot apply the new entry), .
+(an old follower cannot apply the new entry), so it is not built yet.
