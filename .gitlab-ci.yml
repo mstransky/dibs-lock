@@ -369,14 +369,8 @@ publish-pypi-org:
     - cd sdk/python
     - pip install build twine
     - python -m build
-    - |
-      TOKEN=$(python - <<'EOF'
-      import json, os, urllib.request
-      req = urllib.request.Request("https://pypi.org/_/oauth/mint-token", data=json.dumps({"token": os.environ["PYPI_ID_TOKEN"]}).encode(), headers={"Content-Type": "application/json"})
-      print(json.load(urllib.request.urlopen(req))["token"])
-      EOF
-      )
-    - TWINE_USERNAME=__token__ TWINE_PASSWORD="$TOKEN" twine upload dist/*
+    # no token given: twine swaps PYPI_ID_TOKEN for an upload token itself (Trusted Publishing)
+    - twine upload dist/*
 
 # npmjs.com by Trusted Publishing, the same idea: the npm CLI (11.5.1 or later) swaps the job's identity token for a
 # publish right by itself. Set up on each package's Settings page (namespace mstransky, project dibs-lock, file
