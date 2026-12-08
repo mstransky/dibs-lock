@@ -327,18 +327,20 @@ bundle-dibsd:
       - sdk/java/src/main/resources/dibs-native/
       - sdk/dotnet/Dibs.Testing/native/
 
-# The GitLab release for a tag, made once the binaries and the container image exist: the description is that version's
-# CHANGELOG section (scripts/release-notes.sh), the static binaries are uploaded to the generic package registry (they
-# stay; job artifacts expire) with a checksum file, and the links point at the image and the package registries. Runs by
-# itself on a `v*` tag. It fails if a release for the tag already exists: edit that one by hand, or delete it first.
-release:
+# The GitLab release for a tag, in two jobs. release-assets (plain Alpine) puts the static binaries and a checksum file in
+# the generic package registry (they stay; job artifacts expire) and writes the notes: that version's CHANGELOG section
+# (scripts/release-notes.sh). release (the `glab` image GitLab documents for `release:`, which replaces the deprecated
+# release-cli) then creates the release from those notes. The links are fixed URLs because the docs do not promise
+# variable expansion inside them. Both run by themselves on a `v*` tag. The release fails if one for the tag already
+# exists: edit that one by hand, or delete it first.
+release-assets:
   stage: publish
-  image: registry.gitlab.com/gitlab-org/release-cli:latest
-  needs: [release-linux-musl, release-linux-musl-arm64, container-image]
+  image: alpine:3.20
+  needs: [release-linux-musl, release-linux-musl-arm64]
   rules:
     - if: $CI_COMMIT_TAG
   script:
-    - apk add --no-cache curl tar coreutils
+    - apk add --no-cache curl
     - sh scripts/release-notes.sh "$CI_COMMIT_TAG" > release-notes.md
     - mkdir -p assets
     - tar -C dist -czf "assets/dibs-$CI_COMMIT_TAG-linux-x86_64.tar.gz" .
@@ -349,23 +351,28 @@ release:
         curl --fail --silent --show-error --header "JOB-TOKEN: $CI_JOB_TOKEN" --upload-file "$f" \
           "$CI_API_V4_URL/projects/$CI_PROJECT_ID/packages/generic/dibs/$CI_COMMIT_TAG/$(basename "$f")"
       done
+  artifacts:
+    paths: [release-notes.md]
+
+release:
+  stage: publish
+  image: registry.gitlab.com/gitlab-org/cli:latest
+  needs: [release-assets, container-image]
+  rules:
+    - if: $CI_COMMIT_TAG
+  script:
+    - echo "creating the release for $CI_COMMIT_TAG"
   release:
     tag_name: $CI_COMMIT_TAG
     name: Dibs $CI_COMMIT_TAG
     description: release-notes.md
     assets:
       links:
-        - name: dibs and dibsd, Linux x86_64 (static)
-          url: $CI_API_V4_URL/projects/$CI_PROJECT_ID/packages/generic/dibs/$CI_COMMIT_TAG/dibs-$CI_COMMIT_TAG-linux-x86_64.tar.gz
+        - name: Binaries and checksums (Linux x86_64 and aarch64, static), package "dibs"
+          url: https://gitlab.com/mstransky/dibs-lock/-/packages
           link_type: package
-        - name: dibs and dibsd, Linux aarch64 (static)
-          url: $CI_API_V4_URL/projects/$CI_PROJECT_ID/packages/generic/dibs/$CI_COMMIT_TAG/dibs-$CI_COMMIT_TAG-linux-aarch64.tar.gz
-          link_type: package
-        - name: SHA-256 checksums
-          url: $CI_API_V4_URL/projects/$CI_PROJECT_ID/packages/generic/dibs/$CI_COMMIT_TAG/dibs-$CI_COMMIT_TAG-SHA256SUMS
-          link_type: other
         - name: Container image (amd64 and arm64)
-          url: $CI_PROJECT_URL/container_registry
+          url: https://gitlab.com/mstransky/dibs-lock/container_registry
           link_type: image
         - name: dibs-lock on PyPI
           url: https://pypi.org/project/dibs-lock/
@@ -376,8 +383,8 @@ release:
         - name: dibs-lock on NuGet
           url: https://www.nuget.org/packages/dibs-lock
           link_type: package
-        - name: Java modules (GitLab Package Registry)
-          url: $CI_PROJECT_URL/-/packages
+        - name: Java modules (GitLab Package Registry, no login needed)
+          url: https://gitlab.com/mstransky/dibs-lock/-/packages
           link_type: package
 
 # Publishing to this project's GitLab Package Registry. Manual, on tags, with the job token: a person starts each one
