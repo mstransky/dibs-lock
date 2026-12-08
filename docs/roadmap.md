@@ -339,7 +339,7 @@ searching each SDK's source, so a "?" means the search found nothing and I did n
   child together). `mvn package` works: the client, `spring`, `junit` and `jpa` are four separate poms (Java 11). A
   child added on its own (sequence or `IDENTITY` ids) raises the root too. The Spring Data JPA sample is
   `examples/notes-api-spring`; `@Held` and the Boot starters are in `sdk/java/spring`, `starter` and `starter-test`.
-- [ ] **Publishing**: none of the four packages is published.
+- [x] **Publishing**: 0.4.0 is on PyPI, npm and NuGet (Trusted Publishing from CI) and in the GitLab Package Registry for Java; see the Registries item above.
 - [x] **Examples**: the sidecar example (`examples/notes-sidecar-react-ts`) now has Python
   (`examples/notes-sidecar-python`, standard library) and Java (`examples/notes-sidecar-java`, JDK HTTP server)
   servers with the same API, each with a test that runs it against a real `dibsd` (and in the CI SDK jobs). The

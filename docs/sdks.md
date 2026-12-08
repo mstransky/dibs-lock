@@ -156,7 +156,7 @@ Java        DibsTestServer server = DibsTestServer.start(); C#      using var se
 ```
 
 It finds `dibsd` in `$DIBSD`, inside the package, in a Dibs checkout's `target/debug`, or on the `PATH`
-([testing.md](testing.md)). The clock can be moved forward by hand, so a lease expiry takes no waiting.
+([testing.md](testing.md)). The packages carry the Linux binaries (x64 and arm64); on Windows or macOS set `$DIBSD` to a `dibsd` you built or downloaded. The clock can be moved forward by hand, so a lease expiry takes no waiting.
 
 ## 9. Spring Boot in two lines
 

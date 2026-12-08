@@ -20,6 +20,11 @@ accepts, declines or stays silent; an administrator can see open requests and br
   request; it now moves only reservations and open requests.
 - `request_turn` also refuses an actor id longer than `--max-key-bytes` (`limit_exceeded`).
 - Docs: how Dibs works (section 8b), the "Request for turn" tab in A day with Dibs, integrate, quickstart, security, deploy.
+- Published 2026-12-08, by Trusted Publishing from CI (no stored tokens): PyPI `dibs-lock`; npm `@mstransky/dibs-lock` and
+  `eslint-plugin-dibs-lock` (with provenance); NuGet `dibs-lock`, `-testing`, `-aspnetcore`, `-efcore`, `-analyzers`. The seven
+  Java modules (`dibs-client`, `-jpa`, `-spring`, `-junit`, `-testcontainers`, `-spring-boot-starter`, `-spring-boot-starter-test`)
+  are in the GitLab Package Registry, readable without a login (repository URL in `sdk/java/README.md`); Maven Central has 0.2.0 only.
+  Each was installed from its registry into an empty project and ran a hold, a waiter and a release.
 
 ## 0.3.0 (2026-12-05)
 
