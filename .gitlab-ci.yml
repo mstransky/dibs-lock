@@ -378,6 +378,43 @@ publish-pypi-org:
       )
     - TWINE_USERNAME=__token__ TWINE_PASSWORD="$TOKEN" twine upload dist/*
 
+# npmjs.com by Trusted Publishing, the same idea: the npm CLI (11.5.1 or later) swaps the job's identity token for a
+# publish right by itself. Set up on each package's Settings page (namespace mstransky, project dibs-lock, file
+# .gitlab-ci.yml, no environment, "npm publish" allowed). Two packages. The sigstore token adds provenance.
+publish-npm-org:
+  extends: .publish
+  image: node:24
+  id_tokens:
+    NPM_ID_TOKEN:
+      aud: "npm:registry.npmjs.org"
+    SIGSTORE_ID_TOKEN:
+      aud: sigstore
+  script:
+    - cd sdk/typescript
+    - npm ci && npm run build
+    - npm publish --access public
+    - cd eslint-plugin
+    - npm publish --access public
+
+# nuget.org by Trusted Publishing: a policy under Account > Trusted publishing on nuget.org (the GitLab namespace
+# mstransky and project dibs-lock, no ref so tag pipelines match, may publish new packages). nuget.org swaps the
+# identity token for an API key that lasts an hour. NUGET_USER is a CI/CD variable (not secret): the nuget.org
+# profile name that owns the policy.
+publish-nuget-org:
+  extends: .publish
+  image: mcr.microsoft.com/dotnet/sdk:9.0
+  id_tokens:
+    NUGET_ID_TOKEN:
+      aud: "https://www.nuget.org"
+  script:
+    - test -n "$NUGET_USER" || { echo "set the CI/CD variable NUGET_USER (the nuget.org profile name)"; exit 1; }
+    - cd sdk/dotnet
+    - dotnet pack Dibs.sln -c Release -o nupkg
+    - |
+      KEY=$(curl -sf -X POST https://www.nuget.org/api/v2/token -H "Authorization: Bearer $NUGET_ID_TOKEN" -H "Content-Type: application/json" -d "{\"username\":\"$NUGET_USER\",\"tokenType\":\"ApiKey\"}" | sed -n 's/.*"apiKey" *: *"\([^"]*\)".*/\1/p')
+      test -n "$KEY" || { echo "nuget.org gave no API key: check the trusted publishing policy"; exit 1; }
+      dotnet nuget push "nupkg/*.nupkg" --source https://api.nuget.org/v3/index.json --api-key "$KEY" --skip-duplicate
+
 publish-maven:
   extends: .publish
   image: maven:3.9-eclipse-temurin-17
