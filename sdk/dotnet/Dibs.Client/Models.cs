@@ -135,6 +135,15 @@ public sealed class DibsBusyException(string key, DibsActor? owner, long expires
     public int QueueDepth { get; } = queueDepth;
 }
 
+/// <summary><see cref="IDibsClient.HoldAllAsync"/> found keys held by others. Nothing is held: the keys it took were given back.</summary>
+public sealed class DibsBusyAllException(IReadOnlyList<DibsBusyException> blocked)
+    : DibsException($"{blocked.Count} key(s) are held by others: "
+        + string.Join(", ", blocked.Select(b => $"{b.Key} by {b.Owner?.Id ?? "someone"}")))
+{
+    /// <summary>Every blocked key in key order (<see cref="DibsBusyException.ExpiresInMs"/> is an estimate).</summary>
+    public IReadOnlyList<DibsBusyException> Blocked { get; } = blocked;
+}
+
 /// <summary>Throw this from your write when your own version check fails; <see cref="DibsRetry.RetryConflictsAsync{T}"/> retries on it.</summary>
 public sealed class DibsConflictException(string message) : DibsException(message);
 
