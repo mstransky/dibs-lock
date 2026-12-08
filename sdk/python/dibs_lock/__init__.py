@@ -32,13 +32,13 @@ import ssl
 import threading
 import time
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from typing import Any, Callable, Iterable, NamedTuple, Optional
 
 __all__ = [
-    "Client", "Lease", "Actor", "Reservation", "TurnRequest", "OpenRequest", "connect", "hold", "ahold", "held", "status", "queue", "reprioritize", "set_policy", "default_client",
+    "Client", "Lease", "Actor", "Reservation", "TurnRequest", "OpenRequest", "connect", "hold", "hold_all", "guard_all", "ahold", "held", "status", "queue", "reprioritize", "set_policy", "default_client",
     "reserve", "extend", "break_", "reservation", "release", "request_turn", "decline_turn", "requests",
-    "DibsError", "DibsUnavailable", "DibsBusy", "DibsWaitTimeout", "DibsCancelled", "DibsProtocolError", "DibsLeaseLost", "DibsConflict", "retry_conflicts",
+    "DibsError", "DibsUnavailable", "DibsBusy", "DibsBusyAll", "DibsWaitTimeout", "DibsCancelled", "DibsProtocolError", "DibsLeaseLost", "DibsConflict", "retry_conflicts",
     "Observation", "observe", "Poll", "fingerprint",
 ]
 
@@ -128,6 +128,16 @@ class DibsBusy(DibsError):
     def __init__(self, key: str, owner: Optional["Actor"], expires_in_ms: int, queue_depth: int):
         super().__init__(f"'{key}' is held by {owner.id if owner else 'someone'}")
         self.key, self.owner, self.expires_in_ms, self.queue_depth = key, owner, expires_in_ms, queue_depth
+
+
+class DibsBusyAll(DibsError):
+    """:meth:`Client.hold_all` found keys held by others. Nothing is held: the keys it took were given back.
+    ``blocked`` has every blocked key as a :class:`DibsBusy`, in key order (``expires_in_ms`` is an estimate)."""
+
+    def __init__(self, blocked: "list[DibsBusy]"):
+        who = ", ".join(f"{x.key} by {x.owner.id if x.owner else 'someone'}" for x in blocked)
+        super().__init__(f"{len(blocked)} key(s) are held by others: {who}")
+        self.blocked = list(blocked)
 
 
 class Actor:
@@ -680,6 +690,66 @@ class Client:
             self._leases.pop(token, None)
             raise
 
+    HOLD_ALL_MAX_KEYS = 32
+
+    def hold_all(self, keys: Iterable[str], **kw) -> "list[Lease]":
+        """Hold every key, or none. Tries the keys in sorted order without waiting; on the first busy key it gives
+        back the ones it took and raises :class:`DibsBusyAll`, which names every blocked key and its owner. Keys this
+        client already holds are returned as they are and never released by the undo. Not atomic: others may see part
+        of the set for a moment, and if this process dies half way the taken keys lapse with their window. A set is
+        never queued (waiting for several keys can deadlock), so ``queue=True`` raises :class:`ValueError`.
+        Duplicates count once; at most :attr:`HOLD_ALL_MAX_KEYS` keys. The leases come back in sorted key order."""
+        if kw.pop("queue", False):
+            raise ValueError("hold_all does not queue")
+        wanted = sorted(set(keys))
+        if not wanted:
+            raise ValueError("hold_all needs at least one key")
+        if len(wanted) > self.HOLD_ALL_MAX_KEYS:
+            raise ValueError(f"hold_all takes at most {self.HOLD_ALL_MAX_KEYS} keys")
+        have = {lease.key: lease for lease in list(self._leases.values()) if not lease.lost.is_set()}
+        got: dict = {}
+        taken: list = []
+        blocked: list = []
+        try:
+            for key in wanted:
+                if key in have:
+                    got[key] = have[key]
+                    continue
+                try:
+                    lease = self.hold(key, queue=False, **kw)
+                except DibsBusy as busy:
+                    blocked.append(busy)
+                    break
+                taken.append(lease)
+                got[key] = lease
+        except BaseException:
+            _give_back(taken)
+            raise
+        if not blocked:
+            return [got[k] for k in wanted]
+        _give_back(taken)
+        rest = [k for k in wanted if k > blocked[0].key and k not in have]
+        if rest:
+            try:
+                now = time.time() * 1000
+                for k, rec in self.status_many(rest).items():
+                    owner = (rec or {}).get("owner")
+                    if owner:
+                        blocked.append(DibsBusy(k, _actor(owner.get("actor")), max(int(owner.get("expires_at", 0) - now), 0), len(rec.get("queue") or [])))
+                blocked.sort(key=lambda x: x.key)
+            except DibsError:
+                pass  # the first blocker is enough
+        raise DibsBusyAll(blocked)
+
+    @contextmanager
+    def guard_all(self, keys: Iterable[str], **kw):
+        """``with client.guard_all(keys) as leases:`` holds every key (see :meth:`hold_all`) and releases them all on exit."""
+        leases = self.hold_all(keys, **kw)
+        try:
+            yield leases
+        finally:
+            _give_back(leases)
+
     def _wait_turn(self, lease: Lease, timeout: Optional[float], cancel: Optional[threading.Event] = None) -> str:
         end = None if timeout is None else time.monotonic() + timeout
         every = lease._window / 3
@@ -881,6 +951,22 @@ def default_client() -> Client:
 
 def hold(key: str, **kw) -> Lease:
     return default_client().hold(key, **kw)
+
+
+def hold_all(keys: Iterable[str], **kw) -> "list[Lease]":
+    return default_client().hold_all(keys, **kw)
+
+
+def guard_all(keys: Iterable[str], **kw):
+    return default_client().guard_all(keys, **kw)
+
+
+def _give_back(leases: "list[Lease]") -> None:
+    for lease in reversed(leases):
+        try:
+            lease.release()
+        except DibsError:
+            pass  # it lapses with its window
 
 
 def status(key: str) -> Optional[dict]:

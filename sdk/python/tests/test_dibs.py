@@ -66,6 +66,52 @@ class Tests(Dibsd):
                 b.hold("t/2", queue=False)
             self.assertEqual(e.exception.owner.id, "alice")
 
+    def test_hold_all_takes_every_key_sorted_and_releases_them_together(self):
+        a, b = self.client("alice"), self.client("bob")
+        leases = a.hold_all(["ha/3", "ha/1", "ha/2", "ha/1"])
+        self.assertEqual([l.key for l in leases], ["ha/1", "ha/2", "ha/3"])
+        self.assertEqual(b.status("ha/3")["owner"]["actor"]["id"], "alice")
+        for l in leases:
+            l.release()
+        self.assertEqual([b.status(k) for k in ("ha/1", "ha/2", "ha/3")], [None, None, None])
+
+    def test_hold_all_with_a_busy_key_holds_nothing_and_names_every_blocker(self):
+        a, b, c = self.client("alice"), self.client("bob"), self.client("carol")
+        with b.hold("hb/2"), c.hold("hb/4"):
+            with self.assertRaises(dibs.DibsBusyAll) as cm:
+                a.hold_all(["hb/1", "hb/2", "hb/3", "hb/4"])
+            got = [(x.key, x.owner.id) for x in cm.exception.blocked]
+            self.assertEqual(got, [("hb/2", "bob"), ("hb/4", "carol")])
+            self.assertEqual((b.status("hb/1"), b.status("hb/3")), (None, None))
+
+    def test_hold_all_keeps_keys_this_client_already_holds_also_when_it_fails(self):
+        a, b = self.client("alice"), self.client("bob")
+        with a.hold("hc/1") as mine, b.hold("hc/3") as theirs:
+            with self.assertRaises(dibs.DibsBusyAll) as cm:
+                a.hold_all(["hc/1", "hc/2", "hc/3"])
+            self.assertEqual([x.key for x in cm.exception.blocked], ["hc/3"])
+            self.assertEqual(b.status("hc/1")["owner"]["actor"]["id"], "alice")
+            self.assertIsNone(b.status("hc/2"))
+            theirs.release()
+            leases = a.hold_all(["hc/1", "hc/2", "hc/3"])
+            self.assertIs(leases[0], mine)
+            leases[1].release()
+            leases[2].release()
+            self.assertEqual(b.status("hc/1")["owner"]["actor"]["id"], "alice")
+
+    def test_hold_all_refuses_a_queue_an_empty_list_and_too_many_keys_and_guard_all_releases_after_an_error(self):
+        a, b = self.client("alice"), self.client("bob")
+        with self.assertRaises(ValueError):
+            a.hold_all(["hd/1"], queue=True)
+        with self.assertRaises(ValueError):
+            a.hold_all([])
+        with self.assertRaises(ValueError):
+            a.hold_all([f"hd/many{i}" for i in range(a.HOLD_ALL_MAX_KEYS + 1)])
+        with self.assertRaises(RuntimeError):
+            with a.guard_all(["hd/1", "hd/2"]):
+                raise RuntimeError("boom")
+        self.assertEqual((b.status("hd/1"), b.status("hd/2")), (None, None))
+
     def test_queue_is_fifo_and_waits(self):
         a, b, c = self.client("a"), self.client("b"), self.client("c")
         order = []
