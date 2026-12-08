@@ -3,6 +3,12 @@
 Versions are git tags. Until 1.0 the wire protocol (`docs/protocol.md`) and the SDK APIs may still change; every change
 to the protocol is listed here.
 
+## Unreleased
+
+- SDKs: `holdAll` / `guardAll` (Java), `hold_all` / `guard_all` (Python), `holdAll` (TypeScript) and `HoldAllAsync` (.NET) take
+  up to 32 keys in sorted order without queueing, and give them all back if one is busy; the error names every blocker
+  (`BusyAll`). Client code only: no protocol or server change, not atomic (see `docs/sdk-spec.md`).
+
 ## 0.4.0 (2026-12-05)
 
 Request for turn ([ADR 0013](docs/decisions/0013-request-for-turn.md)). A waiter can ask the owner to go first; the owner

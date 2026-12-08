@@ -62,7 +62,8 @@ Do this once per system, and again whenever a new write path appears.
   invariant matters and let the version checks guard the rest.
 - **Lock ordering.** If a path really must hold two keys, acquire them in
   sorted key order. Don't hold one key while waiting in another key's queue
-  for longer than a short window.
+  for longer than a short window. The SDKs do this for you: `holdAll` / `guardAll` take a set in sorted order without
+  queueing and give everything back if one key is busy (`docs/sdk-spec.md`).
 
 ## In code: declare the scope once
 

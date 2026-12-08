@@ -45,6 +45,21 @@ fixtures disagree, the fixtures win, and the prose gets fixed.
 Options: `window`, `class` (`short`/`long`), `intent` (field names),
 `waitTimeout`, `actor` (defaults from the client).
 
+## `holdAll(keys, options)` and `guardAll(keys, body)`
+
+Several keys for one task, all or nothing, with no server change. The server has no multi-key op, so this is client code:
+
+1. Refuse `queue: true` (waiting for several keys can deadlock), an empty list, and more than 32 keys.
+2. Sort and de-duplicate the keys. Keys the client already holds (open, not lost) are reused and never undone.
+3. `acquire` each other key in sorted order with `wait: false` (the full `hold` steps, so each one is acked).
+4. On the first busy key: release what this call took, newest first (ignore errors, an unreleased key lapses with its
+   window), read the keys after it with `status_many`, and raise one `BusyAll` error that lists every blocked key with its
+   owner, rest of lease and queue depth (as `Busy` entries, in key order). On any other error give back and re-raise.
+5. Return the leases in sorted key order. `guardAll` (or a `body` form) releases them all in `finally`.
+
+It is not atomic: others may see part of the set for a moment, and a client that dies half way leaves keys held until
+their window ends. Each key is its own lease, so one lost key does not end the others.
+
 ## `observe(key, fields?, handler)`
 
 Viewer claim (`observe` op), auto-renewed. The handler gets `changed`,
