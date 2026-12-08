@@ -56,4 +56,19 @@ public class DibsException extends RuntimeException {
             this.queueDepth = queueDepth;
         }
     }
+
+    /** {@link Dibs#holdAll} found keys held by others. Nothing is held: the keys it took were given back. */
+    public static final class BusyAll extends DibsException {
+        /** Every blocked key with its owner, in key order. The expiry is an estimate from this machine's clock. */
+        public final java.util.List<Busy> blocked;
+        public BusyAll(java.util.List<Busy> blocked) {
+            super(blocked.size() + " key(s) are held by others: " + describe(blocked));
+            this.blocked = java.util.List.copyOf(blocked);
+        }
+        private static String describe(java.util.List<Busy> b) {
+            StringBuilder s = new StringBuilder();
+            for (Busy x : b) s.append(s.length() == 0 ? "" : ", ").append(x.key).append(" by ").append(x.owner == null ? "someone" : x.owner.id);
+            return s.toString();
+        }
+    }
 }

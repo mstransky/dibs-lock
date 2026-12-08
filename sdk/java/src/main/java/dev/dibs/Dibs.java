@@ -154,6 +154,91 @@ public final class Dibs implements AutoCloseable {
         }
     }
 
+    /** The most keys one {@link #holdAll} call takes. */
+    public static final int HOLD_ALL_MAX_KEYS = 32;
+
+    /**
+     * Holds every key, or none. Tries the keys in sorted order without waiting; on the first busy key it gives back the
+     * ones it took and throws {@link DibsException.BusyAll}, which names every blocked key and its owner. Keys this
+     * connection already holds are returned as they are and are never released by the undo. Not atomic: others may see
+     * part of the set for a moment, and if this process dies mid-way the taken keys lapse with their window. Dibs does
+     * not queue a set (a wait for several keys can deadlock); {@code queue(true)} is refused. Duplicates count once.
+     * The leases come back in sorted key order. Close each one (or use {@link #guardAll}) to release.
+     */
+    public List<Lease> holdAll(List<String> keys, HoldOptions o) {
+        if (o.queue) throw new IllegalArgumentException("holdAll does not queue: use queue(false)");
+        java.util.TreeSet<String> sorted = new java.util.TreeSet<>(keys);
+        if (sorted.isEmpty()) throw new IllegalArgumentException("holdAll needs at least one key");
+        if (sorted.size() > HOLD_ALL_MAX_KEYS) throw new IllegalArgumentException("holdAll takes at most " + HOLD_ALL_MAX_KEYS + " keys");
+        Map<String, Lease> have = new java.util.HashMap<>();
+        for (Lease l : leases.values()) if (!l.isLost()) have.put(l.key(), l);
+        Map<String, Lease> got = new java.util.TreeMap<>();
+        List<Lease> taken = new java.util.ArrayList<>();
+        List<DibsException.Busy> blocked = new java.util.ArrayList<>();
+        try {
+            for (String key : sorted) {
+                Lease mine = have.get(key);
+                if (mine != null) { got.put(key, mine); continue; }
+                try {
+                    Lease l = hold(key, o);
+                    taken.add(l);
+                    got.put(key, l);
+                } catch (DibsException.Busy b) {
+                    blocked.add(b);
+                    break;
+                }
+            }
+        } catch (RuntimeException e) {
+            giveBack(taken);
+            throw e;
+        }
+        if (blocked.isEmpty()) return new java.util.ArrayList<>(got.values());
+        giveBack(taken);
+        blocked.addAll(otherBlockers(sorted, blocked.get(0).key, have.keySet()));
+        throw new DibsException.BusyAll(blocked);
+    }
+
+    public List<Lease> holdAll(List<String> keys) { return holdAll(keys, HoldOptions.defaults().queue(false)); }
+
+    /** Holds every key (see {@link #holdAll}), runs {@code body}, and releases them all, even if it throws. */
+    public <T> T guardAll(List<String> keys, Supplier<T> body) {
+        List<Lease> leases = holdAll(keys);
+        try {
+            return body.get();
+        } finally {
+            giveBack(leases);
+        }
+    }
+
+    private static void giveBack(List<Lease> leases) {
+        for (int i = leases.size() - 1; i >= 0; i--) {
+            try { leases.get(i).close(); } catch (RuntimeException ignored) { /* it lapses with its window */ }
+        }
+    }
+
+    /** The keys after {@code firstBlocked} that somebody else holds: so one error names everyone in the way. */
+    @SuppressWarnings("unchecked")
+    private List<DibsException.Busy> otherBlockers(java.util.SortedSet<String> sorted, String firstBlocked, java.util.Set<String> mine) {
+        List<DibsException.Busy> out = new java.util.ArrayList<>();
+        List<String> rest = new java.util.ArrayList<>(sorted.tailSet(firstBlocked));
+        rest.remove(firstBlocked);
+        rest.removeAll(mine);
+        if (rest.isEmpty()) return out;
+        try {
+            Map<String, Object> recs = statusMany(rest);
+            long now = System.currentTimeMillis();
+            for (String k : rest) {
+                Map<String, Object> rec = (Map<String, Object>) recs.get(k);
+                Map<String, Object> owner = rec == null ? null : (Map<String, Object>) rec.get("owner");
+                if (owner == null) continue;
+                Object q = rec.get("queue");
+                out.add(new DibsException.Busy(k, actorOf(owner.get("actor")), Math.max(num(owner.get("expires_at")) - now, 0),
+                        q instanceof List ? ((List<?>) q).size() : 0));
+            }
+        } catch (DibsException ignored) { /* the first blocker is enough */ }
+        return out;
+    }
+
     private String waitTurn(Lease lease, long windowMs, Duration timeout, BooleanSupplier cancelIf) {
         long end = timeout == null ? Long.MAX_VALUE : System.nanoTime() + timeout.toNanos();
         long every = windowMs / 3;

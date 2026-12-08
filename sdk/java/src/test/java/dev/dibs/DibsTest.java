@@ -370,6 +370,57 @@ public final class DibsTest {
                 }
             });
 
+            test("holdAll takes every key, sorted, and releases them together", () -> {
+                Dibs a = as("a", "human"), b = as("b", "human");
+                List<Lease> ls = a.holdAll(List.of("ha/3", "ha/1", "ha/2", "ha/1"));
+                check(ls.size() == 3 && ls.get(0).key().equals("ha/1") && ls.get(2).key().equals("ha/3"), "sorted, duplicates once: " + ls.size());
+                check("a".equals(ownerId(b, "ha/1")) && "a".equals(ownerId(b, "ha/3")), "all three held");
+                for (Lease l : ls) l.close();
+                check(b.status("ha/1") == null && b.status("ha/2") == null && b.status("ha/3") == null, "all released");
+            });
+
+            test("holdAll with one busy key holds nothing and names every blocker", () -> {
+                Dibs a = as("a", "human"), b = as("b", "human"), c = as("c", "human");
+                try (Lease l2 = b.hold("hb/2"); Lease l4 = c.hold("hb/4")) {
+                    try {
+                        a.holdAll(List.of("hb/1", "hb/2", "hb/3", "hb/4"));
+                        check(false, "should have been busy");
+                    } catch (DibsException.BusyAll e) {
+                        check(e.blocked.size() == 2, "both blockers: " + e.getMessage());
+                        check(e.blocked.get(0).key.equals("hb/2") && "b".equals(e.blocked.get(0).owner.id), "first: " + e.getMessage());
+                        check(e.blocked.get(1).key.equals("hb/4") && "c".equals(e.blocked.get(1).owner.id), "second: " + e.getMessage());
+                    }
+                    check(b.status("hb/1") == null && b.status("hb/3") == null, "the keys it took were given back");
+                }
+            });
+
+            test("holdAll keeps keys this connection already holds, also when it fails", () -> {
+                Dibs a = as("a", "human"), b = as("b", "human");
+                try (Lease mine = a.hold("hc/1"); Lease theirs = b.hold("hc/3")) {
+                    try { a.holdAll(List.of("hc/1", "hc/2", "hc/3")); check(false, "should have been busy"); }
+                    catch (DibsException.BusyAll e) { check(e.blocked.size() == 1 && e.blocked.get(0).key.equals("hc/3"), e.getMessage()); }
+                    check("a".equals(ownerId(b, "hc/1")) && !mine.isLost(), "hc/1 is still held by the earlier lease");
+                    check(b.status("hc/2") == null, "hc/2 was given back");
+                    theirs.close();
+                    List<Lease> ls = a.holdAll(List.of("hc/1", "hc/2", "hc/3"));
+                    check(ls.get(0) == mine && ls.size() == 3, "the earlier lease comes back as it is");
+                    ls.get(1).close();
+                    ls.get(2).close();
+                    check("a".equals(ownerId(b, "hc/1")), "closing the new ones leaves the earlier one held");
+                }
+            });
+
+            test("holdAll refuses a queue, an empty list and too many keys; guardAll releases after an error", () -> {
+                Dibs a = as("a", "human"), b = as("b", "human");
+                try { a.holdAll(List.of("hd/1"), HoldOptions.defaults().queue(true)); check(false, "queue"); } catch (IllegalArgumentException expected) { }
+                try { a.holdAll(List.of()); check(false, "empty"); } catch (IllegalArgumentException expected) { }
+                List<String> many = new ArrayList<>();
+                for (int i = 0; i <= Dibs.HOLD_ALL_MAX_KEYS; i++) many.add("hd/many" + i);
+                try { a.holdAll(many); check(false, "too many"); } catch (IllegalArgumentException expected) { }
+                try { a.guardAll(List.of("hd/1", "hd/2"), () -> { throw new IllegalStateException("boom"); }); check(false, "boom"); } catch (IllegalStateException expected) { }
+                check(b.status("hd/1") == null && b.status("hd/2") == null, "guardAll released both");
+            });
+
             test("a policy for a prefix changes how long a waiter takes to age", () -> {
                 Dibs a = as("a", "human"), b = as("b", "human");
                 Lease la = a.hold("t/11");
