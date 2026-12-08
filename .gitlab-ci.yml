@@ -377,6 +377,8 @@ publish-pypi-org:
 # .gitlab-ci.yml, no environment, "npm publish" allowed). Two packages. The sigstore token adds provenance.
 publish-npm-org:
   extends: .publish
+  # npm's Trusted Publishing accepts GitLab.com shared runners only (self-hosted ones are not supported yet)
+  tags: [saas-linux-small-amd64]
   image: node:24
   id_tokens:
     NPM_ID_TOKEN:
