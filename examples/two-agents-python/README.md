@@ -11,7 +11,7 @@ With Dibs (start a server first, see [deploy.md](../../docs/deploy.md); `dibsd -
 
 ```sh
 dibsd --dev --listen 127.0.0.1:7878 &
-pip install -e ../../sdk/python
+pip install dibs-lock          # or, from a checkout: pip install -e ../../sdk/python
 python demo.py --dibs   # the second agent waits its turn: both edits survive
 ```
 

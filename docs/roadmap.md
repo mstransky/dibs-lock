@@ -673,7 +673,7 @@ linearizable reads, simultaneous-owner check in the 20-way test (see M3).
 
 ## Before going public
 
-1. Fix whatever the `v0.1.1` tag pipeline showed, and dry-run the publish jobs (they stay manual).
+1. Done for 0.4.0: the tag pipeline and the publish jobs ran. Still to see: the `release-assets` and `release` jobs on the next tag.
 2. Ask for the external security review and the days-long chaos run; record the result or the accepted risks.
 3. Review the docs against what really works: every command in the quick start and README, on a clean machine.
 4. Final registry names: done, `dibs-lock` ([ADR 0005](decisions/0005-naming-and-registry-ids.md)); register them.

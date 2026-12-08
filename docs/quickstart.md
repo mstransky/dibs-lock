@@ -16,7 +16,7 @@ docker build -t dibs .
 docker run -d --name dibs -p 7878:7878 -v dibs-data:/data dibs
 ```
 
-**A release binary:** download `dibsd` and `dibs` from the project's releases (once a release is published), then
+**A release binary:** download `dibsd` and `dibs` from the project's [releases](https://gitlab.com/mstransky/dibs-lock/-/releases) (binaries are attached from the release after 0.4.0; until then build from source), then
 `dibsd --dev --listen 127.0.0.1:7878`.
 
 **From source:** build both programs once with `cargo build --release -p dibsd -p dibs-cli`. The server is

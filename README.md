@@ -80,8 +80,8 @@ Young: feature-complete for the first release, not yet used in production.
   kills) and a Jepsen-style checker. Measured on a laptop and on three real
   servers: [docs/performance.md](docs/performance.md).
 
-Not done yet: an external security review, a chaos run longer than 24 hours and the first
-published release. See [docs/roadmap.md](docs/roadmap.md).
+Not done yet: an external security review, a chaos run longer than 24 hours and a public
+launch (0.4.0 is on the registries). See [docs/roadmap.md](docs/roadmap.md).
 
 ## Add it to your code
 
@@ -109,12 +109,12 @@ Dibs is young and maintained by one person (replies within about a week). What i
 - No production use yet, and no external security review (we will ask for one before a public release).
 - No chaos run longer than 24 hours. Two 24-hour runs on a laptop: the first ended with one "two owners" violation that
   is not explained, the rerun passed with 30 million cycles and 1,312 kills ([performance.md](docs/performance.md)).
-- The release pipeline (container image, Windows and arm64 builds, package publishing) has not been seen working on a tag.
+- The `v0.4.0` tag pipeline built the binaries and the container image and published the packages (PyPI, npm, NuGet, and Java in the GitLab registry). The release job that attaches the binaries to the release page has not run yet.
 - Not measured yet: open loop at tens of thousands of requests a second, and a leader kill with a client that follows the hint.
 - A benchmark baseline from a fixed runner. (Metrics for fail-closed time and snapshot age exist; Dibs does not count version conflicts because your database makes that check.)
 
 **Before going public**
-1. Fix what the first tag pipeline shows and try the publish jobs.
+1. Watch the release job on the next tag (it attaches the binaries to the release page).
 2. External security review and the multi-day chaos run.
 3. Check every command in the docs on a clean machine.
 4. Final registry names, GitLab project description, Pages and pipeline schedules.
