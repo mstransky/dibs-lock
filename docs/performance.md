@@ -340,3 +340,18 @@ Open-loop load at tens of thousands of requests per second on separate servers (
 laptop run is recorded), the same pauses end to end (the pause table above is the
 engine alone), and a leader kill with a client that follows the `leader` hint (the writer above rotates blindly, so its
 gap is an upper bound).
+
+## Taking several keys with `hold_all`
+
+The SDK helper (`holdAll`, `hold_all`, `HoldAllAsync`) takes the keys one by one, so its cost is N times one hold (an
+acquire plus the ack) and N releases. Python SDK, one client, same laptop, release build, p50 of 15–60 rounds:
+
+| server | N = 1 | N = 8 | N = 32 | release of N = 8 |
+|---|---:|---:|---:|---:|
+| 1 node, in memory | 0.34 ms | 2.8 ms | 11.4 ms | 1.0 ms |
+| 3 nodes, `--no-flush` | 1.4 ms | 7.6 ms | 30 ms | 3.3 ms |
+| 3 nodes, fsync | 17 ms | 139 ms | 573 ms | 70 ms |
+
+On one node or without fsync the helper is fine. With fsync every key is two flushed writes, so eight keys take about
+140 ms. A server-side `acquire_many` would cut that to about the cost of one hold, but it changes the Raft log format
+(an old follower cannot apply the new entry), .
