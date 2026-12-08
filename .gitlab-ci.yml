@@ -356,6 +356,28 @@ publish-pypi:
     - python -m build
     - TWINE_USERNAME=gitlab-ci-token TWINE_PASSWORD=$CI_JOB_TOKEN twine upload --repository-url "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/pypi" dist/*
 
+# pypi.org by Trusted Publishing: no token is stored. GitLab signs a short-lived identity for this job (audience "pypi"),
+# PyPI checks it against the publisher set up on the project's Publishing page (namespace mstransky, project dibs-lock,
+# pipeline file .gitlab-ci.yml, no environment) and hands back an upload token that lasts minutes. Manual, on tags.
+publish-pypi-org:
+  extends: .publish
+  image: python:3.12
+  id_tokens:
+    PYPI_ID_TOKEN:
+      aud: pypi
+  script:
+    - cd sdk/python
+    - pip install build twine
+    - python -m build
+    - |
+      TOKEN=$(python - <<'EOF'
+      import json, os, urllib.request
+      req = urllib.request.Request("https://pypi.org/_/oauth/mint-token", data=json.dumps({"token": os.environ["PYPI_ID_TOKEN"]}).encode(), headers={"Content-Type": "application/json"})
+      print(json.load(urllib.request.urlopen(req))["token"])
+      EOF
+      )
+    - TWINE_USERNAME=__token__ TWINE_PASSWORD="$TOKEN" twine upload dist/*
+
 publish-maven:
   extends: .publish
   image: maven:3.9-eclipse-temurin-17

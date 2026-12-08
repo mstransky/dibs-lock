@@ -57,7 +57,8 @@ Things the agents cannot do: they need an account, a credential, a runner, or a 
 - [x] **Published to the public registries** (not the GitLab Package Registry, which was the first plan): PyPI, npm and
   NuGet 0.2.1 (uploaded by hand from a laptop), Maven Central 0.2.0 (the manual `publish-maven-central` job). CI jobs
   for the three hand uploads, with protected variables, are a later idea; the existing `publish-npm`, `publish-pypi`
-  and `publish-nuget` jobs have never run.
+  and `publish-nuget` jobs push to the GitLab Package Registry. `publish-pypi-org` uploads to pypi.org by Trusted
+  Publishing (no stored token; the publisher is set up on the project's PyPI page).
 - [ ] A release page for the prebuilt binaries. The tag pipeline now builds Linux x86_64 and aarch64 (static) and pushes the `dibs` image to the registry (`container-image`, kaniko; written, first run on the next tag). The image is now one tag for amd64 and arm64 (a kaniko run per platform, then `manifest-tool`; the Dockerfile has no RUN step so arm64 needs no emulation), and a tag also builds the Windows binaries into a zip and runs the service smoke test on GitLab's Windows runner (`release-windows`), plus a manual `rust-arm64` test job. All written, none run yet: the first tag is the test.
 - [x] Pipeline schedule in GitLab for the `bench`, `audit`, `soak` and `fuzz` jobs (created). Still to do: look at the
   first scheduled run, job by job (they are allowed to fail, so the pipeline colour alone says nothing).
