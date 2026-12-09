@@ -6,7 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-dibs-core = { path = "../dibs-core", version = "0.4.0" }
+dibs-core = { path = "../dibs-core", version = "0.5.0" }
 futures = "0.3"
 openraft = { version = "0.10.1", features = ["serde", "type-alias"] }
 serde.workspace = true
