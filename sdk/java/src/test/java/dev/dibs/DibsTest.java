@@ -704,6 +704,33 @@ public final class DibsTest {
                 }
             });
 
+            test("detach stops the heartbeat; renew by key and token keeps the hold, release ends it", () -> {
+                try (DibsTestServer server = DibsTestServer.start("--manual-clock")) {
+                    Dibs ed = server.connect("ed", "human");
+                    Dibs bo = server.connect("bo", "human");
+                    Lease lease = ed.hold("det/1", HoldOptions.defaults().window(Duration.ofSeconds(10)));
+                    long token = lease.detach();
+                    check(token == lease.token(), "detach returns the token");
+                    lease.close(); // does nothing now
+                    try { bo.hold("det/1", HoldOptions.defaults().queue(false)); check(false, "still held after close"); }
+                    catch (DibsException.Busy expected) { /* ok */ }
+                    server.advanceClock(6_000);
+                    long end = ed.renew("det/1", token);
+                    server.advanceClock(6_000); // 12 s in: only the renew keeps it
+                    try { bo.hold("det/1", HoldOptions.defaults().queue(false)); check(false, "renew kept it"); }
+                    catch (DibsException.Busy expected) { /* ok */ }
+                    check(end > 0, "renew returns the new end");
+                    server.advanceClock(11_000); // no more renewals: the window ends
+                    try { ed.renew("det/1", token); check(false, "lapsed"); }
+                    catch (DibsException.Protocol e) { check("unknown_token".equals(e.code()) || "not_owner".equals(e.code()), e.code()); }
+                    bo.hold("det/1", HoldOptions.defaults().queue(false)).close();
+                    Lease two = ed.hold("det/2");
+                    long t2 = two.detach();
+                    ed.release("det/2", t2);
+                    bo.hold("det/2", HoldOptions.defaults().queue(false)).close();
+                }
+            });
+
             test("extend needs a reservation; release and break work from a stored token", () -> {
                 try (DibsTestServer server = DibsTestServer.start("--manual-clock")) {
                     Dibs ed = server.connect("ed", "human");

@@ -48,6 +48,11 @@ public interface IDibsClient : IAsyncDisposable
     /// limit (<see cref="DibsProtocolException"/> code limit_exceeded when that is used up). Call it when you come back. Only the
     /// actor the token was issued to may use it, from any device.</summary>
     Task<DibsReservation> ExtendAsync(string key, long token, TimeSpan duration, CancellationToken ct = default);
+    /// <summary>One heartbeat from a stored key and token (a lease from <see cref="Lease.DetachAsync"/>, or any claim you hold): moves the
+    /// end to now plus the window you asked for at acquire and returns the new end (server epoch ms). It takes no window, the server
+    /// keeps it. <see cref="DibsProtocolException"/> code unknown_token or not_owner means the hold is gone; a claim that is only
+    /// queued or viewing is not a hold and gets not_owner too. Call it about every third of the window.</summary>
+    Task<long> RenewAsync(string key, long token, CancellationToken ct = default);
     /// <summary>Give the key back from a stored key and token (a reservation you come back to). Pass the version you saved so watchers see it.</summary>
     Task ReleaseAsync(string key, long token, DibsChange? change = null, CancellationToken ct = default);
     /// <summary>End the hold on <paramref name="key"/>, a lease or a reservation, whoever holds it. An administrator action: needs the
@@ -417,8 +422,15 @@ public sealed class DibsClient : IDibsClient
         }
     }
 
-    internal Task<DibsClaim> RenewAsync(string key, long token) =>
+    internal Task<DibsClaim> RenewClaimAsync(string key, long token) =>
         CallAsync(c => c.RenewAsync(key, token), TimeSpan.Zero, CancellationToken.None);
+
+    public async Task<long> RenewAsync(string key, long token, CancellationToken ct = default)
+    {
+        var claim = await CallAsync(c => c.RenewAsync(key, token, ct), _opt.ConnectTimeout, ct);
+        if (claim.Result != "owner") throw new DibsProtocolException("not_owner", $"renew answered {claim.Result}");
+        return claim.ExpiresAt;
+    }
 
     internal void ForgetLease(long token) => _leases.TryRemove(token, out _);
 

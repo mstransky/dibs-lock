@@ -375,6 +375,19 @@ public final class Dibs implements AutoCloseable {
         return reservationOf(key, send(map("op", "extend", "key", key, "token", token, "duration_ms", millis(duration))));
     }
 
+    /**
+     * One heartbeat from a stored {@code key} and {@code token} (a lease from {@link Lease#detach}, or any claim you
+     * hold): moves the end to now plus the window you asked for at acquire and returns the new end (server epoch ms).
+     * It does not ask for a window, the server keeps it. {@link DibsException.Protocol} {@code unknown_token} or
+     * {@code not_owner} means the hold is gone; a claim that is only queued or viewing is not a hold and gets
+     * {@code not_owner} too. Call it about every third of the window.
+     */
+    public long renew(String key, long token) {
+        Map<String, Object> r = send(map("op", "renew", "key", key, "token", token));
+        if (!"owner".equals(r.get("result"))) throw new DibsException.Protocol("not_owner", "renew answered " + r.get("result"), null);
+        return num(r.get("expires_at"));
+    }
+
     /** Give the key back from a stored {@code key} and {@code token} (a reservation you come back to). */
     public void release(String key, long token) { send(map("op", "release", "key", key, "token", token)); }
 

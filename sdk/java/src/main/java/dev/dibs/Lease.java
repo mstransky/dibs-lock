@@ -59,6 +59,19 @@ public final class Lease implements AutoCloseable {
         return r;
     }
 
+    /**
+     * Stop the heartbeat and hand the lease to you: Dibs keeps the key until the window ends, and from now on
+     * {@link Dibs#renew} (by {@code key} and {@code token}, from any process) keeps it alive and {@link Dibs#release}
+     * ends it. Closing this object afterwards does nothing. Unlike {@link #reserve} it needs no {@code --data} and no
+     * capability, and the window stays the one you asked for. Store the {@code token} (it is the return value).
+     */
+    public long detach() {
+        released = true; // the caller owns the hold now
+        stop();
+        dibs.forget(token);
+        return token;
+    }
+
     /** Say which version (and fields) you committed; sent with the release. */
     public void report(Object version, String... fields) {
         Map<String, Object> c = new LinkedHashMap<>();

@@ -37,7 +37,7 @@ from typing import Any, Callable, Iterable, NamedTuple, Optional
 
 __all__ = [
     "Client", "Lease", "Actor", "Reservation", "TurnRequest", "OpenRequest", "connect", "hold", "hold_all", "guard_all", "ahold", "held", "status", "queue", "reprioritize", "set_policy", "default_client",
-    "reserve", "extend", "break_", "reservation", "release", "request_turn", "decline_turn", "requests",
+    "reserve", "extend", "renew", "break_", "reservation", "release", "request_turn", "decline_turn", "requests",
     "DibsError", "DibsUnavailable", "DibsBusy", "DibsBusyAll", "DibsWaitTimeout", "DibsCancelled", "DibsProtocolError", "DibsLeaseLost", "DibsConflict", "retry_conflicts",
     "Observation", "observe", "Poll", "fingerprint",
 ]
@@ -357,6 +357,16 @@ class Lease:
         self._released = True   # the reservation outlives this object
         self._client._leases.pop(self.token, None)
         return res
+
+    def detach(self) -> int:
+        """Stop the heartbeat and hand the lease to you: Dibs keeps the key until the window ends, and from now on
+        :meth:`Client.renew` (by ``key`` and ``token``, from any process) keeps it alive and :meth:`Client.release` ends
+        it. Leaving a ``with`` block afterwards does nothing. Unlike :meth:`reserve` it needs no ``--data`` and no
+        capability, and the window stays the one you asked for. Returns the ``token``: store it."""
+        self._stop.set()
+        self._released = True   # the caller owns the hold now
+        self._client._leases.pop(self.token, None)
+        return self.token
 
     def report(self, version: Any, fields: Iterable[str] = ()) -> None:
         """Say which version (and fields) you committed; sent with the release."""
@@ -805,6 +815,17 @@ class Client:
         Only the actor the token was issued to may use it, from any device."""
         return self._reservation(key, self._request({"op": "extend", "key": key, "token": token, "duration_ms": _ms(duration)}))
 
+    def renew(self, key: str, token: int) -> int:
+        """One heartbeat from a stored ``key`` and ``token`` (a lease from :meth:`Lease.detach`, or any claim you hold):
+        moves the end to now plus the window you asked for at acquire and returns the new end (server epoch ms). It
+        does not take a window, the server keeps it. ``DibsProtocolError`` ``unknown_token`` or ``not_owner`` means the
+        hold is gone; a claim that is only queued or viewing is not a hold and gets ``not_owner`` too. Call it about
+        every third of the window."""
+        r = self._request({"op": "renew", "key": key, "token": token})
+        if r.get("result") != "owner":
+            raise DibsProtocolError("not_owner", f"renew answered {r.get('result')}")
+        return int(r["expires_at"])
+
     def release(self, key: str, token: int, version: Any = None, fields: Iterable[str] = ()) -> None:
         """Give the key back from a stored ``key`` and ``token`` (a reservation you come back to). Pass the version you
         saved so watchers see it."""
@@ -995,6 +1016,10 @@ def reserve(key: str, token: int, duration: float) -> Reservation:
 
 def extend(key: str, token: int, duration: float) -> Reservation:
     return default_client().extend(key, token, duration)
+
+
+def renew(key: str, token: int) -> int:
+    return default_client().renew(key, token)
 
 
 def release(key: str, token: int, version: Any = None, fields: Iterable[str] = ()) -> None:

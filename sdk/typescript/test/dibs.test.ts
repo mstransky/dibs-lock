@@ -143,6 +143,19 @@ async function main() {
         await Promise.all([wb, wj, wp]);
         assert.deepEqual(order, ["job", "p", "b"]);
       },
+      async "detach stops the heartbeat; renew by key and token keeps the hold, release ends it"() {
+        const a = await c(as("alice")), b = await c(as("bob"));
+        const lease = await a.hold("dt/1");
+        const token = lease.detach();
+        assert.equal(token, lease.token);
+        await lease.release();  // does nothing now
+        assert.equal((await b.status("dt/1"))!.owner.actor.id, "alice");
+        const end = await a.renew("dt/1", token);
+        assert.ok(end > Date.now() - 60_000, "renew returns the new end");
+        await a.release("dt/1", token);
+        assert.equal(await b.status("dt/1"), null);
+        await assert.rejects(a.renew("dt/1", token), (e: any) => e instanceof DibsProtocolError && (e.code === "unknown_token" || e.code === "not_owner"));
+      },
       async "holdAll takes every key, sorted, and releases them together"() {
         const a = await c(as("alice")), b = await c(as("bob"));
         const leases = await a.holdAll(["ha/3", "ha/1", "ha/2", "ha/1"]);

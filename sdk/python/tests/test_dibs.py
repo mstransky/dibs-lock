@@ -927,6 +927,29 @@ class ReservationTests(unittest.TestCase):
         self.assertIsNone(ed.reservation("res/1"))
         self.assertIsNone(ed.status("res/1")["owner"] if ed.status("res/1") else None)
 
+    def test_detach_stops_the_heartbeat_and_renew_by_key_and_token_keeps_the_hold(self):
+        ed, bo = self.server.client("ed4"), self.server.client("bo4")
+        lease = ed.hold("det/1", window=10)
+        token = lease.detach()
+        self.assertEqual(token, lease.token)
+        lease.release()                                   # does nothing now
+        with self.assertRaises(dibs.DibsBusy):
+            bo.hold("det/1", queue=False)
+        self.server.advance_clock(6_000)
+        end = ed.renew("det/1", token)
+        self.assertGreater(end, 0)
+        self.server.advance_clock(6_000)                  # 12 s in: only the renew keeps it
+        with self.assertRaises(dibs.DibsBusy):
+            bo.hold("det/1", queue=False)
+        self.server.advance_clock(11_000)                 # no more renewals: the window ends
+        with self.assertRaises(dibs.DibsProtocolError) as c:
+            ed.renew("det/1", token)
+        self.assertIn(c.exception.code, ("unknown_token", "not_owner"))
+        bo.hold("det/1", queue=False).release()
+        t2 = ed.hold("det/2").detach()
+        ed.release("det/2", t2)
+        bo.hold("det/2", queue=False).release()
+
     def test_it_ends_at_its_time_and_can_be_broken(self):
         ed, bo = self.server.client("ed2"), self.server.client("bo2")
         res = ed.hold("res/2", window=10).reserve(60)

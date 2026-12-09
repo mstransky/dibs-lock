@@ -271,6 +271,19 @@ export class Lease {
     return res;
   }
 
+  /**
+   * Stop the heartbeat and hand the lease to you: Dibs keeps the key until the window ends, and from now on
+   * `client.renew(key, token)` (from any process) keeps it alive and `client.release(key, token)` ends it. Releasing
+   * this object afterwards does nothing. Unlike `reserve` it needs no `--data` and no capability, and the window stays
+   * the one you asked for. Returns the `token`: store it.
+   */
+  detach(): number {
+    this.released = true;  // the caller owns the hold now
+    this.stop();
+    this.client.forget(this.token);
+    return this.token;
+  }
+
   async release() {
     if (this.released) return;
     this.released = true;
@@ -657,6 +670,18 @@ export class Client {
    */
   async extend(key: string, token: number, durationMs: number): Promise<Reservation> {
     return this.reservationOf(key, await this.send({ op: "extend", key, token, duration_ms: this.ms(durationMs) }));
+  }
+
+  /**
+   * One heartbeat from a stored `key` and `token` (a lease from `lease.detach()`, or any claim you hold): moves the end
+   * to now plus the window you asked for at acquire and returns the new end (server epoch ms). It takes no window, the
+   * server keeps it. `DibsProtocolError` `unknown_token` or `not_owner` means the hold is gone; a claim that is only
+   * queued or viewing is not a hold and gets `not_owner` too. Call it about every third of the window.
+   */
+  async renew(key: string, token: number): Promise<number> {
+    const r = await this.send({ op: "renew", key, token });
+    if (r.result !== "owner") throw new DibsProtocolError("not_owner", `renew answered ${r.result}`);
+    return r.expires_at as number;
   }
 
   /** Give the key back from a stored `key` and `token` (a reservation you come back to). Pass the version you saved so watchers see it. */

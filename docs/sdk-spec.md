@@ -101,6 +101,14 @@ an administrator call. `reservation(key)` returns the reservation with `firstAt`
 server clock), or nothing when the key is free or held by a plain lease. A duration of zero or less is refused before it is
 sent. `setPolicy` takes `reserveMaxTotal`. Over HTTP they are part of the exposed API (below), so they exist only when it is switched on. `break` and `requests` are deliberately not served over HTTP: they are administrator actions, so use the CLI or the SDK call.
 
+**Detach and renew.** `lease.detach()` stops that lease's heartbeat and returns its `token`; closing the lease afterwards does
+nothing. The hold stays on Dibs until its window ends, so the caller keeps it alive with `renew(key, token)` (about every third
+of the window, from any process of the same actor) and ends it with `release(key, token)`. It is the stateless form of a plain
+lease: store `key` and `token` (for example in your own database) and any instance can serve the heartbeat after a restart.
+`renew` takes no window, the server keeps the one asked for at acquire, and returns the new end (server epoch ms). Anything that
+is not a hold (a queued claim, a viewer, a dead token) is an error: `unknown_token` or `not_owner`. Unlike `reserve` it needs
+no `--data` and no capability, and the window is not extended past what a lease gets.
+
 **Request for turn** (ADR 0013). A waiter calls `requestTurn(key, token, reason?, need?)` with its own token from `queue(key)`; `by` names who asks (a human may ask for an agent). The owner accepts with `lease.delegate` or calls `declineTurn(key, token, to, note?)`. `requests(prefix?)` lists the open ones for an administrator (`+break`) as `{key, token, waiter, request{actor, reason, need, at, expiresAt}, owner?, reservedLeft?}`. `break(key, then)` now ends a plain lease as well as a reservation and serves `then` next. Durations follow each SDK's usual unit (TypeScript ms, Python seconds, Java `Duration`, .NET `TimeSpan`). Over HTTP the exposed API serves only the two waiter and owner calls, `POST /request-turn` and `POST /leases/{id}/decline`.
 
 `retryConflicts(fn, attempts, baseMs, capMs)` handles the caller's
@@ -130,6 +138,8 @@ resuming an observation, the secret on every connection).
 | `set_policy` | `setPolicy` | `set_policy` | `setPolicy` | `SetPolicyAsync` |
 | `delegate` | `lease.delegate` | `lease.delegate` | `lease.delegate` | `lease.DelegateAsync` |
 | `reserve` | `lease.reserve` | `lease.reserve` | `lease.reserve` | `lease.ReserveAsync` |
+| `detach` | `lease.detach` | `lease.detach` | `lease.detach` | `lease.DetachAsync` |
+| `renew` from a stored token | `renew(key, token)` | `renew(key, token)` | `renew(key, token)` | `RenewAsync(key, token)` |
 | `extend` | `extend` | `extend` | `extend` | `ExtendAsync` |
 | `release` from a stored token | `release(key, token)` | `release(key, token)` | `release(key, token)` | `ReleaseAsync(key, token)` |
 | `break` (`then` names who goes next) | `break(key, then?)` | `break_(key, then=None)` | `breakHold(key, then)` (`breakReservation(key)` kept) | `BreakAsync(key, then)` |

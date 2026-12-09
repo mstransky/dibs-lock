@@ -671,6 +671,27 @@ linearizable reads, simultaneous-owner check in the 20-way test (see M3).
   targets run clean for a fixed budget; the threat model has a test or an
   explicit accepted risk for each item.
 
+## Candidates for 0.6 (engine changes, need a decision)
+
+All of these change what the replicated state machine does, so each needs the Raft-compatibility question answered first
+(an old follower cannot apply a new log entry, and a rolling upgrade or a downgrade must stay safe). None is started.
+
+- **Server-side `acquire_many`.** All or nothing, no queue, optional `reserve_ms`. Would cut a set of N keys on three nodes
+  to about the cost of one hold (see [performance.md](performance.md)). Open: the log entry, the auth and `reserve_ms`
+  check, record-limit handling, the reply shape. The SDK `holdAll` stays as the fallback.
+- **Renew with `reacquire`.** If the claim is gone but the key is free, grant it again to the same actor in one step and say
+  so; otherwise answer lost. Today a client does it in two calls and can lose the race between them.
+- **A reason when a claim is gone.** `unknown_token` with `reason` (`expired`, `released`, `broken`, `not_acked`) and `by`,
+  from a small bounded memory of recently ended claims. The memory must be in the snapshot and deterministic.
+- **`break` with `actor` and `reason`.** Recorded as `by_actor` next to the authenticated client and sent in `ended`, so an
+  audit names the person when one backend holds the credential. Changes the log entry.
+- **One event stream for several keys.** `watch` on a list of keys on one connection, `ended` with `actor`, `reason` and
+  `by`, and an event for taking a free key. Changes the event shape.
+- **Grace after a restart.** `--restart-grace-ms` (default 0) extends plain leases by the outage length up to a cap after a
+  restart with `--data` or a leader change. Time must stay leader-driven (ADR 0002).
+- **A secret apart from the fencing number.** `claim_id` in `status`, the secret `token` only in the reply to the owner.
+  Today readers must be trusted or `--auth-file` used (see [security.md](security.md)).
+
 ## Before going public
 
 1. Done for 0.4.0: the tag pipeline and the publish jobs ran. Still to see: the `release-assets` and `release` jobs on the next tag.

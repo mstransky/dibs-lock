@@ -149,6 +149,10 @@ A waiter asks the owner for the key ([ADR 0013](decisions/0013-request-for-turn.
   may ask for an agent). A new request replaces the old one once `--request-gap-ms` has passed (default 30 s, else
   `limit_exceeded`); `reason` is at most `--max-reason-bytes` (default 280). It lapses after `--request-ttl-ms` (default
   10 minutes) of silence. The order of the queue never changes.
+- A request needs a claim in the queue: there is no way to ask without queueing. A caller that only wants to say "please
+  release" queues (`wait` true), calls `request_turn` with its token, and leaves (`leave`) if the owner declines or it
+  changes its mind; the owner answers with `delegate` or `release`. Queued claims are granted in order, so a caller that
+  does not want the key must leave before the owner releases.
 - The owner accepts with `delegate` (the grant carries the request it answered) or declines with `decline_turn`, which
   sends `turn_declined`. A reservation owner cannot delegate, so only an administrator sees its request.
 - An administrator lists requests with `requests` and may `break` the hold, naming who goes next with `then`.

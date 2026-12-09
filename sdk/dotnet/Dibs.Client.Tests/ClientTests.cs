@@ -246,6 +246,24 @@ public class ClientTests : IClassFixture<ServerFixture>
     }
 
     [Fact]
+    public async Task Detach_stops_the_heartbeat_and_renew_by_key_and_token_keeps_the_hold()
+    {
+        var k = Key();
+        await using var a = await NewClient("alice");
+        await using var b = await NewClient("bob");
+        var lease = await a.HoldAsync(k);
+        var token = await lease.DetachAsync();
+        Assert.Equal(lease.Token, token);
+        await lease.DisposeAsync(); // does nothing now
+        Assert.Equal("alice", (await b.StatusAsync(k)).GetProperty("owner").GetProperty("actor").GetProperty("id").GetString());
+        Assert.True(await a.RenewAsync(k, token) > 0);
+        await a.ReleaseAsync(k, token);
+        Assert.Equal(JsonValueKind.Null, (await b.StatusAsync(k)).ValueKind);
+        var e = await Assert.ThrowsAnyAsync<DibsProtocolException>(() => a.RenewAsync(k, token));
+        Assert.Contains(e.Code, new[] { "unknown_token", "not_owner" });
+    }
+
+    [Fact]
     public async Task Poll_returns_only_what_changed_since_the_last_look()
     {
         var key = Key();

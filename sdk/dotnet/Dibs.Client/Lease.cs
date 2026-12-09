@@ -59,7 +59,7 @@ public sealed class Lease : IAsyncDisposable
     private async Task TickAsync()
     {
         if (_paused || IsLost) return;
-        try { ApplyRenew(await _client.RenewAsync(Key, Token)); }
+        try { ApplyRenew(await _client.RenewClaimAsync(Key, Token)); }
         catch (DibsProtocolException e) { Fail(e); }
         catch (DibsUnavailableException e)
         {
@@ -118,6 +118,19 @@ public sealed class Lease : IAsyncDisposable
         try { await _loop; } catch { }
         _client.ForgetLease(Token);
         return res;
+    }
+
+    /// <summary>Stop the heartbeat and hand the lease to you: Dibs keeps the key until the window ends, and from now on
+    /// <c>RenewAsync(key, token)</c> (from any process) keeps it alive and <c>ReleaseAsync(key, token)</c> ends it. Disposing
+    /// this object afterwards does nothing. Unlike <c>ReserveAsync</c> it needs no --data and no capability, and the window
+    /// stays the one you asked for. Returns the token: store it.</summary>
+    public async Task<long> DetachAsync()
+    {
+        Interlocked.Exchange(ref _disposed, 1); // the caller owns the hold now
+        _stop.Cancel();
+        try { await _loop; } catch { }
+        _client.ForgetLease(Token);
+        return Token;
     }
 
     public async ValueTask DisposeAsync()
