@@ -119,6 +119,19 @@ reconnect the client renews what it holds, and a dropped connection shorter than
 If a write gets `unavailable`, Dibs may or may not have applied it: ask `outcome(idempotency_key)` before you retry.
 A new leader is normally ready in about 1.5 s. See [docs/deploy.md](https://gitlab.com/mstransky/dibs-lock/-/blob/main/docs/deploy.md) (HA).
 
+## Hold several keys
+
+```csharp
+await dibs.HoldAllAsync(["order/7", "customer/3", "stock/9"], new HoldOptions(), async leases =>   // sorted, never waits, at most 32 keys
+{
+    // all held; the ones this call took are released after
+});
+```
+
+If one key is busy, the call gives back what it took and throws `DibsBusyAllException` (`Blocked` lists every blocked key with its owner). It is not atomic, and `Queue` is ignored. A key you already hold, or the same actor holds on another connection, is never released by the call. `HoldAllAsync(keys)` without a body returns the leases for you to dispose.
+
+**Keep a lease across a restart.** `var token = await lease.DetachAsync()` stops the heartbeat and returns the token; from any process of the same actor, `dibs.RenewAsync(key, token)` is the heartbeat (it returns the new end) and `dibs.ReleaseAsync(key, token)` ends it. Without a renew the lease ends with its window.
+
 ## Keep a key for offline work
 
 ```csharp

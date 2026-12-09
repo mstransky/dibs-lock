@@ -238,6 +238,18 @@ reconnect the client renews what it holds, and a dropped connection shorter than
 If a write gets `unavailable`, Dibs may or may not have applied it: ask `outcome(idempotency_key)` before you retry.
 A new leader is normally ready in about 1.5 s. See [docs/deploy.md](https://gitlab.com/mstransky/dibs-lock/-/blob/main/docs/deploy.md) (HA).
 
+## Hold several keys
+
+```java
+dibs.guardAll(List.of("order/7", "customer/3", "stock/9"), () -> {   // sorted, never waits, at most 32 keys
+    return doTheWork();                                              // all held; the ones this call took are released after
+});
+```
+
+If one key is busy, the call gives back what it took and throws `DibsException.BusyAll` (`e.blocked` lists every blocked key with its owner). It is not atomic, and the `queue` option is ignored. A key you already hold, or the same actor holds on another connection, is never released by the call. `dibs.holdAll(keys)` returns the leases for you to close.
+
+**Keep a lease across a restart.** `long token = lease.detach()` stops the heartbeat and returns the token; from any process of the same actor, `dibs.renew(key, token)` is the heartbeat (it returns the new end) and `dibs.release(key, token)` ends it. Without a renew the lease ends with its window.
+
 ## Keep a key for offline work
 
 ```java

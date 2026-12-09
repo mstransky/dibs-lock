@@ -124,6 +124,17 @@ for key, rec in r.changed.items():
 
 A record that went idle comes back as null/None. The first call, with no `last`, returns every record that is not idle. A lease renewal is not a change.
 
+## Hold several keys
+
+```python
+with dibs.guard_all(["order/7", "customer/3", "stock/9"]) as leases:   # sorted, never waits, at most 32 keys
+    ...                                                                # all held; the ones this call took are released after
+```
+
+If one key is busy, the call gives back what it took and raises `DibsBusyAll` (`e.blocked` lists every blocked key with its owner). It is not atomic, and the `queue` option is ignored. A key you already hold, or the same actor holds on another connection, is never released by the call. `dibs.hold_all(keys)` returns the leases for you to close.
+
+**Keep a lease across a restart.** `token = lease.detach()` stops the heartbeat and returns the token; from any process of the same actor, `dibs.renew(key, token)` is the heartbeat (it returns the new end) and `dibs.release(key, token)` ends it. Without a renew the lease ends with its window.
+
 ## Keep a key for offline work
 
 ```python

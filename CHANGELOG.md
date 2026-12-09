@@ -13,6 +13,11 @@ to the protocol is listed here.
 - SDKs: `lease.detach()` stops a lease's heartbeat and returns its token, and `renew(key, token)` is the heartbeat from a stored
   key and token (Java, Python, TypeScript, .NET). With it a restarted or load-balanced backend keeps a plain lease without
   `--data` or a reservation. Client code only. Docs: how readers, shared credentials and requests without a queue behave.
+- Fixed (engine): a request for turn now lapses at its own time even when the last tick looked far ahead (`next_due` is
+  lowered to the request's expiry); and a caller that passes an older time can no longer move a lease's end back, because
+  `apply` uses the clamped clock for the command (ADR 0002). Two regression tests; no protocol change.
+- SDKs: `hold` with the queue off (`queue: false`) now throws busy when the same actor already waits in line for that key
+  (rule 1 answers `queued`); before, it went on to wait. This is what lets `holdAll` stay non-waiting. All four SDKs.
 
 ## 0.4.0 (2026-12-05)
 

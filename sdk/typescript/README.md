@@ -160,6 +160,18 @@ A new leader is normally ready in about 1.5 s. See [docs/deploy.md](https://gitl
 
 `connect({ actor: { id: "nightly-sync", kind: "code" } })`, or `connect(endpoint, actor)`. Kinds: `human`, `assisted` (an AI drafting for a present person), `autonomous` (an AI on its own), `code` (jobs and integrations). Without an actor the name comes from `$DIBS_ACTOR` (kind `$DIBS_ACTOR_KIND`, default `code`), else `<process>-<pid>`.
 
+## Hold several keys
+
+```ts
+await client.holdAll(["order/7", "customer/3", "stock/9"], async (leases) => {   // sorted, never waits, at most 32 keys
+  // all held; the ones this call took are released after
+});
+```
+
+If one key is busy, the call gives back what it took and rejects with `DibsBusyAll` (`e.blocked` lists every blocked key with its owner). It is not atomic, and the `queue` option is ignored. A key you already hold, or the same actor holds on another connection, is never released by the call. `client.holdAll(keys)` without a body returns the leases for you to release.
+
+**Keep a lease across a restart.** `const token = lease.detach()` stops the heartbeat and returns the token; from any process of the same actor, `client.renew(key, token)` is the heartbeat (it returns the new end, in ms) and `client.release(key, token)` ends it. Without a renew the lease ends with its window.
+
 ## Keep a key for offline work
 
 ```ts

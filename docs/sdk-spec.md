@@ -45,6 +45,10 @@ fixtures disagree, the fixtures win, and the prose gets fixed.
 Options: `window`, `class` (`short`/`long`), `intent` (field names),
 `waitTimeout`, `actor` (defaults from the client).
 
+With the queue off (`queue: false`, the default of the one-line guards), step 1 never waits: a `busy` answer raises `Busy`,
+and so does a `queued` answer, which means the same actor already waits in line for the key (rule 1 returns that claim).
+The SDK does not leave that claim, since it is not the call's own.
+
 ## `holdAll(keys, options)` and `guardAll(keys, body)`
 
 Several keys for one task, all or nothing, with no server change. The server has no multi-key op, so this is client code:
