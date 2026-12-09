@@ -45,6 +45,8 @@ public sealed class Lease : IAsyncDisposable
 
     internal void Start() => _loop = Task.Run(LoopAsync);
     internal void MarkHeld() => _held = true;
+    /// <summary>True once the key was granted (a claim still waiting in line is not held).</summary>
+    internal bool IsHeld => _held;
 
     private async Task LoopAsync()
     {

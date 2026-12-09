@@ -14,15 +14,16 @@ public interface IDibsClient : IAsyncDisposable
 
     /// <summary>
     /// Hold every key, or none. Tries the keys in sorted order without waiting; on the first busy key it gives back the
-    /// ones it took and throws <see cref="DibsBusyAllException"/>, which names every blocked key and its owner. Keys this
-    /// client already holds are returned as they are and never released by the undo. Not atomic: others may see part of
-    /// the set for a moment, and if this process dies half way the taken keys lapse with their window. A set is never
-    /// queued (waiting for several keys can deadlock), so <c>Queue = true</c> throws. Duplicates count once; at most
-    /// <see cref="DibsClient.HoldAllMaxKeys"/> keys. The leases come back in sorted key order.
+    /// ones it took and throws <see cref="DibsBusyAllException"/>, which names every blocked key and its owner. The call
+    /// only ever gives back what it took itself: a key this client already holds, and a key the same actor already holds
+    /// through another client or process, are returned as they are and never released by the undo or by the callback form.
+    /// Not atomic: others may see part of the set for a moment, and if this process dies half way the taken keys lapse
+    /// with their window. A set is never queued (waiting for several keys can deadlock), so <c>Queue</c> is ignored.
+    /// Duplicates count once; at most <see cref="DibsClient.HoldAllMaxKeys"/> keys. The leases come back in sorted key order.
     /// </summary>
     Task<IReadOnlyList<Lease>> HoldAllAsync(IEnumerable<string> keys, HoldOptions? options = null, CancellationToken ct = default);
 
-    /// <summary>Callback form of <see cref="HoldAllAsync"/>: runs <paramref name="body"/> while holding every key, releases them in finally.</summary>
+    /// <summary>Callback form of <see cref="HoldAllAsync"/>: runs <paramref name="body"/> while holding every key, releases the ones this call took in finally.</summary>
     Task HoldAllAsync(IEnumerable<string> keys, HoldOptions options, Func<IReadOnlyList<Lease>, Task> body, CancellationToken ct = default);
 
     /// <summary>Read presence on a key. Dispose the result to leave.</summary>
@@ -306,6 +307,8 @@ public sealed class DibsClient : IDibsClient
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new DibsWaitTimeoutException(key); }
 
         if (claim.Result == "busy") throw new DibsBusyException(key, claim.Owner, claim.ExpiresInMs, claim.QueueDepth);
+        // the same actor already waits in line (rule 1): that claim is not ours to wait on or leave
+        if (claim.Result == "queued" && !o.Queue) throw new DibsBusyException(key, null, 0, claim.Position);
 
         var lease = new Lease(this, key, claim.Token, o.Window, o.IdempotencyKey ?? Guid.NewGuid().ToString("N"), o.OnQueued);
         _leases[claim.Token] = lease;
@@ -347,18 +350,49 @@ public sealed class DibsClient : IDibsClient
     /// <summary>The most keys one <see cref="HoldAllAsync(IEnumerable{string}, HoldOptions?, CancellationToken)"/> call takes.</summary>
     public const int HoldAllMaxKeys = 32;
 
-    public async Task<IReadOnlyList<Lease>> HoldAllAsync(IEnumerable<string> keys, HoldOptions? options = null, CancellationToken ct = default)
+    public async Task<IReadOnlyList<Lease>> HoldAllAsync(IEnumerable<string> keys, HoldOptions? options = null, CancellationToken ct = default) =>
+        (await HoldAllPartsAsync(keys, options, ct)).Leases;
+
+    private sealed record HeldSet(IReadOnlyList<Lease> Leases, List<Lease> Taken, List<Lease> Borrowed)
     {
-        var o = options ?? new HoldOptions { Queue = false };
-        if (o.Queue) throw new ArgumentException("HoldAllAsync does not queue; pass Queue = false", nameof(options));
+        /// <summary>Release what the call took; let go (without releasing) of what the same actor already held.</summary>
+        public async Task UndoAsync()
+        {
+            await GiveBackAsync(Taken);
+            foreach (var l in Borrowed)
+            {
+                try { await l.DetachAsync(); }
+                catch (Exception) { /* nothing to give back */ }
+            }
+        }
+    }
+
+    private async Task<HeldSet> HoldAllPartsAsync(IEnumerable<string> keys, HoldOptions? options, CancellationToken ct)
+    {
+        var o = (options ?? new HoldOptions()) with { Queue = false };
         var wanted = keys.Distinct(StringComparer.Ordinal).OrderBy(k => k, StringComparer.Ordinal).ToList();
         if (wanted.Count == 0) throw new ArgumentException("HoldAllAsync needs at least one key", nameof(keys));
         if (wanted.Count > HoldAllMaxKeys) throw new ArgumentException($"HoldAllAsync takes at most {HoldAllMaxKeys} keys", nameof(keys));
 
         var have = new Dictionary<string, Lease>(StringComparer.Ordinal);
-        foreach (var l in _leases.Values) if (!l.IsLost) have[l.Key] = l;
+        foreach (var l in _leases.Values) if (l.IsHeld && !l.IsLost) have[l.Key] = l;
+        var todo = wanted.Where(k => !have.ContainsKey(k)).ToList();
+        var who = (o.Actor ?? _opt.Actor).Id;
+        var already = new HashSet<string>(StringComparer.Ordinal);
+        if (todo.Count > 0)
+        {
+            var recs = await StatusManyAsync(todo, ct);
+            foreach (var k in todo)
+            {
+                if (recs.TryGetValue(k, out var rec) && rec.ValueKind == JsonValueKind.Object
+                    && rec.TryGetProperty("owner", out var owner) && owner.ValueKind == JsonValueKind.Object
+                    && owner.TryGetProperty("actor", out var a) && a.ValueKind == JsonValueKind.Object
+                    && a.TryGetProperty("id", out var id) && id.GetString() == who) already.Add(k);
+            }
+        }
         var got = new Dictionary<string, Lease>(StringComparer.Ordinal);
         var taken = new List<Lease>();
+        var borrowed = new List<Lease>();
         var blocked = new List<DibsBusyException>();
         try
         {
@@ -368,17 +402,17 @@ public sealed class DibsClient : IDibsClient
                 try
                 {
                     var lease = await HoldAsync(key, o, ct);
-                    taken.Add(lease);
+                    (already.Contains(key) ? borrowed : taken).Add(lease);
                     got[key] = lease;
                 }
                 catch (DibsBusyException busy) { blocked.Add(busy); break; }
             }
         }
-        catch { await GiveBackAsync(taken); throw; }
+        catch { await new HeldSet([], taken, borrowed).UndoAsync(); throw; }
 
         if (blocked.Count > 0)
         {
-            await GiveBackAsync(taken);
+            await new HeldSet([], taken, borrowed).UndoAsync();
             var rest = wanted.Where(k => string.CompareOrdinal(k, blocked[0].Key) > 0 && !have.ContainsKey(k)).ToList();
             if (rest.Count > 0)
             {
@@ -390,27 +424,27 @@ public sealed class DibsClient : IDibsClient
                     {
                         if (!recs.TryGetValue(k, out var rec) || rec.ValueKind != JsonValueKind.Object
                             || !rec.TryGetProperty("owner", out var owner) || owner.ValueKind != JsonValueKind.Object) continue;
-                        DibsActor? who = null;
+                        DibsActor? who2 = null;
                         if (owner.TryGetProperty("actor", out var a) && a.ValueKind == JsonValueKind.Object)
-                            who = new DibsActor(a.GetProperty("id").GetString() ?? "", a.GetProperty("kind").GetString() ?? "",
+                            who2 = new DibsActor(a.GetProperty("id").GetString() ?? "", a.GetProperty("kind").GetString() ?? "",
                                 a.TryGetProperty("principal", out var pr) ? pr.GetString() : null);
                         var left = owner.TryGetProperty("expires_at", out var ea) ? Math.Max(ea.GetInt64() - now, 0) : 0;
                         var depth = rec.TryGetProperty("queue", out var q) && q.ValueKind == JsonValueKind.Array ? q.GetArrayLength() : 0;
-                        blocked.Add(new DibsBusyException(k, who, left, depth));
+                        blocked.Add(new DibsBusyException(k, who2, left, depth));
                     }
                 }
                 catch (DibsException) { /* the first blocker is enough */ }
             }
             throw new DibsBusyAllException(blocked);
         }
-        return wanted.Select(k => got[k]).ToList();
+        return new HeldSet(wanted.Select(k => got[k]).ToList(), taken, borrowed);
     }
 
     public async Task HoldAllAsync(IEnumerable<string> keys, HoldOptions options, Func<IReadOnlyList<Lease>, Task> body, CancellationToken ct = default)
     {
-        var leases = await HoldAllAsync(keys, options, ct);
-        try { await body(leases); }
-        finally { await GiveBackAsync(leases); }
+        var set = await HoldAllPartsAsync(keys, options, ct);
+        try { await body(set.Leases); }
+        finally { await set.UndoAsync(); }
     }
 
     private static async Task GiveBackAsync(IReadOnlyList<Lease> leases)
@@ -418,7 +452,7 @@ public sealed class DibsClient : IDibsClient
         for (var i = leases.Count - 1; i >= 0; i--)
         {
             try { await leases[i].DisposeAsync(); }
-            catch (DibsException) { /* it lapses with its window */ }
+            catch (Exception) { /* it lapses with its window */ }
         }
     }
 

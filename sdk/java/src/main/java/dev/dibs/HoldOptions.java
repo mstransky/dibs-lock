@@ -18,6 +18,21 @@ public final class HoldOptions {
     BooleanSupplier cancelIf;
 
     public static HoldOptions defaults() { return new HoldOptions(); }
+
+    /** A copy that never queues (what {@link Dibs#holdAll} uses; the caller's object is left alone). */
+    HoldOptions noQueue() {
+        HoldOptions c = new HoldOptions();
+        c.queue = false;
+        c.window = window;
+        c.waitTimeout = waitTimeout;
+        c.actor = actor;
+        c.shortWork = shortWork;
+        c.urgency = urgency;
+        c.intent = intent;
+        c.onQueued = onQueued;
+        c.cancelIf = cancelIf;
+        return c;
+    }
     /** false: throw {@link DibsException.Busy} at once instead of waiting in line. */
     public HoldOptions queue(boolean v) { queue = v; return this; }
     /** How long a silent hold lasts; it is renewed every third of that while you work. Default 30 s. */

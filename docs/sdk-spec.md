@@ -49,13 +49,23 @@ Options: `window`, `class` (`short`/`long`), `intent` (field names),
 
 Several keys for one task, all or nothing, with no server change. The server has no multi-key op, so this is client code:
 
-1. Refuse `queue: true` (waiting for several keys can deadlock), an empty list, and more than 32 keys.
-2. Sort and de-duplicate the keys. Keys the client already holds (open, not lost) are reused and never undone.
-3. `acquire` each other key in sorted order with `wait: false` (the full `hold` steps, so each one is acked).
-4. On the first busy key: release what this call took, newest first (ignore errors, an unreleased key lapses with its
-   window), read the keys after it with `status_many`, and raise one `BusyAll` error that lists every blocked key with its
-   owner, rest of lease and queue depth (as `Busy` entries, in key order). On any other error give back and re-raise.
-5. Return the leases in sorted key order. `guardAll` (or a `body` form) releases them all in `finally`.
+1. Refuse an empty list and more than 32 keys. Ignore the `queue` option: a set is never queued (waiting for several keys
+   can deadlock), so every `acquire` below sends `wait: false`.
+2. Sort (by UTF-16 code unit, the same order in every SDK) and de-duplicate the keys. Keys the client already holds (granted,
+   not lost) are reused. A claim that still waits in line is not a hold.
+3. Read the other keys once with `status_many` and note those the same actor already owns (another client or process of the
+   same actor id; rule 1 gives back the existing token, so the call "takes" a hold it did not create). Call these *borrowed*.
+4. `acquire` each other key in sorted order with `wait: false` (the full `hold` steps, so each one is acked). A `queued`
+   answer to a `wait: false` acquire means the same actor already waits in line: raise `Busy`, and do not leave that claim.
+5. On the first busy key: release what this call *took*, newest first (ignore errors, an unreleased key lapses with its
+   window), `detach` the borrowed ones (stop this client's heartbeat, release nothing), read the keys after it with
+   `status_many`, and raise one `BusyAll` error that lists every blocked key with its owner, rest of lease and queue depth
+   (as `Busy` entries, in key order). On any other error undo the same way and re-raise.
+6. Return the leases in sorted key order. `guardAll` (or a `body` form) undoes the same way in `finally`: it releases what
+   this call took and never what the caller already held.
+
+The call only gives back what it created. Leases it returns are the caller's: closing one releases that key, also a borrowed
+one, so close only what you meant to give up.
 
 It is not atomic: others may see part of the set for a moment, and a client that dies half way leaves keys held until
 their window ends. Each key is its own lease, so one lost key does not end the others.

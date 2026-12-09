@@ -2758,6 +2758,39 @@ fn an_unanswered_request_lapses_and_the_gap_still_holds() {
 }
 
 #[test]
+fn a_request_lapses_on_time_even_when_the_last_tick_looked_far_ahead() {
+    let mut e = asking_engine();
+    let (_a, b) = two(&mut e);
+    e.apply(Command::Tick, 5); // a full scan: the next one is due at the owner's end, far away
+    ask(&mut e, b, None, 10);
+    assert!(open_request(&e, b).is_some());
+    let (_, ev) = e.apply(Command::Tick, 1_010);
+    assert!(open_request(&e, b).is_none());
+    assert!(ev.iter().any(|v| matches!(
+        v,
+        Event::QueueChanged { queue, .. } if queue[0].request.is_none()
+    )));
+}
+
+#[test]
+fn a_caller_that_passes_an_older_time_does_not_move_a_lease_back() {
+    let mut e = Engine::new(Config::default());
+    let t = token(&acquire(
+        &mut e,
+        "a",
+        ActorKind::Human,
+        WorkClass::Long,
+        10_000,
+        1_000,
+    ));
+    // The clock has seen 1_000; a renew stamped 400 is treated as 1_000, not as an earlier time.
+    match renew(&mut e, t, 400) {
+        Reply::Owner { expires_at, .. } => assert_eq!(expires_at, 11_000),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
 fn the_owner_can_decline_and_only_the_owner() {
     let mut e = asking_engine();
     let (a, b) = two(&mut e);

@@ -214,6 +214,15 @@ async function giveBack(leases: Lease[]): Promise<void> {
   for (const l of [...leases].reverse()) await l.release().catch(() => undefined);  // it lapses with its window
 }
 
+/** What one `holdAll` call holds: every lease, which of them it took itself, and which the same actor already held. */
+interface HeldSet { leases: Lease[]; taken: Lease[]; borrowed: Lease[] }
+
+/** Release what the call took; let go (without releasing) of what the same actor already held. */
+async function undo(s: { taken: Lease[]; borrowed: Lease[] }): Promise<void> {
+  await giveBack(s.taken);
+  for (const l of s.borrowed) l.detach();
+}
+
 export class Lease {
   /** Aborts when the hold ended or the connection stayed down for a whole window. Pass `lease.lost` to your write. */
   readonly lost = new AbortController();
@@ -227,6 +236,8 @@ export class Lease {
   private released = false;
 
   get isLost() { return this.lost.signal.aborted; }
+  /** @internal True once the key was granted and the heartbeat runs (a claim still waiting in line is not). */
+  get isGranted() { return this.timer !== undefined; }
   /** Say which version (and fields) you committed; sent with the release. */
   report(version: string | number, fields: string[] = []) { this.change = { version: String(version), fields }; }
 
@@ -513,11 +524,13 @@ export class Client {
 
   /**
    * Hold every key, or none. Tries the keys in sorted order without waiting; on the first busy key it gives back the
-   * ones it took and rejects with `DibsBusyAll`, which names every blocked key and its owner. Keys this client already
-   * holds are returned as they are and never released by the undo. Not atomic: others may see part of the set for a
-   * moment, and if this process dies half way the taken keys lapse with their window. A set is never queued (waiting
-   * for several keys can deadlock), so `queue: true` throws. Duplicates count once; at most `HOLD_ALL_MAX_KEYS` keys.
-   * The leases come back in sorted key order. Release each one, or pass a `body` to release them all afterwards.
+   * ones it took and rejects with `DibsBusyAll`, which names every blocked key and its owner. The call only ever gives
+   * back what it took itself: a key this client already holds, and a key the same actor already holds through another
+   * client or process, are returned as they are and never released by the undo or by the `body` form. Not atomic:
+   * others may see part of the set for a moment, and if this process dies half way the taken keys lapse with their
+   * window. A set is never queued (waiting for several keys can deadlock), so the `queue` option is ignored.
+   * Duplicates count once; at most `HOLD_ALL_MAX_KEYS` keys. The leases come back in sorted key order. Release each
+   * one, or pass a `body` to release the ones this call took afterwards.
    */
   holdAll(keys: string[], opts?: HoldOptions): Promise<Lease[]>;
   holdAll<T>(keys: string[], body: (leases: Lease[]) => Promise<T> | T): Promise<T>;
@@ -525,14 +538,27 @@ export class Client {
   async holdAll<T>(keys: string[], a?: HoldOptions | ((l: Lease[]) => Promise<T> | T), b?: (l: Lease[]) => Promise<T> | T): Promise<Lease[] | T> {
     const opts: HoldOptions = typeof a === "function" ? {} : a ?? {};
     const body = typeof a === "function" ? a : b;
-    if (opts.queue === true) throw new RangeError("holdAll does not queue");
+    const set = await this.holdAllParts(keys, opts);
+    if (!body) return set.leases;
+    try { return await body(set.leases); } finally { await undo(set); }
+  }
+
+  private async holdAllParts(keys: string[], opts: HoldOptions): Promise<HeldSet> {
     const wanted = [...new Set(keys)].sort();
     if (wanted.length === 0) throw new RangeError("holdAll needs at least one key");
     if (wanted.length > HOLD_ALL_MAX_KEYS) throw new RangeError(`holdAll takes at most ${HOLD_ALL_MAX_KEYS} keys`);
     const have = new Map<string, Lease>();
-    for (const l of this.leases.values()) if (!l.isLost) have.set(l.key, l);
+    for (const l of this.leases.values()) if (l.isGranted && !l.isLost) have.set(l.key, l);
+    const todo = wanted.filter((k) => !have.has(k));
+    const who = (opts.actor ?? this.actor).id;
+    const already = new Set<string>();
+    if (todo.length) {
+      const recs = await this.statusMany(todo);
+      for (const k of todo) if (recs[k]?.owner?.actor?.id === who) already.add(k);
+    }
     const got = new Map<string, Lease>();
     const taken: Lease[] = [];
+    const borrowed: Lease[] = [];
     const blocked: DibsBusy[] = [];
     try {
       for (const key of wanted) {
@@ -540,16 +566,16 @@ export class Client {
         if (mine) { got.set(key, mine); continue; }
         try {
           const lease = await this.acquire(key, { ...opts, queue: false });
-          taken.push(lease);
+          (already.has(key) ? borrowed : taken).push(lease);
           got.set(key, lease);
         } catch (e) {
           if (e instanceof DibsBusy) { blocked.push(e); break; }
           throw e;
         }
       }
-    } catch (e) { await giveBack(taken); throw e; }
+    } catch (e) { await undo({ taken, borrowed }); throw e; }
     if (blocked.length) {
-      await giveBack(taken);
+      await undo({ taken, borrowed });
       const rest = wanted.filter((k) => k > blocked[0].key && !have.has(k));
       if (rest.length) {
         try {
@@ -563,9 +589,7 @@ export class Client {
       }
       throw new DibsBusyAll(blocked);
     }
-    const leases = wanted.map((k) => got.get(k)!);
-    if (!body) return leases;
-    try { return await body(leases); } finally { await giveBack(leases); }
+    return { leases: wanted.map((k) => got.get(k)!), taken, borrowed };
   }
 
   private async acquire(key: string, o: HoldOptions): Promise<Lease> {
@@ -578,6 +602,7 @@ export class Client {
     if (o.intent?.length) req.intent = o.intent;
     const r = await this.send(req);
     if (r.result === "busy") throw new DibsBusy(key, actorOf(r.owner), r.expires_in_ms ?? 0, r.queue_depth ?? 0);
+    if (r.result === "queued" && o.queue === false) throw new DibsBusy(key, undefined, 0, r.position ?? 0);  // the same actor already waits in line (rule 1): that claim is not ours to wait on
     const lease = new Lease(this, key, r.token, windowMs);
     this.leases.set(r.token, lease);
     try {

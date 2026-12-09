@@ -230,12 +230,11 @@ public class ClientTests : IClassFixture<ServerFixture>
     }
 
     [Fact]
-    public async Task HoldAll_refuses_a_queue_an_empty_list_and_too_many_keys_and_the_body_form_releases_after_an_error()
+    public async Task HoldAll_refuses_an_empty_list_and_too_many_keys_and_the_body_form_releases_after_an_error()
     {
         var p = Key();
         await using var a = await NewClient("alice");
         await using var b = await NewClient("bob");
-        await Assert.ThrowsAsync<ArgumentException>(() => a.HoldAllAsync([p + "/1"], new HoldOptions { Queue = true }));
         await Assert.ThrowsAsync<ArgumentException>(() => a.HoldAllAsync([]));
         await Assert.ThrowsAsync<ArgumentException>(() =>
             a.HoldAllAsync(Enumerable.Range(0, DibsClient.HoldAllMaxKeys + 1).Select(i => p + "/many" + i)));
@@ -243,6 +242,74 @@ public class ClientTests : IClassFixture<ServerFixture>
             a.HoldAllAsync([p + "/1", p + "/2"], new HoldOptions { Queue = false }, _ => throw new InvalidOperationException("boom")));
         Assert.Equal(JsonValueKind.Null, (await b.StatusAsync(p + "/1")).ValueKind);
         Assert.Equal(JsonValueKind.Null, (await b.StatusAsync(p + "/2")).ValueKind);
+    }
+
+    [Fact]
+    public async Task HoldAll_ignores_the_queue_option_and_never_waits()
+    {
+        var p = Key();
+        await using var a = await NewClient("alice");
+        await using var b = await NewClient("bob");
+        await using var theirs = await b.HoldAsync(p + "/1");
+        await Assert.ThrowsAsync<DibsBusyAllException>(() => a.HoldAllAsync([p + "/1"], new HoldOptions { Queue = true }));
+        Assert.Equal(0, (await b.StatusAsync(p + "/1")).GetProperty("queue").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task HoldAll_leaves_a_hold_the_caller_already_had_and_one_the_same_actor_holds_elsewhere()
+    {
+        var p = Key();
+        await using var a = await NewClient("alice");
+        await using var a2 = await NewClient("alice");
+        await using var b = await NewClient("bob");
+        await using (var mine = await a.HoldAsync(p + "/f1"))
+        {
+            await a.HoldAllAsync([p + "/f1", p + "/f2"], new HoldOptions(), _ => Task.CompletedTask);
+            Assert.Equal("alice", (await b.StatusAsync(p + "/f1")).GetProperty("owner").GetProperty("actor").GetProperty("id").GetString());
+            Assert.False(mine.IsLost);
+            Assert.Equal(JsonValueKind.Null, (await b.StatusAsync(p + "/f2")).ValueKind);
+        }
+        await using var other = await a2.HoldAsync(p + "/g1");
+        var theirs = await b.HoldAsync(p + "/g3");
+        var e = await Assert.ThrowsAsync<DibsBusyAllException>(() => a.HoldAllAsync([p + "/g1", p + "/g2", p + "/g3"]));
+        Assert.Equal([p + "/g3"], e.Blocked.Select(x => x.Key).ToArray());
+        Assert.Equal("alice", (await b.StatusAsync(p + "/g1")).GetProperty("owner").GetProperty("actor").GetProperty("id").GetString());
+        Assert.False(other.IsLost);
+        Assert.Equal(JsonValueKind.Null, (await b.StatusAsync(p + "/g2")).ValueKind);
+        await theirs.DisposeAsync();
+        await a.HoldAllAsync([p + "/g1", p + "/g2"], new HoldOptions(), _ => Task.CompletedTask);
+        Assert.Equal("alice", (await b.StatusAsync(p + "/g1")).GetProperty("owner").GetProperty("actor").GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public async Task A_claim_still_waiting_in_line_is_not_a_hold_for_HoldAll()
+    {
+        var k = Key();
+        await using var a = await NewClient("alice");
+        await using var b = await NewClient("bob");
+        await using var theirs = await b.HoldAsync(k);
+        var waiting = Task.Run(async () =>
+        {
+            try { await using var _ = await a.HoldAsync(k, new HoldOptions { WaitTimeout = TimeSpan.FromSeconds(3) }); }
+            catch (DibsException) { }
+        });
+        for (var i = 0; i < 250 && (await b.StatusAsync(k)).GetProperty("queue").GetArrayLength() == 0; i++) await Task.Delay(20);
+        await Assert.ThrowsAsync<DibsBusyAllException>(() => a.HoldAllAsync([k]));
+        await theirs.DisposeAsync();
+        await waiting;
+    }
+
+    [Fact]
+    public async Task A_detached_lease_ends_with_its_window_when_nobody_renews()
+    {
+        var k = Key();
+        await using var a = await NewClient("alice");
+        await using var b = await NewClient("bob");
+        var lease = await a.HoldAsync(k, new HoldOptions { Window = TimeSpan.FromMilliseconds(900) });
+        var token = await lease.DetachAsync();
+        Assert.True(await a.RenewAsync(k, token) > 0);
+        await Task.Delay(1800); // two windows with no heartbeat: the lease's own timer must be stopped
+        Assert.Equal(JsonValueKind.Null, (await b.StatusAsync(k)).ValueKind);
     }
 
     [Fact]

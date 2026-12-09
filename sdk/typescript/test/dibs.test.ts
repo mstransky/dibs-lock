@@ -150,8 +150,11 @@ async function main() {
         assert.equal(token, lease.token);
         await lease.release();  // does nothing now
         assert.equal((await b.status("dt/1"))!.owner.actor.id, "alice");
+        const before = (await b.status("dt/1"))!.owner.expires_at;
+        await sleep(50);
         const end = await a.renew("dt/1", token);
-        assert.ok(end > Date.now() - 60_000, "renew returns the new end");
+        assert.ok(end > before, "renew moves the end");
+        assert.equal((await b.status("dt/1"))!.owner.expires_at, end);
         await a.release("dt/1", token);
         assert.equal(await b.status("dt/1"), null);
         await assert.rejects(a.renew("dt/1", token), (e: any) => e instanceof DibsProtocolError && (e.code === "unknown_token" || e.code === "not_owner"));
@@ -189,9 +192,43 @@ async function main() {
         assert.equal((await b.status("hc/1"))!.owner.actor.id, "alice");
         await mine.release();
       },
-      async "holdAll refuses a queue, an empty list and too many keys; the body form releases after an error"() {
+      async "holdAll ignores the queue option and never waits"() {
         const a = await c(as("alice")), b = await c(as("bob"));
-        await assert.rejects(a.holdAll(["hd/1"], { queue: true }), RangeError);
+        const theirs = await b.hold("he/1");
+        await assert.rejects(a.holdAll(["he/1"], { queue: true }), DibsBusyAll);
+        assert.deepEqual((await b.status("he/1"))!.queue, []);
+        await theirs.release();
+      },
+      async "holdAll leaves a hold the caller already had, and a hold of the same actor from another connection"() {
+        const a = await c(as("alice")), a2 = await c(as("alice")), b = await c(as("bob"));
+        const mine = await a.hold("hf/1");
+        await a.holdAll(["hf/1", "hf/2"], async () => {});
+        assert.equal((await b.status("hf/1"))!.owner.actor.id, "alice");
+        assert.equal(mine.isLost, false);
+        assert.equal(await b.status("hf/2"), null);
+        await mine.release();
+        const other = await a2.hold("hg/1");
+        const theirs = await b.hold("hg/3");
+        await assert.rejects(a.holdAll(["hg/1", "hg/2", "hg/3"]), (e: any) => e instanceof DibsBusyAll && e.blocked.length === 1);
+        assert.equal((await b.status("hg/1"))!.owner.actor.id, "alice");
+        assert.equal(other.isLost, false);
+        assert.equal(await b.status("hg/2"), null);
+        await theirs.release();
+        await a.holdAll(["hg/1", "hg/2"], async () => {});
+        assert.equal((await b.status("hg/1"))!.owner.actor.id, "alice");
+        await other.release();
+      },
+      async "a claim still waiting in line is not a hold for holdAll"() {
+        const a = await c(as("alice")), b = await c(as("bob"));
+        const theirs = await b.hold("hh/1");
+        const waiting = a.hold("hh/1", { waitTimeout: 3 }).then((l) => l.release(), () => undefined);
+        for (let i = 0; i < 250 && !((await b.status("hh/1"))!.queue ?? []).length; i++) await sleep(20);
+        await assert.rejects(a.holdAll(["hh/1"]), DibsBusyAll);
+        await theirs.release();
+        await waiting;
+      },
+      async "holdAll refuses an empty list and too many keys; the body form releases after an error"() {
+        const a = await c(as("alice")), b = await c(as("bob"));
         await assert.rejects(a.holdAll([]), RangeError);
         await assert.rejects(a.holdAll(Array.from({ length: HOLD_ALL_MAX_KEYS + 1 }, (_, i) => `hd/many${i}`)), RangeError);
         await assert.rejects(a.holdAll(["hd/1", "hd/2"], async () => { throw new Error("boom"); }), /boom/);

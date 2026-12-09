@@ -885,6 +885,7 @@ impl Engine {
             self.resume(gap);
         }
         self.clock = self.clock.max(now);
+        let now = self.clock; // time never goes backwards, whatever the caller passes (ADR 0002)
         let cmd_is_tick = matches!(cmd, Command::Tick);
         let sweep = cmd_is_tick && self.sweep_due(now);
         let reply = match cmd {
@@ -1619,6 +1620,8 @@ impl Engine {
             request,
         });
         ev.push(queue_event(&key, entries(rec, l, now, true), None));
+        // The request lapses by itself: the next tick has to look at it by then, not at the owner's end.
+        self.next_due = self.next_due.min(now.saturating_add(ttl));
         Reply::Ok
     }
 

@@ -32,6 +32,14 @@ public final class DibsTest {
         return rec == null ? null : (String) ((Map<String, Object>) ((Map<String, Object>) rec.get("owner")).get("actor")).get("id");
     }
 
+    static void waitFor(java.util.function.BooleanSupplier cond) {
+        long end = System.nanoTime() + 5_000_000_000L;
+        while (!cond.getAsBoolean()) {
+            if (System.nanoTime() > end) throw new AssertionError("timed out waiting");
+            try { Thread.sleep(20); } catch (InterruptedException e) { throw new RuntimeException(e); }
+        }
+    }
+
     static void test(String name, Runnable r) {
         try {
             r.run();
@@ -412,13 +420,52 @@ public final class DibsTest {
 
             test("holdAll refuses a queue, an empty list and too many keys; guardAll releases after an error", () -> {
                 Dibs a = as("a", "human"), b = as("b", "human");
-                try { a.holdAll(List.of("hd/1"), HoldOptions.defaults().queue(true)); check(false, "queue"); } catch (IllegalArgumentException expected) { }
                 try { a.holdAll(List.of()); check(false, "empty"); } catch (IllegalArgumentException expected) { }
                 List<String> many = new ArrayList<>();
                 for (int i = 0; i <= Dibs.HOLD_ALL_MAX_KEYS; i++) many.add("hd/many" + i);
                 try { a.holdAll(many); check(false, "too many"); } catch (IllegalArgumentException expected) { }
                 try { a.guardAll(List.of("hd/1", "hd/2"), () -> { throw new IllegalStateException("boom"); }); check(false, "boom"); } catch (IllegalStateException expected) { }
                 check(b.status("hd/1") == null && b.status("hd/2") == null, "guardAll released both");
+            });
+
+            test("holdAll ignores the queue option and never waits", () -> {
+                Dibs a = as("a", "human"), b = as("b", "human");
+                try (Lease theirs = b.hold("he/1")) {
+                    try { a.holdAll(List.of("he/1"), HoldOptions.defaults().queue(true)); check(false, "busy"); }
+                    catch (DibsException.BusyAll e) { check(e.blocked.size() == 1, e.getMessage()); }
+                    check(a.status("he/1") != null && ((List<?>) ((Map<?, ?>) a.status("he/1")).get("queue")).isEmpty(), "nothing queued");
+                }
+            });
+
+            test("guardAll leaves a hold the caller already had, and a hold of the same actor from another connection", () -> {
+                Dibs a = as("a", "human"), a2 = as("a", "human"), b = as("b", "human");
+                try (Lease mine = a.hold("hf/1")) {
+                    a.guardAll(List.of("hf/1", "hf/2"), () -> null);
+                    check("a".equals(ownerId(b, "hf/1")) && !mine.isLost(), "hf/1 stays held");
+                    check(b.status("hf/2") == null, "hf/2 was given back");
+                }
+                Lease other = a2.hold("hg/1");
+                try (Lease theirs = b.hold("hg/3")) {
+                    try { a.holdAll(List.of("hg/1", "hg/2", "hg/3")); check(false, "busy"); }
+                    catch (DibsException.BusyAll e) { check(e.blocked.size() == 1, e.getMessage()); }
+                    check("a".equals(ownerId(b, "hg/1")) && !other.isLost(), "the other connection's hold survives a failed holdAll");
+                    check(b.status("hg/2") == null, "hg/2 was given back");
+                }
+                a.guardAll(List.of("hg/1", "hg/2"), () -> null);
+                check("a".equals(ownerId(b, "hg/1")), "and a finished guardAll");
+                other.close();
+            });
+
+            test("a claim still waiting in line is not a hold for holdAll", () -> {
+                Dibs a = as("a", "human"), b = as("b", "human");
+                try (Lease theirs = b.hold("hh/1")) {
+                    Thread t = new Thread(() -> { try (Lease l = a.hold("hh/1", HoldOptions.defaults().waitTimeout(Duration.ofSeconds(3)))) { } catch (RuntimeException ignored) { } });
+                    t.start();
+                    waitFor(() -> { Map<String, Object> s = b.status("hh/1"); return s != null && !((List<?>) s.get("queue")).isEmpty(); });
+                    try { a.holdAll(List.of("hh/1")); check(false, "busy"); }
+                    catch (DibsException.BusyAll expected) { }
+                    try { t.join(); } catch (InterruptedException e) { throw new RuntimeException(e); }
+                }
             });
 
             test("a policy for a prefix changes how long a waiter takes to age", () -> {

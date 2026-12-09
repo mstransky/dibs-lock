@@ -7,7 +7,9 @@ to the protocol is listed here.
 
 - SDKs: `holdAll` / `guardAll` (Java), `hold_all` / `guard_all` (Python), `holdAll` (TypeScript) and `HoldAllAsync` (.NET) take
   up to 32 keys in sorted order without queueing, and give them all back if one is busy; the error names every blocker
-  (`BusyAll`). Client code only: no protocol or server change, not atomic (see `docs/sdk-spec.md`).
+  (`BusyAll`). Client code only: no protocol or server change, not atomic (see `docs/sdk-spec.md`). The call never releases
+  a key it did not take itself (one the caller, or the same actor on another connection, already held); the `queue` option is
+  ignored; a claim still waiting in line does not count as held.
 - SDKs: `lease.detach()` stops a lease's heartbeat and returns its token, and `renew(key, token)` is the heartbeat from a stored
   key and token (Java, Python, TypeScript, .NET). With it a restarted or load-balanced backend keeps a plain lease without
   `--data` or a reservation. Client code only. Docs: how readers, shared credentials and requests without a queue behave.

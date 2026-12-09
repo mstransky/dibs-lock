@@ -675,6 +675,8 @@ class Client:
         res = r.get("result")
         if res == "busy":
             raise DibsBusy(key, _actor(r.get("owner")), int(r.get("expires_in_ms", 0)), int(r.get("queue_depth", 0)))
+        if res == "queued" and not queue:  # the same actor already waits in line (rule 1): that claim is not ours to wait on
+            raise DibsBusy(key, None, 0, int(r.get("position", 0)))
         token = int(r["token"])
         lease = Lease(self, key, token, win, str(uuid.uuid4()))
         self._leases[token] = lease
@@ -704,21 +706,39 @@ class Client:
 
     def hold_all(self, keys: Iterable[str], **kw) -> "list[Lease]":
         """Hold every key, or none. Tries the keys in sorted order without waiting; on the first busy key it gives
-        back the ones it took and raises :class:`DibsBusyAll`, which names every blocked key and its owner. Keys this
-        client already holds are returned as they are and never released by the undo. Not atomic: others may see part
-        of the set for a moment, and if this process dies half way the taken keys lapse with their window. A set is
-        never queued (waiting for several keys can deadlock), so ``queue=True`` raises :class:`ValueError`.
-        Duplicates count once; at most :attr:`HOLD_ALL_MAX_KEYS` keys. The leases come back in sorted key order."""
-        if kw.pop("queue", False):
-            raise ValueError("hold_all does not queue")
-        wanted = sorted(set(keys))
+        back the ones it took and raises :class:`DibsBusyAll`, which names every blocked key and its owner. The call
+        only ever gives back what it took itself: a key this client already holds, and a key the same actor already
+        holds through another client or process, are returned as they are and never released by the undo or by
+        :meth:`guard_all`. Not atomic: others may see part of the set for a moment, and if this process dies half way
+        the taken keys lapse with their window. A set is never queued (waiting for several keys can deadlock), so a
+        ``queue`` argument is ignored. Duplicates count once; at most :attr:`HOLD_ALL_MAX_KEYS` keys. The leases come
+        back in sorted key order."""
+        return self._hold_all_parts(keys, kw)[0]
+
+    @staticmethod
+    def _order(key: str) -> bytes:
+        return key.encode("utf-16-be", "surrogatepass")  # the same order as the other SDKs (UTF-16 code units)
+
+    def _hold_all_parts(self, keys: Iterable[str], kw: dict) -> tuple:
+        kw = {k: v for k, v in kw.items() if k != "queue"}
+        wanted = sorted(set(keys), key=self._order)
         if not wanted:
             raise ValueError("hold_all needs at least one key")
         if len(wanted) > self.HOLD_ALL_MAX_KEYS:
             raise ValueError(f"hold_all takes at most {self.HOLD_ALL_MAX_KEYS} keys")
-        have = {lease.key: lease for lease in list(self._leases.values()) if not lease.lost.is_set()}
+        have = {lease.key: lease for lease in list(self._leases.values()) if lease._thread.is_alive() and not lease.lost.is_set()}
+        todo = [k for k in wanted if k not in have]
+        who = kw.get("actor")
+        who = Actor(who) if isinstance(who, str) else (who or self.actor)
+        already = set()
+        if todo:
+            for k, rec in self.status_many(todo).items():
+                owner = ((rec or {}).get("owner") or {}).get("actor") or {}
+                if owner.get("id") == who.id:
+                    already.add(k)
         got: dict = {}
         taken: list = []
+        borrowed: list = []
         blocked: list = []
         try:
             for key in wanted:
@@ -730,15 +750,16 @@ class Client:
                 except DibsBusy as busy:
                     blocked.append(busy)
                     break
-                taken.append(lease)
+                (borrowed if key in already else taken).append(lease)
                 got[key] = lease
         except BaseException:
-            _give_back(taken)
+            _undo(taken, borrowed)
             raise
         if not blocked:
-            return [got[k] for k in wanted]
-        _give_back(taken)
-        rest = [k for k in wanted if k > blocked[0].key and k not in have]
+            return [got[k] for k in wanted], taken, borrowed
+        _undo(taken, borrowed)
+        first = self._order(blocked[0].key)
+        rest = [k for k in wanted if self._order(k) > first and k not in have]
         if rest:
             try:
                 now = time.time() * 1000
@@ -746,19 +767,20 @@ class Client:
                     owner = (rec or {}).get("owner")
                     if owner:
                         blocked.append(DibsBusy(k, _actor(owner.get("actor")), max(int(owner.get("expires_at", 0) - now), 0), len(rec.get("queue") or [])))
-                blocked.sort(key=lambda x: x.key)
+                blocked.sort(key=lambda x: self._order(x.key))
             except DibsError:
                 pass  # the first blocker is enough
         raise DibsBusyAll(blocked)
 
     @contextmanager
     def guard_all(self, keys: Iterable[str], **kw):
-        """``with client.guard_all(keys) as leases:`` holds every key (see :meth:`hold_all`) and releases them all on exit."""
-        leases = self.hold_all(keys, **kw)
+        """``with client.guard_all(keys) as leases:`` holds every key (see :meth:`hold_all`) and, on exit, releases the
+        ones it took. A key this client or the same actor already held stays held."""
+        leases, taken, borrowed = self._hold_all_parts(keys, kw)
         try:
             yield leases
         finally:
-            _give_back(leases)
+            _undo(taken, borrowed)
 
     def _wait_turn(self, lease: Lease, timeout: Optional[float], cancel: Optional[threading.Event] = None) -> str:
         end = None if timeout is None else time.monotonic() + timeout
@@ -980,6 +1002,13 @@ def hold_all(keys: Iterable[str], **kw) -> "list[Lease]":
 
 def guard_all(keys: Iterable[str], **kw):
     return default_client().guard_all(keys, **kw)
+
+
+def _undo(taken: "list[Lease]", borrowed: "list[Lease]") -> None:
+    """Release what a hold_all call took; let go (without releasing) of what the same actor already held."""
+    _give_back(taken)
+    for lease in borrowed:
+        lease.detach()
 
 
 def _give_back(leases: "list[Lease]") -> None:

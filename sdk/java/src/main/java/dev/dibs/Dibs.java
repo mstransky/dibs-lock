@@ -128,6 +128,8 @@ public final class Dibs implements AutoCloseable {
         Map<String, Object> r = send(req);
         String res = (String) r.get("result");
         if ("busy".equals(res)) throw new DibsException.Busy(key, actorOf(r.get("owner")), num(r.get("expires_in_ms")), (int) num(r.get("queue_depth")));
+        if (!o.queue && "queued".equals(res)) // the same actor already waits in line (rule 1): that claim is not ours to wait on or leave
+            throw new DibsException.Busy(key, null, 0, (int) num(r.get("position")));
         long token = num(r.get("token"));
         Lease lease = new Lease(this, key, token, windowMs);
         leases.put(token, lease);
@@ -159,21 +161,58 @@ public final class Dibs implements AutoCloseable {
 
     /**
      * Holds every key, or none. Tries the keys in sorted order without waiting; on the first busy key it gives back the
-     * ones it took and throws {@link DibsException.BusyAll}, which names every blocked key and its owner. Keys this
-     * connection already holds are returned as they are and are never released by the undo. Not atomic: others may see
-     * part of the set for a moment, and if this process dies mid-way the taken keys lapse with their window. Dibs does
-     * not queue a set (a wait for several keys can deadlock); {@code queue(true)} is refused. Duplicates count once.
-     * The leases come back in sorted key order. Close each one (or use {@link #guardAll}) to release.
+     * ones it took and throws {@link DibsException.BusyAll}, which names every blocked key and its owner. The call
+     * only ever gives back what it took itself: a key this connection already holds, and a key the same actor already
+     * holds through another connection or process, are returned as they are and never released by the undo or by
+     * {@link #guardAll}. Not atomic: others may see part of the set for a moment, and if this process dies mid-way the
+     * taken keys lapse with their window. Dibs does not queue a set (a wait for several keys can deadlock), so the
+     * {@code queue} option is ignored. Duplicates count once. The leases come back in sorted key order. Close each one
+     * (or use {@link #guardAll}) to release.
      */
-    public List<Lease> holdAll(List<String> keys, HoldOptions o) {
-        if (o.queue) throw new IllegalArgumentException("holdAll does not queue: use queue(false)");
+    public List<Lease> holdAll(List<String> keys, HoldOptions o) { return holdAllParts(keys, o).leases; }
+
+    public List<Lease> holdAll(List<String> keys) { return holdAll(keys, HoldOptions.defaults()); }
+
+    /** Holds every key (see {@link #holdAll}), runs {@code body}, and releases the ones it took, even if it throws. */
+    public <T> T guardAll(List<String> keys, Supplier<T> body) {
+        HeldSet set = holdAllParts(keys, HoldOptions.defaults());
+        try {
+            return body.get();
+        } finally {
+            set.undo();
+        }
+    }
+
+    /** What one holdAll call holds: all the leases, and which of them it took itself (the rest were already held). */
+    private static final class HeldSet {
+        final List<Lease> leases;
+        final List<Lease> taken;
+        final List<Lease> borrowed;
+        HeldSet(List<Lease> leases, List<Lease> taken, List<Lease> borrowed) {
+            this.leases = leases;
+            this.taken = taken;
+            this.borrowed = borrowed;
+        }
+        /** Give back what the call took; let go (without releasing) of what the same actor already held. */
+        void undo() {
+            giveBack(taken);
+            for (Lease l : borrowed) l.detach();
+        }
+    }
+
+    private HeldSet holdAllParts(List<String> keys, HoldOptions options) {
+        HoldOptions o = options.noQueue();
         java.util.TreeSet<String> sorted = new java.util.TreeSet<>(keys);
         if (sorted.isEmpty()) throw new IllegalArgumentException("holdAll needs at least one key");
         if (sorted.size() > HOLD_ALL_MAX_KEYS) throw new IllegalArgumentException("holdAll takes at most " + HOLD_ALL_MAX_KEYS + " keys");
         Map<String, Lease> have = new java.util.HashMap<>();
-        for (Lease l : leases.values()) if (!l.isLost()) have.put(l.key(), l);
+        for (Lease l : leases.values()) if (l.isGranted() && !l.isLost()) have.put(l.key(), l);
+        List<String> todo = new java.util.ArrayList<>(sorted);
+        todo.removeAll(have.keySet());
+        java.util.Set<String> already = ownedBy((o.actor != null ? o.actor : actor).id, todo);
         Map<String, Lease> got = new java.util.TreeMap<>();
         List<Lease> taken = new java.util.ArrayList<>();
+        List<Lease> borrowed = new java.util.ArrayList<>();
         List<DibsException.Busy> blocked = new java.util.ArrayList<>();
         try {
             for (String key : sorted) {
@@ -181,7 +220,7 @@ public final class Dibs implements AutoCloseable {
                 if (mine != null) { got.put(key, mine); continue; }
                 try {
                     Lease l = hold(key, o);
-                    taken.add(l);
+                    (already.contains(key) ? borrowed : taken).add(l);
                     got.put(key, l);
                 } catch (DibsException.Busy b) {
                     blocked.add(b);
@@ -189,25 +228,28 @@ public final class Dibs implements AutoCloseable {
                 }
             }
         } catch (RuntimeException e) {
-            giveBack(taken);
+            new HeldSet(null, taken, borrowed).undo();
             throw e;
         }
-        if (blocked.isEmpty()) return new java.util.ArrayList<>(got.values());
-        giveBack(taken);
+        if (blocked.isEmpty()) return new HeldSet(new java.util.ArrayList<>(got.values()), taken, borrowed);
+        new HeldSet(null, taken, borrowed).undo();
         blocked.addAll(otherBlockers(sorted, blocked.get(0).key, have.keySet()));
         throw new DibsException.BusyAll(blocked);
     }
 
-    public List<Lease> holdAll(List<String> keys) { return holdAll(keys, HoldOptions.defaults().queue(false)); }
-
-    /** Holds every key (see {@link #holdAll}), runs {@code body}, and releases them all, even if it throws. */
-    public <T> T guardAll(List<String> keys, Supplier<T> body) {
-        List<Lease> leases = holdAll(keys);
-        try {
-            return body.get();
-        } finally {
-            giveBack(leases);
+    /** Which of {@code keys} the actor {@code id} holds right now (one read), so the undo never releases a hold it did not create. */
+    @SuppressWarnings("unchecked")
+    private java.util.Set<String> ownedBy(String id, List<String> keys) {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        if (keys.isEmpty()) return out;
+        Map<String, Object> recs = statusMany(keys);
+        for (String k : keys) {
+            Map<String, Object> rec = (Map<String, Object>) recs.get(k);
+            Map<String, Object> owner = rec == null ? null : (Map<String, Object>) rec.get("owner");
+            Object a = owner == null ? null : owner.get("actor");
+            if (a instanceof Map && id.equals(String.valueOf(((Map<String, Object>) a).get("id")))) out.add(k);
         }
+        return out;
     }
 
     private static void giveBack(List<Lease> leases) {

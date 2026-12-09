@@ -102,8 +102,6 @@ class Tests(Dibsd):
     def test_hold_all_refuses_a_queue_an_empty_list_and_too_many_keys_and_guard_all_releases_after_an_error(self):
         a, b = self.client("alice"), self.client("bob")
         with self.assertRaises(ValueError):
-            a.hold_all(["hd/1"], queue=True)
-        with self.assertRaises(ValueError):
             a.hold_all([])
         with self.assertRaises(ValueError):
             a.hold_all([f"hd/many{i}" for i in range(a.HOLD_ALL_MAX_KEYS + 1)])
@@ -111,6 +109,59 @@ class Tests(Dibsd):
             with a.guard_all(["hd/1", "hd/2"]):
                 raise RuntimeError("boom")
         self.assertEqual((b.status("hd/1"), b.status("hd/2")), (None, None))
+
+    def test_hold_all_ignores_the_queue_argument_and_never_waits(self):
+        a, b = self.client("alice"), self.client("bob")
+        with b.hold("he/1"):
+            with self.assertRaises(dibs.DibsBusyAll):
+                a.hold_all(["he/1"], queue=True)
+            self.assertEqual(b.status("he/1")["queue"], [])
+
+    def test_guard_all_leaves_a_hold_the_caller_already_had_or_the_same_actor_holds_elsewhere(self):
+        a, a2, b = self.client("alice"), self.client("alice"), self.client("bob")
+        with a.hold("hf/1") as mine:
+            with a.guard_all(["hf/1", "hf/2"]):
+                pass
+            self.assertEqual(b.status("hf/1")["owner"]["actor"]["id"], "alice")
+            self.assertFalse(mine.lost.is_set())
+            self.assertIsNone(b.status("hf/2"))
+        other = a2.hold("hg/1")
+        with b.hold("hg/3"):
+            with self.assertRaises(dibs.DibsBusyAll) as cm:
+                a.hold_all(["hg/1", "hg/2", "hg/3"])
+            self.assertEqual([x.key for x in cm.exception.blocked], ["hg/3"])
+            self.assertEqual(b.status("hg/1")["owner"]["actor"]["id"], "alice")
+            self.assertFalse(other.lost.is_set())
+            self.assertIsNone(b.status("hg/2"))
+        with a.guard_all(["hg/1", "hg/2"]):
+            pass
+        self.assertEqual(b.status("hg/1")["owner"]["actor"]["id"], "alice")
+        other.release()
+
+    def test_a_claim_still_waiting_in_line_is_not_a_hold_for_hold_all(self):
+        a, b = self.client("alice"), self.client("bob")
+        with b.hold("hh/1"):
+            t = threading.Thread(target=lambda: self._try_hold(a, "hh/1"))
+            t.start()
+            deadline = time.time() + 5
+            while not b.status("hh/1")["queue"] and time.time() < deadline:
+                time.sleep(0.02)
+            with self.assertRaises(dibs.DibsBusyAll):
+                a.hold_all(["hh/1"])
+        t.join()
+
+    @staticmethod
+    def _try_hold(client, key):
+        try:
+            with client.hold(key, wait_timeout=3):
+                pass
+        except dibs.DibsError:
+            pass
+
+    def test_hold_all_sorts_keys_by_utf16_units(self):
+        a = self.client("alice")
+        keys = ["hi/\U0001F600", "hi/\uffee", "hi/a"]
+        self.assertEqual([l.key for l in a.hold_all(keys)], ["hi/a", "hi/\U0001F600", "hi/\uffee"])
 
     def test_queue_is_fifo_and_waits(self):
         a, b, c = self.client("a"), self.client("b"), self.client("c")

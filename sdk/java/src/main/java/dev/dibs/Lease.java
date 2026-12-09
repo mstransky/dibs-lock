@@ -34,6 +34,8 @@ public final class Lease implements AutoCloseable {
     public long token() { return token; }
     public String idempotencyKey() { return idempotencyKey; }
     public boolean isLost() { return lost.isDone(); }
+    /** True once the key was granted and the heartbeat runs (a claim still waiting in line is not). */
+    boolean isGranted() { return beat != null; }
     public String lostReason() { return lostReason; }
     /** Completes when the hold ended or the connection stayed down for a whole window. */
     public CompletableFuture<Void> lost() { return lost; }
