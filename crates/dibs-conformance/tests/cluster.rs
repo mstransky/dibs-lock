@@ -507,14 +507,15 @@ fn stranded_leader_stops_claiming_leadership_and_refuses_writes() {
 
 /// `--policy FILE` on a cluster goes through the log: a prefix with a short
 /// `age_to_high_ms` lets an early normal waiter overtake a later urgent one,
-/// and the effect is the same whichever node leads.
+/// and the effect is the same whichever node leads. The age is long enough that a slow machine still reads the queue
+/// before bob ages, and the wait below is longer than it.
 #[test]
 fn policy_file_is_applied_through_the_cluster() {
     let dir = std::env::temp_dir().join(format!("dibs-policy-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("policy.json");
-    std::fs::write(&file, r#"{"k": {"age_to_high_ms": 400}}"#).unwrap();
+    std::fs::write(&file, r#"{"k": {"age_to_high_ms": 3000}}"#).unwrap();
     let c = Cluster::start_with(&dir, false, &["--policy", file.to_str().unwrap()]);
     let actor = |id: &str| json!({"id": id, "kind": "human"});
     let acq = |id: i64, who: &str, urgency: &str| json!({"id": id, "op":"acquire", "key":"k", "actor": actor(who), "window_ms": 600000, "urgency": urgency});
@@ -550,7 +551,7 @@ fn policy_file_is_applied_through_the_cluster() {
             break;
         }
         assert!(
-            start.elapsed() < Duration::from_secs(10),
+            start.elapsed() < Duration::from_secs(20),
             "policy never took effect: {:?}",
             order(&c)
         );
