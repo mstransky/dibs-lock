@@ -160,3 +160,23 @@ pub fn leader(nodes: &[Node], within: Duration) -> usize {
         std::thread::sleep(Duration::from_millis(100));
     }
 }
+
+/// Send a write to the node at `*lead`, and if it answers `not_leader` (a leader that lost its term on a busy machine)
+/// look for the new leader, remember it in `*lead` and send the write again. A `not_leader` answer means the request was
+/// refused and nothing was applied, so resending cannot do it twice. Any other answer, and a connection error (`None`),
+/// is returned as it is. It does not look for the leader before a send that works: that would open several extra
+/// connections per call, and a long loop of calls would run out of local ports.
+pub fn call_leader(nodes: &[Node], lead: &mut usize, req: Value) -> Option<Value> {
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        let reply = nodes[*lead].call(req.clone());
+        let refused = reply
+            .as_ref()
+            .is_some_and(|r| r["result"] == "error" && r["code"] == "not_leader");
+        if !refused || Instant::now() >= end {
+            return reply;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        *lead = leader(nodes, Duration::from_secs(30));
+    }
+}

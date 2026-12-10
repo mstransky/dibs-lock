@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{cluster, leader};
+use common::{call_leader, cluster, leader};
 use serde_json::json;
 use std::time::{Duration, Instant};
 
@@ -12,7 +12,7 @@ fn a_follower_that_fell_behind_the_purged_log_installs_a_snapshot() {
     for n in nodes.iter_mut() {
         n.start();
     }
-    let lead = leader(&nodes, Duration::from_secs(30));
+    let mut lead = leader(&nodes, Duration::from_secs(30));
     let behind = (lead + 1) % 3;
     nodes[behind].stop();
 
@@ -20,17 +20,27 @@ fn a_follower_that_fell_behind_the_purged_log_installs_a_snapshot() {
     let actor = json!({"id": "alice", "kind": "code"});
     for i in 0..300 {
         let key = format!("k{}", i % 10);
-        let a = nodes[lead]
-            .call(json!({"id":1,"op":"acquire","key":key,"actor":actor,"window_ms":60000}))
-            .expect("acquire");
+        let a = call_leader(
+            &nodes,
+            &mut lead,
+            json!({"id":1,"op":"acquire","key":key,"actor":actor,"window_ms":60000}),
+        )
+        .expect("acquire");
         assert_eq!(a["result"], "owner", "{a}");
-        let r = nodes[lead].call(json!({"id":2,"op":"release","key":key,"token":a["token"]}));
+        let r = call_leader(
+            &nodes,
+            &mut lead,
+            json!({"id":2,"op":"release","key":key,"token":a["token"]}),
+        );
         assert_eq!(r.unwrap()["result"], "ok");
     }
     // A last claim that must show up on the node that comes back.
-    let held = nodes[lead]
-        .call(json!({"id":3,"op":"acquire","key":"final","actor":actor,"window_ms":600000}))
-        .unwrap();
+    let held = call_leader(
+        &nodes,
+        &mut lead,
+        json!({"id":3,"op":"acquire","key":"final","actor":actor,"window_ms":600000}),
+    )
+    .unwrap();
     assert_eq!(held["result"], "owner", "{held}");
 
     assert_eq!(
@@ -86,7 +96,7 @@ fn a_snapshot_many_times_the_size_of_a_message_arrives_in_chunks() {
     for n in nodes.iter_mut() {
         n.start();
     }
-    let lead = leader(&nodes, Duration::from_secs(30));
+    let mut lead = leader(&nodes, Duration::from_secs(30));
     let behind = (lead + 1) % 3;
     nodes[behind].stop();
 
@@ -95,18 +105,28 @@ fn a_snapshot_many_times_the_size_of_a_message_arrives_in_chunks() {
     let mut last = json!(null);
     for i in 0..300 {
         let actor = json!({"id": format!("{i}-{pad}"), "kind": "code"});
-        last = nodes[lead]
-            .call(json!({"id":1,"op":"acquire","key":format!("k{i}"),"actor":actor,"window_ms":600000}))
-            .expect("acquire");
+        last = call_leader(
+            &nodes,
+            &mut lead,
+            json!({"id":1,"op":"acquire","key":format!("k{i}"),"actor":actor,"window_ms":600000}),
+        )
+        .expect("acquire");
         assert_eq!(last["result"], "owner", "{last}");
     }
     // The snapshot interval follows the state (twice 300 records), so churn past it for the log to be purged.
     let small = json!({"id": "bob", "kind": "code"});
     for _ in 0..500 {
-        let a = nodes[lead]
-            .call(json!({"id":1,"op":"acquire","key":"churn","actor":small,"window_ms":60000}))
-            .expect("acquire");
-        let r = nodes[lead].call(json!({"id":2,"op":"release","key":"churn","token":a["token"]}));
+        let a = call_leader(
+            &nodes,
+            &mut lead,
+            json!({"id":1,"op":"acquire","key":"churn","actor":small,"window_ms":60000}),
+        )
+        .expect("acquire");
+        let r = call_leader(
+            &nodes,
+            &mut lead,
+            json!({"id":2,"op":"release","key":"churn","token":a["token"]}),
+        );
         assert_eq!(r.unwrap()["result"], "ok");
     }
 
@@ -165,11 +185,10 @@ fn a_larger_state_is_snapshotted_less_often_than_the_count_alone_says() {
     for n in nodes.iter_mut() {
         n.start();
     }
-    let lead = leader(&nodes, Duration::from_secs(30));
+    let mut lead = leader(&nodes, Duration::from_secs(30));
     let actor = json!({"id": "alice", "kind": "code"});
     for i in 0..100 {
-        let a = nodes[lead]
-            .call(json!({"id":1,"op":"acquire","key":format!("held{i}"),"actor":actor,"window_ms":600000}))
+        let a = call_leader(&nodes, &mut lead, json!({"id":1,"op":"acquire","key":format!("held{i}"),"actor":actor,"window_ms":600000}))
             .expect("acquire");
         assert_eq!(a["result"], "owner", "{a}");
     }
@@ -177,10 +196,17 @@ fn a_larger_state_is_snapshotted_less_often_than_the_count_alone_says() {
     std::thread::sleep(Duration::from_millis(600));
     assert_eq!(nodes[lead].metric("dibs_raft_snapshot_index"), Some(0));
     for _ in 0..150 {
-        let a = nodes[lead]
-            .call(json!({"id":1,"op":"acquire","key":"hot","actor":actor,"window_ms":60000}))
-            .expect("acquire");
-        let r = nodes[lead].call(json!({"id":2,"op":"release","key":"hot","token":a["token"]}));
+        let a = call_leader(
+            &nodes,
+            &mut lead,
+            json!({"id":1,"op":"acquire","key":"hot","actor":actor,"window_ms":60000}),
+        )
+        .expect("acquire");
+        let r = call_leader(
+            &nodes,
+            &mut lead,
+            json!({"id":2,"op":"release","key":"hot","token":a["token"]}),
+        );
         assert_eq!(r.unwrap()["result"], "ok");
     }
     let end = Instant::now() + Duration::from_secs(15);
