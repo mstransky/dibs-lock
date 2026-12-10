@@ -106,6 +106,27 @@ impl Cluster {
         )
     }
 
+    /// A write that lands on whoever leads `among` now. A node that has just won an election can lose the role again
+    /// (a second candidate in the same round), and then it refuses the write with nothing applied; look for the leader
+    /// again and send it once more, the way a client does. Acquiring a free key again as the same actor is idempotent.
+    async fn write_to_leader(
+        &self,
+        among: &[NodeId],
+        key: &str,
+        who: &str,
+        within: Duration,
+    ) -> bool {
+        let end = Instant::now() + within;
+        while Instant::now() < end {
+            let lead = self.leader(among, within).await;
+            if self.write(lead, key, who, Duration::from_secs(5)).await {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        false
+    }
+
     async fn owner(&self, id: NodeId, key: &str) -> Option<(String, u64)> {
         let key = key.to_string();
         self.nodes[&id]
@@ -172,7 +193,10 @@ async fn a_leader_cut_off_in_a_minority_cannot_commit_and_the_majority_carries_o
     let rest = others(old);
     let new = c.leader(&rest, Duration::from_secs(15)).await;
     assert_ne!(new, old);
-    assert!(c.write(new, "won", "bob", Duration::from_secs(5)).await);
+    assert!(
+        c.write_to_leader(&rest, "won", "bob", Duration::from_secs(15))
+            .await
+    );
 
     c.converge().await;
     for id in ALL {
@@ -264,8 +288,10 @@ async fn a_leader_that_can_hear_but_not_speak_gives_way() {
         c.faults.cut(old, to);
     }
     // Nobody hears it: the others elect a leader; the old one cannot commit in the meantime.
-    let new = c.leader(&others(old), Duration::from_secs(15)).await;
-    assert!(c.write(new, "after", "bob", Duration::from_secs(5)).await);
+    assert!(
+        c.write_to_leader(&others(old), "after", "bob", Duration::from_secs(15))
+            .await
+    );
     assert!(!c.write(old, "lost", "alice", Duration::from_secs(3)).await);
     c.converge().await;
     assert_eq!(
