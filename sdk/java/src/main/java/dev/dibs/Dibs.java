@@ -819,13 +819,20 @@ public final class Dibs implements AutoCloseable {
                 id = ++ids;
                 req.put("id", id);
                 pending.put(id, f);
+                // The reader sets `dead` before it fails what is pending, so a request added after that sees it here.
+                if (dead) {
+                    pending.remove(id);
+                    throw new DibsException.Unavailable(closedWhy());
+                }
                 try {
                     out.write((Json.write(req) + "\n").getBytes(StandardCharsets.UTF_8));
                     out.flush();
                 } catch (IOException e) {
                     pending.remove(id);
                     close();
-                    throw new DibsException.Unavailable("dibs connection lost: " + e.getMessage(), e);
+                    // A full server says so and closes, and the reader closes this socket after that line: a write that
+                    // loses the race is the refusal, not a lost connection.
+                    throw new DibsException.Unavailable(refused ? closedWhy() : "dibs connection lost: " + e.getMessage(), e);
                 }
             }
             Map<String, Object> reply;

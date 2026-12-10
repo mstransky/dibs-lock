@@ -16,6 +16,11 @@ to the protocol is listed here.
 - Fixed (engine): a request for turn now lapses at its own time even when the last tick looked far ahead (`next_due` is
   lowered to the request's expiry); and a caller that passes an older time can no longer move a lease's end back, because
   `apply` uses the clamped clock for the command (ADR 0002). Two regression tests; no protocol change.
+- Fixed (server): a client turned away at `--max-connections` that had already sent a request could get a reset instead of
+  the `too_many_connections` line (the close came with its bytes unread). The server now reads for up to 200 ms, or until
+  the client closes, before it drops the socket. Java SDK: a request that loses that race reports the connection limit,
+  not "connection lost", and a request added as the reader ends fails at once instead of waiting 10 s. Tests in
+  `limits.rs` and `DibsTest`. No protocol change.
 - SDKs: `hold` with the queue off (`queue: false`) now throws busy when the same actor already waits in line for that key
   (rule 1 answers `queued`); before, it went on to wait. This is what lets `holdAll` stay non-waiting. All four SDKs.
 

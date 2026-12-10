@@ -630,6 +630,24 @@ public final class DibsTest {
                 } finally { p6.destroyForcibly(); }
             });
 
+            // The server writes `too_many_connections` and closes at once; the client's reader thread then closes its socket
+            // while the caller may be about to send. Each new client must still be told it is the connection limit.
+            test("a full server's refusal is reported as the connection limit, not as a lost connection", () -> {
+                String ep7 = "127.0.0.1:" + (port + 7);
+                Process p7 = serve(exe, ep7, "--max-connections", "1");
+                try {
+                    Dibs first = connectRetry(ep7, Security.none());
+                    first.status("c/1");
+                    for (int i = 0; i < 60; i++) {
+                        Dibs b = Dibs.connect(new String[] {ep7}, new Actor("b" + i, "code"), Duration.ofSeconds(30), Duration.ofMillis(500));
+                        try { b.status("c/1"); check(false, "the second connection should be refused"); }
+                        catch (DibsException.Unavailable e) { check(e.getMessage().contains("connection limit"), "try " + i + ": " + e.getMessage()); }
+                        b.close();
+                    }
+                    first.close();
+                } finally { p7.destroyForcibly(); }
+            });
+
             test("unavailable fails closed", () -> {
                 try {
                     Dibs.connect(new String[] {"127.0.0.1:1"}, new Actor("x", "code"), Duration.ofSeconds(30), Duration.ofMillis(300));

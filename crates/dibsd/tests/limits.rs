@@ -496,6 +496,28 @@ fn connections_over_the_cap_are_told_and_closed_and_a_freed_place_is_reusable() 
     assert!(now_in, "the place b held was never freed");
 }
 
+/// A client that sends its first request at once, before the server has turned it away, still reads the reason. Closing a
+/// socket with the client's bytes unread makes the OS send a reset, which can throw away the line just written.
+#[test]
+fn a_client_that_sends_at_once_still_reads_why_it_was_turned_away() {
+    let s = start(&["--max-connections", "1"]);
+    let mut first = Client::new(&s);
+    assert_eq!(first.call(json!({"id": 1, "op": "ping"}))["result"], "ok");
+    for i in 0..100 {
+        let mut w = TcpStream::connect(&s.addr).unwrap();
+        w.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        writeln!(w, "{}", json!({"id": 1, "op": "ping"})).unwrap();
+        let mut line = String::new();
+        let got = BufReader::new(&w).read_line(&mut line);
+        assert!(
+            matches!(got, Ok(n) if n > 0),
+            "try {i}: no refusal line: {got:?}"
+        );
+        let v: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(code(&v), "too_many_connections", "try {i}: {v}");
+    }
+}
+
 #[test]
 fn one_address_cannot_take_more_than_its_share() {
     let s = start(&["--max-connections-per-ip", "2"]);

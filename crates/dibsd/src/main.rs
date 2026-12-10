@@ -1838,6 +1838,15 @@ async fn refuse(mut stream: tokio::net::TcpStream, why: guard::Refused, limits: 
         .await;
     }
     let _ = stream.shutdown().await;
+    // Read what the client already sent, for a moment, before the socket is dropped: closing with unread bytes makes the OS
+    // send a reset, and a reset can throw away the line above before the client has read it. It ends at once when the
+    // client closes (the SDKs do, after the line), and it never waits more than 200 ms, so a flood holds no place for long.
+    use tokio::io::AsyncReadExt;
+    let mut sink = [0u8; 1024];
+    let _ = tokio::time::timeout(Duration::from_millis(200), async {
+        while matches!(stream.read(&mut sink).await, Ok(n) if n > 0) {}
+    })
+    .await;
 }
 
 /// Listens like `TcpListener::bind`, but with a queue of 4096 waiting connections (tokio's is 1024), so a burst of a
