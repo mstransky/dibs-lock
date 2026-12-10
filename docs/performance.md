@@ -334,6 +334,28 @@ eight spinning sender threads share the machine with the server; read the p50. C
 40,000 a second on this laptop (40,000-80,000 requests a second in a durable-free dev server). A figure for the real
 servers needs the generator on a separate host, as in the rounds above.
 
+## 0.5.0 review fixes, A/B on x86 (Hetzner ccx13, 2026-12-10)
+
+One Hetzner ccx13 (2 dedicated vCPU AMD EPYC-Milan, 7.7 GB, Ubuntu 24.04, x86_64), one `dibsd --dev` per run on loopback,
+release builds, three rounds alternating the base (`54a30f2`, before the engine fixes) and the new commit (`a3c679e`).
+`dibs-bench target/release/dibsd --clients 1,20 --secs 2` and `dibs-bench --core 1000,100000`. The change under test:
+a request for turn lapses at its own time (`next_due` is lowered) and `apply` uses the clamped clock. Mean of three rounds:
+
+| scenario | base ops/s | new ops/s | change | p50 base, new (us) |
+|---|---:|---:|---:|---:|
+| ping, 1 client | 26,291 | 26,246 | -0.2% | 36, 36 |
+| ping, 20 clients | 74,932 | 76,819 | +2.5% | 242, 243 |
+| many-keys acquire, 1 client | 11,689 | 11,602 | -0.7% | 41, 41 |
+| many-keys acquire, 20 clients | 30,903 | 30,456 | -1.4% | 314, 318 |
+| hot-key acquire, 1 client | 11,604 | 11,831 | +2.0% | 41, 41 |
+| hot-key acquire, 20 clients | 1,193 | 1,192 | 0.0% | 527, 514 |
+
+The engine alone, 100,000 held keys: tick plus expire 176 ms on the base and 178 ms on the new commit (+0.8%), serialize
+about 75 ms on both, snapshot 32.2 MB on both. The largest change is -1.4% in ops/s and +1.4% in p50, inside the base's own
+spread between rounds (many-keys, 20 clients: 29,781 to 31,564 ops/s). The same A/B on the Windows laptop agrees. One new
+run showed a hot-key grant-wait p99 of 30 ms against about 17 ms in the other five; it did not repeat. These are
+x86 numbers from one box; the arm64 tables above are another machine and are not comparable.
+
 ## Not measured yet
 
 Open-loop load at tens of thousands of requests per second on separate servers (the tool exists, see above; only a
