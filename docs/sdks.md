@@ -169,10 +169,10 @@ It finds `dibsd` in `$DIBSD`, inside the package, in a Dibs checkout's `target/d
 ## 9. Spring Boot in two lines
 
 ```xml
-<dependency><groupId>io.gitlab.mstransky</groupId><artifactId>dibs-spring-boot-starter</artifactId><version>0.4.0</version></dependency>
+<dependency><groupId>io.gitlab.mstransky</groupId><artifactId>dibs-spring-boot-starter</artifactId><version>0.5.0</version></dependency>
 ```
 
-0.4.0 of the Java packages is in the GitLab Package Registry (Maven Central has 0.2.0 only). Add the repository, no login needed:
+0.5.0 of the Java packages is in the GitLab Package Registry (Maven Central has 0.2.0 only). Add the repository, no login needed:
 
 ```xml
 <repository>

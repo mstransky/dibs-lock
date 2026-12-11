@@ -45,7 +45,7 @@ check.
    first issues note, the settings, mirror and launch text ([going-public.md](going-public.md)), comparison pages
    ([compare.md](compare.md)), [for-agents.md](for-agents.md), an examples index and a two-agent demo.
 7. **Registries:** the names are final (`dibs-lock` everywhere, [ADR 0005](decisions/0005-naming-and-registry-ids.md);
-   registered) and published: 0.4.0 on PyPI, npm and NuGet (by Trusted Publishing from CI: `publish-pypi-org`, `publish-npm-org`,
+   registered) and published: 0.5.0 on PyPI, npm and NuGet (by Trusted Publishing from CI: `publish-pypi-org`, `publish-npm-org`,
    `publish-nuget-org`) and in the GitLab Package Registry for Java (`publish-maven`, readable without a login). Maven Central has
    0.2.0 only: Sonatype reported the monthly release limit reached, with a grace period to 2027-01-03; what is blocked after
    that, and whether one multi-module deployment counts as one release, is not known.
@@ -339,7 +339,7 @@ searching each SDK's source, so a "?" means the search found nothing and I did n
   child together). `mvn package` works: the client, `spring`, `junit` and `jpa` are four separate poms (Java 11). A
   child added on its own (sequence or `IDENTITY` ids) raises the root too. The Spring Data JPA sample is
   `examples/notes-api-spring`; `@Held` and the Boot starters are in `sdk/java/spring`, `starter` and `starter-test`.
-- [x] **Publishing**: 0.4.0 is on PyPI, npm and NuGet (Trusted Publishing from CI) and in the GitLab Package Registry for Java; see the Registries item above.
+- [x] **Publishing**: 0.5.0 is on PyPI, npm and NuGet (Trusted Publishing from CI) and in the GitLab Package Registry for Java; see the Registries item above.
 - [x] **Examples**: the sidecar example (`examples/notes-sidecar-react-ts`) now has Python
   (`examples/notes-sidecar-python`, standard library) and Java (`examples/notes-sidecar-java`, JDK HTTP server)
   servers with the same API, each with a test that runs it against a real `dibsd` (and in the CI SDK jobs). The
@@ -694,7 +694,7 @@ All of these change what the replicated state machine does, so each needs the Ra
 
 ## Before going public
 
-1. Done for 0.4.0: the tag pipeline and the publish jobs ran. Still to see: the `release-assets` and `release` jobs on the next tag.
+1. Done for 0.4.0 and 0.5.0: the tag pipelines and the publish jobs ran, and the `release-assets` and `release` jobs made the 0.5.0 release page.
 2. Ask for the external security review and the days-long chaos run; record the result or the accepted risks.
 3. Review the docs against what really works: every command in the quick start and README, on a clean machine.
 4. Final registry names: done, `dibs-lock` ([ADR 0005](decisions/0005-naming-and-registry-ids.md)); register them.

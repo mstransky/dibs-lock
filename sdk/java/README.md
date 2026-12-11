@@ -10,9 +10,9 @@ Dibs dibs = Dibs.connect("127.0.0.1:7878");     // or Dibs.connect() with $DIBS_
 
 ## Install
 
-Maven: `io.gitlab.mstransky:dibs-client:0.4.0` (the plain client). Gradle: `implementation("io.gitlab.mstransky:dibs-client:0.4.0")`. Spring Boot users take the starter below.
+Maven: `io.gitlab.mstransky:dibs-client:0.5.0` (the plain client). Gradle: `implementation("io.gitlab.mstransky:dibs-client:0.5.0")`. Spring Boot users take the starter below.
 
-0.4.0 is in the GitLab Package Registry, which anyone can read without a login; add it as a repository:
+0.5.0 is in the GitLab Package Registry, which anyone can read without a login; add it as a repository:
 
 ```xml
 <repository>
