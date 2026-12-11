@@ -370,7 +370,7 @@ release:
     assets:
       links:
         - name: Binaries and checksums (Linux x86_64 and aarch64, static), package "dibs"
-          url: https://gitlab.com/mstransky/dibs-lock/-/packages
+          url: https://gitlab.com/mstransky/dibs-lock/-/packages?type=generic
           link_type: package
         - name: Container image (amd64 and arm64)
           url: https://gitlab.com/mstransky/dibs-lock/container_registry
@@ -384,8 +384,9 @@ release:
         - name: dibs-lock on NuGet
           url: https://www.nuget.org/packages/dibs-lock
           link_type: package
+        # a release rejects two links with the same URL, so each package type gets its own filtered list
         - name: Java modules (GitLab Package Registry, no login needed)
-          url: https://gitlab.com/mstransky/dibs-lock/-/packages
+          url: https://gitlab.com/mstransky/dibs-lock/-/packages?type=maven
           link_type: package
 
 # Publishing to this project's GitLab Package Registry. Manual, on tags, with the job token: a person starts each one
