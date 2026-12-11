@@ -960,6 +960,20 @@ impl Hub {
                 return json!({"id": id, "result": "error", "code": "bad_request",
                     "message": format!("acquire_many needs 1 to {} keys, got {n}", dibs_core::MAX_MANY_KEYS)});
             }
+            let fresh = req
+                .get("keys")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter(|k| !self.subs.get(*k).is_some_and(|s| s.contains(&conn)))
+                .count();
+            if self.sub_count.get(&conn).copied().unwrap_or(0) + fresh
+                > self.limits.max_subscriptions
+            {
+                return json!({"id": id, "result": "error", "code": "too_many_subscriptions",
+                    "message": format!("this connection follows {} keys", self.limits.max_subscriptions)});
+            }
         }
         if matches!(op, "watch" | "acquire" | "observe") {
             if let Some(k) = &key {

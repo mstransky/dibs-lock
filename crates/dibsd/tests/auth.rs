@@ -324,3 +324,23 @@ fn a_token_works_only_for_the_actor_it_was_issued_to() {
         "ok"
     );
 }
+
+#[test]
+fn acquire_many_is_refused_whole_and_names_the_forbidden_key() {
+    let s = start("many-prefix");
+    let mut alice = Client::new(&s);
+    alice.auth("alice-secret-0123456789");
+    let r = alice.call(
+        json!({"op": "acquire_many", "keys": ["doc/1", "secret/1", "doc/2"],
+        "actor": {"id": "alice", "kind": "human"}, "window_ms": 60_000}),
+    );
+    assert_eq!(code(&r), "forbidden", "{r}");
+    assert!(r["message"].as_str().unwrap().contains("secret/1"), "{r}");
+    // The allowed keys were not taken either.
+    for k in ["doc/1", "doc/2"] {
+        assert_eq!(
+            alice.call(json!({"op": "status", "key": k}))["record"]["owner"],
+            Value::Null
+        );
+    }
+}

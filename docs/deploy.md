@@ -157,6 +157,20 @@ The client address is the one in `--peers`, so `--listen` is not needed. Add `--
 for clients, and `--peer-secret-file` or `--peer-tls-*` between nodes ([security.md](security.md)). Under systemd or a
 container runtime, repeat the same flags in the unit or `command:`.
 
+### Upgrading a cluster
+
+Upgrade one node at a time (stop, replace the binary, start, wait until it has caught up), the follower nodes first and
+the leader last. A release that adds a command to the replicated log never turns it on by itself; the changelog names the
+flag. The rule for such a command:
+
+1. Upgrade every node to the release. The command stays off (`bad_request`), so no entry the old binary cannot read is
+   ever written.
+2. Only when every node runs the new binary, restart each node with the flag (for `acquire_many`: `--enable-acquire-many`).
+3. To go back, stop using the command, then keep the cluster running until Raft has taken a snapshot past its last entry
+   and purged the log before it (the snapshot holds only ordinary claims, which an old binary reads). Until then the entry
+   is still in the log, and an old binary treats a line it cannot parse as a torn tail (it drops it) or refuses to start,
+   so do not downgrade a node while one is in its log. Then downgrade node by node.
+
 A node whose disk fails (full, read-only, fsync error) does not stay up half
 working: it writes a message to stderr and exits with code 2, and the other
 nodes elect a leader and go on. Run it under a supervisor (systemd

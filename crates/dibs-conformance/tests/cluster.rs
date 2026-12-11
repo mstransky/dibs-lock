@@ -560,6 +560,39 @@ fn policy_file_is_applied_through_the_cluster() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `acquire_many` goes through the Raft log: every node applies the one entry, so the set survives losing a node.
+#[test]
+fn acquire_many_is_one_log_entry_every_node_applies() {
+    let dir = std::env::temp_dir().join(format!("dibs-many-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut c = Cluster::start_with(&dir, false, &["--enable-acquire-many"]);
+    let actor = |id: &str| json!({"id": id, "kind": "human"});
+    let many = |id: i64, who: &str, keys: Value| json!({"id": id, "op":"acquire_many", "keys": keys, "actor": actor(who), "window_ms": 600000});
+    let (leader, r) = c.write(
+        many(1, "alice", json!(["k/b", "k/a"])),
+        Duration::from_secs(20),
+    );
+    assert_eq!(r["result"], "owners", "{r}");
+    assert_eq!(r["owners"][0]["key"], "k/a");
+    let (_, r) = c.write(
+        many(2, "bob", json!(["k/c", "k/b"])),
+        Duration::from_secs(5),
+    );
+    assert_eq!(r["result"], "busy_many", "{r}");
+    assert_eq!(r["blockers"][0]["key"], "k/b");
+    // Lose the node that took the write: the other two hold the same state.
+    c.members[leader] = None;
+    let (_, st) = c.write(
+        json!({"id":3,"op":"status_many","keys":["k/a","k/b","k/c"],"consistent":true}),
+        Duration::from_secs(20),
+    );
+    let recs = &st["records"];
+    assert_eq!(recs["k/a"]["owner"]["actor"]["id"], "alice", "{st}");
+    assert_eq!(recs["k/b"]["owner"]["actor"]["id"], "alice", "{st}");
+    assert!(recs["k/c"].is_null(), "a blocked set left a trace: {st}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Every node writes the audit line for what it applies, with its node id and
 /// the leader-stamped time, so the three logs agree on who was granted what.
 #[test]

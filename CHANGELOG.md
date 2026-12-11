@@ -8,6 +8,9 @@ to the protocol is listed here.
 - Protocol: new op `acquire_many` takes up to 32 keys in one replicated step, all or nothing, never queueing (ADR 0014).
   Reply `owners` or `busy_many` (every blocker). It is off until each node starts with `--enable-acquire-many`, because an
   older node cannot read its log entry. Not in the SDKs yet; `holdAll` is unchanged and works without it.
+  **Upgrading a cluster:** first put every node on this release (the op answers `bad_request`, nothing new is written to
+  the log), then restart each node with `--enable-acquire-many`. Before moving back to 0.5 or older, stop using the op and
+  wait for a snapshot past its last entry. See "Upgrading a cluster" in `docs/deploy.md`.
 
 ## 0.5.0 (2026-12-11)
 

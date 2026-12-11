@@ -130,3 +130,16 @@ fn acquire_many_refuses_an_empty_or_oversized_set() {
     let r = c.many("a", &refs);
     assert_eq!(r["code"], "bad_request", "{r}");
 }
+
+#[test]
+fn acquire_many_counts_against_the_subscription_limit() {
+    let s = start(&["--enable-acquire-many", "--max-subscriptions", "3"]);
+    let mut c = Client::new(&s);
+    let r = c.many("a", &["k/a", "k/b", "k/c", "k/d"]);
+    assert_eq!(r["code"], "too_many_subscriptions", "{r}");
+    let st = c.call(json!({"op": "status", "key": "k/a"}));
+    assert!(st["record"].is_null());
+    assert_eq!(c.many("a", &["k/a", "k/b", "k/c"])["result"], "owners");
+    // Keys already followed are free.
+    assert_eq!(c.many("a", &["k/a", "k/b"])["result"], "owners");
+}
