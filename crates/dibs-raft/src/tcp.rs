@@ -89,11 +89,18 @@ async fn read_capped<R: AsyncBufRead + Unpin>(
         .map_err(|_| std::io::ErrorKind::InvalidData.into())
 }
 
+/// The optional log commands this build can apply. A leader proposes one only when every other member lists it, so an
+/// older node never receives an entry it cannot read (ADR 0014).
+pub const FEATURES: &[&str] = &["acquire_many"];
+
 #[derive(Serialize, Deserialize)]
 enum Rpc {
     Append(AppendEntriesRequest<TypeConfig>),
     Vote(VoteRequest<TypeConfig>),
     PreVote(VoteRequest<TypeConfig>),
+    /// Which optional log commands this node can apply (see [`FEATURES`]). A node that does not know this request
+    /// answers `Resp::Err`, which is how the asker learns it is older.
+    Caps,
     /// One piece of a snapshot, in order on one connection; `offset` is where it starts and `last` ends the snapshot.
     SnapshotChunk {
         vote: VoteOf<TypeConfig>,
@@ -137,6 +144,7 @@ enum Resp {
     Snapshot(SnapshotResponse<TypeConfig>),
     /// A snapshot chunk was taken; more follow.
     Chunk,
+    Caps(Vec<String>),
     Err(String),
 }
 
@@ -230,6 +238,7 @@ async fn handle(raft: &Raft, rpc: Rpc, partial: &mut Vec<u8>) -> Resp {
             Ok(x) => Resp::Vote(x),
             Err(e) => Resp::Err(e.to_string()),
         },
+        Rpc::Caps => Resp::Caps(FEATURES.iter().map(|f| f.to_string()).collect()),
         Rpc::SnapshotChunk {
             vote,
             meta,
@@ -321,6 +330,15 @@ impl TcpNetwork {
         Self {
             security,
             faults: None,
+        }
+    }
+
+    /// Ask `node` which optional commands it can apply. `None` if it cannot be reached or does not know the question
+    /// (an older build).
+    pub async fn probe(&mut self, target: u64, node: &Node) -> Option<Vec<String>> {
+        match self.new_client(target, node).await.call(&Rpc::Caps).await {
+            Ok(Resp::Caps(f)) => Some(f),
+            _ => None,
         }
     }
 

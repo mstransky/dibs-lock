@@ -416,3 +416,34 @@ async fn a_full_disk_in_the_middle_of_a_record_is_not_acknowledged() {
 async fn a_failed_fsync_is_not_acknowledged() {
     failing_disk_is_never_acknowledged(Fault::SyncFails, 0).await;
 }
+
+/// A whole line (newline and all) that this build cannot read is not a crash tear: it may be an entry a newer
+/// version acknowledged. Open refuses and leaves the file as it was, instead of cutting the entry off.
+#[tokio::test]
+async fn a_complete_line_that_does_not_parse_is_refused_not_dropped() {
+    let dir = std::env::temp_dir().join(format!("dibs-raft-future-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (raft, _sm) = start(&dir, true, true).await;
+    raft.client_write(Request::new(acquire("a", "alice"), 100))
+        .await
+        .unwrap();
+    raft.shutdown().await.unwrap();
+    let path = dir.join("raft.log");
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
+    f.write_all(b"{\"Entry\":{\"payload\":{\"op\":\"a_command_from_the_future\"}}}\n")
+        .unwrap();
+    drop(f);
+    let before = std::fs::read(&path).unwrap();
+    let err = LogStore::open(&dir, true).err().expect("must refuse");
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    assert!(err.to_string().contains("newer dibsd"), "{err}");
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        before,
+        "the file was changed"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

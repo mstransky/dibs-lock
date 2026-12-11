@@ -19,7 +19,7 @@ pub use log_store::{Fault, LogStore};
 pub use network::{NetworkFactory, Router};
 pub use state_machine::{InstallHook, SnapshotHook, StateMachine};
 pub use tcp::{
-    serve_peers, serve_peers_with, LinkFaults, PeerSecurity, PeerTls, TcpLink, TcpNetwork,
+    serve_peers, serve_peers_with, LinkFaults, PeerSecurity, PeerTls, TcpLink, TcpNetwork, FEATURES,
 };
 
 pub use openraft;

@@ -159,17 +159,20 @@ container runtime, repeat the same flags in the unit or `command:`.
 
 ### Upgrading a cluster
 
-Upgrade one node at a time (stop, replace the binary, start, wait until it has caught up), the follower nodes first and
-the leader last. A release that adds a command to the replicated log never turns it on by itself; the changelog names the
-flag. The rule for such a command:
+Upgrade one node at a time (stop, replace the binary, start, wait until it has caught up), the followers first and the
+leader last. A release that adds a command to the replicated log must not send it to a node that cannot read it, so the
+leader asks every member first and proposes the command only when all of them say they can apply it. Until the last node
+is upgraded the new op answers `bad_request` ("not available yet") and nothing new is written. There is nothing to
+enable.
 
-1. Upgrade every node to the release. The command stays off (`bad_request`), so no entry the old binary cannot read is
-   ever written.
-2. Only when every node runs the new binary, restart each node with the flag (for `acquire_many`: `--enable-acquire-many`).
-3. To go back, stop using the command, then keep the cluster running until Raft has taken a snapshot past its last entry
-   and purged the log before it (the snapshot holds only ordinary claims, which an old binary reads). Until then the entry
-   is still in the log, and an old binary treats a line it cannot parse as a torn tail (it drops it) or refuses to start,
-   so do not downgrade a node while one is in its log. Then downgrade node by node.
+Going back is the risky direction. An entry from a newer release stays in the log until a snapshot has covered it and
+the log before it is purged (up to 1,000 entries are kept after a snapshot). This release refuses to start on a complete
+log line it cannot read, and says so; an older release cuts such a line off as if it were a crash tear. To go back:
+
+1. Stop using the new op (for `acquire_many`, clients fall back to `holdAll`, or start the nodes with
+   `--disable-acquire-many`).
+2. Keep the cluster running until Raft has taken a snapshot past the last use and purged the log before it.
+3. Then downgrade node by node.
 
 A node whose disk fails (full, read-only, fsync error) does not stay up half
 working: it writes a message to stderr and exits with code 2, and the other

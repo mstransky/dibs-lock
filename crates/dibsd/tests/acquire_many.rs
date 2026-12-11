@@ -76,8 +76,8 @@ impl Client {
 }
 
 #[test]
-fn acquire_many_is_off_unless_the_operator_turns_it_on() {
-    let s = start(&[]);
+fn acquire_many_can_be_turned_off() {
+    let s = start(&["--disable-acquire-many"]);
     let mut c = Client::new(&s);
     let r = c.many("a", &["k/a"]);
     assert_eq!(r["result"], "error");
@@ -85,7 +85,7 @@ fn acquire_many_is_off_unless_the_operator_turns_it_on() {
     assert!(r["message"]
         .as_str()
         .unwrap()
-        .contains("--enable-acquire-many"));
+        .contains("--disable-acquire-many"));
     // Nothing was proposed or taken.
     let st = c.call(json!({"op": "status", "key": "k/a"}));
     assert!(st["record"].is_null());
@@ -93,7 +93,7 @@ fn acquire_many_is_off_unless_the_operator_turns_it_on() {
 
 #[test]
 fn acquire_many_takes_all_or_nothing() {
-    let s = start(&["--enable-acquire-many"]);
+    let s = start(&[]);
     let mut a = Client::new(&s);
     let mut b = Client::new(&s);
 
@@ -121,7 +121,7 @@ fn acquire_many_takes_all_or_nothing() {
 
 #[test]
 fn acquire_many_refuses_an_empty_or_oversized_set() {
-    let s = start(&["--enable-acquire-many"]);
+    let s = start(&[]);
     let mut c = Client::new(&s);
     let r = c.many("a", &[]);
     assert_eq!(r["code"], "bad_request", "{r}");
@@ -133,7 +133,7 @@ fn acquire_many_refuses_an_empty_or_oversized_set() {
 
 #[test]
 fn acquire_many_counts_against_the_subscription_limit() {
-    let s = start(&["--enable-acquire-many", "--max-subscriptions", "3"]);
+    let s = start(&["--max-subscriptions", "3"]);
     let mut c = Client::new(&s);
     let r = c.many("a", &["k/a", "k/b", "k/c", "k/d"]);
     assert_eq!(r["code"], "too_many_subscriptions", "{r}");

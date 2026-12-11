@@ -560,18 +560,76 @@ fn policy_file_is_applied_through_the_cluster() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The leader proposes `acquire_many` only after every member has said it can apply it, which takes a probe round
+/// after start-up; until then it answers `bad_request`. Retry until it is taken.
+fn many_when_ready(c: &Cluster, req: Value) -> (usize, Value) {
+    let start = Instant::now();
+    loop {
+        let (i, r) = c.write(req.clone(), Duration::from_secs(20));
+        if r["code"] != "bad_request" || start.elapsed() > Duration::from_secs(30) {
+            return (i, r);
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+}
+
+/// A member that cannot answer the capability question (down here; an older build in a real upgrade) keeps the leader
+/// from proposing `acquire_many`, so no entry reaches a node that cannot read it. When it is back, the op works again.
+#[test]
+fn the_leader_holds_acquire_many_back_while_a_member_cannot_confirm_it() {
+    let dir = std::env::temp_dir().join(format!("dibs-many-gate-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut c = Cluster::start(&dir, false);
+    let actor = json!({"id": "alice", "kind": "human"});
+    let many = |id: i64, key: &str| json!({"id": id, "op":"acquire_many", "keys": [key], "actor": actor, "window_ms": 600000});
+    let (leader, r) = many_when_ready(&c, many(1, "k/1"));
+    assert_eq!(r["result"], "owners", "{r}");
+    let down = (leader + 1) % 3;
+    c.members[down] = None;
+    // The last good answer is trusted for 10 s; then the leader refuses, whatever else works.
+    let start = Instant::now();
+    let mut n = 1;
+    let (refused, refused_key) = loop {
+        n += 1;
+        let key = format!("k/x{n}");
+        let (_, r) = c.write(many(n, &key), Duration::from_secs(20));
+        if r["code"] == "bad_request" {
+            break (r, key);
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(40),
+            "never refused: {r}"
+        );
+        std::thread::sleep(Duration::from_millis(500));
+    };
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("not available yet"),
+        "{refused}"
+    );
+    // Nothing of the refused set exists.
+    let (_, st) = c.write(
+        json!({"id": 99, "op":"status", "key": refused_key, "consistent": true}),
+        Duration::from_secs(20),
+    );
+    assert!(st["record"].is_null(), "{st}");
+    c.spawn(down);
+    let (_, r) = many_when_ready(&c, many(100, &refused_key));
+    assert_eq!(r["result"], "owners", "{r}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `acquire_many` goes through the Raft log: every node applies the one entry, so the set survives losing a node.
 #[test]
 fn acquire_many_is_one_log_entry_every_node_applies() {
     let dir = std::env::temp_dir().join(format!("dibs-many-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let mut c = Cluster::start_with(&dir, false, &["--enable-acquire-many"]);
+    let mut c = Cluster::start(&dir, false);
     let actor = |id: &str| json!({"id": id, "kind": "human"});
     let many = |id: i64, who: &str, keys: Value| json!({"id": id, "op":"acquire_many", "keys": keys, "actor": actor(who), "window_ms": 600000});
-    let (leader, r) = c.write(
-        many(1, "alice", json!(["k/b", "k/a"])),
-        Duration::from_secs(20),
-    );
+    let (leader, r) = many_when_ready(&c, many(1, "alice", json!(["k/b", "k/a"])));
     assert_eq!(r["result"], "owners", "{r}");
     assert_eq!(r["owners"][0]["key"], "k/a");
     let (_, r) = c.write(

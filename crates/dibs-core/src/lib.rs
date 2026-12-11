@@ -1337,7 +1337,13 @@ impl Engine {
                     token,
                     expires_at,
                 }),
-                other => unreachable!("a checked key is free: {other:?}"),
+                // Cannot happen: the pass above proved every key free or this actor's, with the same limits as
+                // `acquire`. If a later change to `acquire` adds a refusal, a panic here would kill every replica on
+                // the same entry and again on each replay, so answer it instead; every node answers it the same way.
+                other => {
+                    debug_assert!(false, "a checked key is free: {other:?}");
+                    return other;
+                }
             }
         }
         Reply::Owners { owners }

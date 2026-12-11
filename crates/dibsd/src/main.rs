@@ -41,7 +41,8 @@ struct Limits {
     max_line_bytes: usize,
     /// Most keys in one `status_many`.
     max_status_keys: usize,
-    /// Accept `acquire_many` (ADR 0014). Off until every node runs a version that can read its log entry.
+    /// Accept `acquire_many` (ADR 0014). On by default; `--disable-acquire-many` turns it off. In a cluster the leader
+    /// also needs every other member to say it can apply the entry (`Cluster::many_ok`).
     acquire_many: bool,
     /// Most keys one connection follows (`watch`, holding, waiting, `observe`).
     max_subscriptions: usize,
@@ -68,7 +69,7 @@ impl Default for Limits {
         Self {
             max_line_bytes: 1 << 20,
             max_status_keys: 1_000,
-            acquire_many: false,
+            acquire_many: true,
             max_subscriptions: 10_000,
             idle_timeout_ms: 0,
             first_request_timeout_ms: 15_000,
@@ -212,7 +213,7 @@ fn parse_opts() -> Result<Opts, String> {
             "--max-queue" => o.config.max_queue = num(val()?)? as usize,
             "--max-line-bytes" => o.limits.max_line_bytes = num(val()?)?.max(1) as usize,
             "--max-status-keys" => o.limits.max_status_keys = num(val()?)? as usize,
-            "--enable-acquire-many" => o.limits.acquire_many = true,
+            "--disable-acquire-many" => o.limits.acquire_many = false,
             "--max-subscriptions" => o.limits.max_subscriptions = num(val()?)? as usize,
             "--max-outbound-bytes" => o.limits.max_outbound_bytes = num(val()?)? as usize,
             "--idle-timeout-ms" => o.limits.idle_timeout_ms = num(val()?)?,
@@ -246,7 +247,7 @@ fn parse_opts() -> Result<Opts, String> {
                 println!(
                     "dibsd [--dev [--manual-clock]] [--listen ADDR] [--data DIR] [--tick-ms N] [--snapshot-ms N]\n      \
                      [--cutin-cap-ms N] [--outcome-ttl-ms N] [--max-queue N] [--event-queue-max N]\n      \
-                     [--tls-cert FILE --tls-key FILE [--tls-client-ca FILE]] [--tls-reload-secs N] [--auth-file FILE] [--peer-secret-file FILE] [--peer-tls-cert FILE --peer-tls-key FILE --peer-tls-ca FILE] [--max-window-ms N] [--reserve-max-ms N] [--reserve-max-total-ms N] [--request-ttl-ms N] [--request-gap-ms N] [--max-reason-bytes N] [--max-line-bytes N] [--max-status-keys N] [--enable-acquire-many] [--max-subscriptions N] [--max-outbound-bytes N] [--idle-timeout-ms N] [--first-request-timeout-ms N] [--max-key-bytes N] [--max-list-entries N] [--max-viewers N] [--max-records N] [--max-outcomes N] [--refuse-behind INTENT,...] [--max-connections N] [--max-connections-per-ip N] [--max-requests-per-sec N] [--request-burst N]\n      \
+                     [--tls-cert FILE --tls-key FILE [--tls-client-ca FILE]] [--tls-reload-secs N] [--auth-file FILE] [--peer-secret-file FILE] [--peer-tls-cert FILE --peer-tls-key FILE --peer-tls-ca FILE] [--max-window-ms N] [--reserve-max-ms N] [--reserve-max-total-ms N] [--request-ttl-ms N] [--request-gap-ms N] [--max-reason-bytes N] [--max-line-bytes N] [--max-status-keys N] [--disable-acquire-many] [--max-subscriptions N] [--max-outbound-bytes N] [--idle-timeout-ms N] [--first-request-timeout-ms N] [--max-key-bytes N] [--max-list-entries N] [--max-viewers N] [--max-records N] [--max-outcomes N] [--refuse-behind INTENT,...] [--max-connections N] [--max-connections-per-ip N] [--max-requests-per-sec N] [--request-burst N]\n      \
                      [--change-log-len N] [--change-log-ttl-ms N]\n      \
                      [--age-to-high-ms N] [--policy FILE] [--admin-listen ADDR] [--audit-log FILE|-]\n      \
                      [--node-id N --peers ID=PEER@CLIENT,... --data DIR [--no-flush]]"
@@ -362,6 +363,34 @@ struct Cluster {
     peers: BTreeMap<NodeId, Node>,
     sm: StateMachine,
     propose: UnboundedSender<Proposal>,
+    /// When every other member last said it can apply an `acquire_many` entry. The leader proposes the command only
+    /// while this is recent, so a member that still runs an older build never receives an entry it cannot read.
+    many_ok: Arc<Mutex<Option<std::time::Instant>>>,
+}
+
+/// How long a "every member can apply it" answer is good for.
+const MANY_OK_FOR: Duration = Duration::from_secs(10);
+
+/// Ask every other member, every 2 s, which optional commands it can apply (an older build does not know the question
+/// and says so).
+async fn probe_features(
+    me: NodeId,
+    peers: BTreeMap<NodeId, Node>,
+    security: dibs_raft::PeerSecurity,
+    ok: Arc<Mutex<Option<std::time::Instant>>>,
+) {
+    let mut net = TcpNetwork::new(security);
+    loop {
+        let mut all = true;
+        for (id, node) in peers.iter().filter(|(id, _)| **id != me) {
+            let f = net.probe(*id, node).await;
+            all &= f.is_some_and(|f| f.iter().any(|x| x == "acquire_many"));
+        }
+        if all {
+            *ok.lock().unwrap() = Some(std::time::Instant::now());
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
 }
 
 /// Add `hint` and `doc` to an error reply (design: errors an agent can act on).
@@ -950,7 +979,21 @@ impl Hub {
         if op == "acquire_many" {
             if !self.limits.acquire_many {
                 return json!({"id": id, "result": "error", "code": "bad_request",
-                    "message": "acquire_many is not enabled: start every node on this version, then dibsd --enable-acquire-many"});
+                    "message": "acquire_many is disabled on this server (--disable-acquire-many)"});
+            }
+            // Only the leader proposes, and it proposes only what every member can read. A follower falls through to
+            // the usual `not_leader` redirect, so a client is never told "unsupported" by a node that is not asked.
+            if let Some(c) = &self.cluster {
+                let lead = c.raft.metrics().borrow_watched().current_leader == Some(c.me);
+                let ready = c.peers.len() == 1
+                    || c.many_ok
+                        .lock()
+                        .unwrap()
+                        .is_some_and(|t| t.elapsed() < MANY_OK_FOR);
+                if lead && !ready {
+                    return json!({"id": id, "result": "error", "code": "bad_request",
+                        "message": "acquire_many is not available yet: some member of the cluster does not report that it can apply it (still on an older version?)"});
+                }
             }
             let n = req
                 .get("keys")
@@ -960,13 +1003,20 @@ impl Hub {
                 return json!({"id": id, "result": "error", "code": "bad_request",
                     "message": format!("acquire_many needs 1 to {} keys, got {n}", dibs_core::MAX_MANY_KEYS)});
             }
-            let fresh = req
+            let distinct: HashSet<&str> = req
                 .get("keys")
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
                 .filter_map(Value::as_str)
-                .filter(|k| !self.subs.get(*k).is_some_and(|s| s.contains(&conn)))
+                .collect();
+            if distinct.len() != n {
+                return json!({"id": id, "result": "error", "code": "bad_request",
+                    "message": "acquire_many needs distinct string keys"});
+            }
+            let fresh = distinct
+                .iter()
+                .filter(|k| !self.subs.get(**k).is_some_and(|s| s.contains(&conn)))
                 .count();
             if self.sub_count.get(&conn).copied().unwrap_or(0) + fresh
                 > self.limits.max_subscriptions
@@ -1543,6 +1593,7 @@ async fn start_cluster(hub: &Arc<Mutex<Hub>>, opts: &Opts) {
     .expect("start raft");
 
     let (propose, rx) = unbounded_channel();
+    let many_ok = Arc::new(Mutex::new(None));
     let policy_sm = sm.clone();
     let snap_sm = sm.clone();
     hub.lock().unwrap().cluster = Some(Cluster {
@@ -1551,7 +1602,14 @@ async fn start_cluster(hub: &Arc<Mutex<Hub>>, opts: &Opts) {
         peers: opts.peers.clone(),
         sm,
         propose: propose.clone(),
+        many_ok: many_ok.clone(),
     });
+    tokio::spawn(probe_features(
+        me,
+        opts.peers.clone(),
+        security.clone(),
+        many_ok,
+    ));
     tokio::spawn(propose_loop(
         hub.clone(),
         raft.clone(),

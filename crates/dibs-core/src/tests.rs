@@ -3200,3 +3200,32 @@ fn acquire_many_checks_the_window_like_acquire() {
         }
     );
 }
+
+#[test]
+fn acquire_many_with_a_refusing_intent_config_retries_without_panicking() {
+    let mut e = Engine::new(Config {
+        refuse_behind: vec!["delete".into()],
+        ..Config::default()
+    });
+    let take = |e: &mut Engine, keys: &[&str]| {
+        e.apply(
+            Command::AcquireMany {
+                keys: keys.iter().map(|k| k.to_string()).collect(),
+                actor: actor("a", ActorKind::Autonomous),
+                class: WorkClass::default(),
+                urgency: Urgency::Normal,
+                window_ms: 60_000,
+                intent: Some(vec!["delete".into()]),
+            },
+            1_000,
+        )
+    };
+    let (first, _) = take(&mut e, &["k/a", "k/b"]);
+    // The keys now carry a refusing intent, and the same actor asks again, with one more idle key.
+    let (again, _) = take(&mut e, &["k/c", "k/b", "k/a"]);
+    let a = many_keys(&first);
+    let b = many_keys(&again);
+    assert_eq!(a[0], b[0]);
+    assert_eq!(a[1], b[1]);
+    assert_eq!(b.len(), 3);
+}

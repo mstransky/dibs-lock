@@ -209,3 +209,42 @@ async fn a_peer_port_with_a_secret_answers_nobody_without_it() {
         assert_eq!(n, 0, "answered {first}: {line}");
     }
 }
+
+/// A peer lists the optional commands it can apply; one that does not know the question (an older build) or is not
+/// there at all gives no list, and a leader treats that as "cannot".
+#[tokio::test]
+async fn a_peer_lists_its_features_and_an_older_or_missing_one_gives_none() {
+    let nodes = start().await;
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let member = Member::new(l.local_addr().unwrap().to_string(), "");
+    let raft = nodes[&1].raft.clone();
+    let server = tokio::spawn(serve_peers(raft, l, PeerSecurity::secret(None)));
+    let mut net = TcpNetwork::new(PeerSecurity::secret(None));
+    let f = net.probe(9, &member).await.expect("a current node answers");
+    assert!(f.iter().any(|x| x == "acquire_many"), "{f:?}");
+    server.abort();
+
+    // An older build answers the unknown request with an error line; so does anything else that is not a node.
+    let old = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let old_member = Member::new(old.local_addr().unwrap().to_string(), "");
+    tokio::spawn(async move {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        while let Ok((s, _)) = old.accept().await {
+            let (r, mut w) = s.into_split();
+            let mut lines = BufReader::new(r).lines();
+            while let Ok(Some(_)) = lines.next_line().await {
+                let _ = w
+                    .write_all(
+                        b"{\"Err\":\"unknown variant `Caps`\"}
+",
+                    )
+                    .await;
+            }
+        }
+    });
+    assert_eq!(net.probe(8, &old_member).await, None);
+    let gone = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gone_member = Member::new(gone.local_addr().unwrap().to_string(), "");
+    drop(gone);
+    assert_eq!(net.probe(7, &gone_member).await, None);
+}

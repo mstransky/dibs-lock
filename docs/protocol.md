@@ -73,12 +73,13 @@ Every key must be free, or already owned by this actor (then its own token comes
 If any key is in the way, nothing changes: no token is issued, no record is created, and `busy_many` lists every
 blocker. Otherwise `owners` lists one token per key, sorted by key. Auth checks every key; one forbidden key refuses the
 whole call. Limits as for `acquire`; a set that would pass `--max-records` is `limit_exceeded` with nothing taken. An
-empty set, more than 32 keys or a repeated key is `bad_request` (or `limit_exceeded` from the engine).
+empty set, more than 32 keys or a repeated key is `bad_request`.
 
-It is **off by default**. Start every node on a version that knows the op, then give each node `--enable-acquire-many`.
-Until then the answer is `bad_request` and nothing is written to the log, so an older follower never has to read the
-new entry. To go back to an older binary, stop using the op and wait for a snapshot past its last entry first. The
-SDK `holdAll` works without it and stays the fallback.
+In a cluster the leader proposes it only while every other member has said, in the last 10 s, that it can apply it.
+If one has not (during a rolling upgrade, or while it is down), the answer is `bad_request` ("not available yet") and
+nothing is written to the log, so an older node never has to read the new entry. A follower redirects with `not_leader`
+as for any write. `--disable-acquire-many` turns the op off on a node. The SDK `holdAll` works without it and stays the
+fallback.
 
 ## Try mode (`wait:false`)
 
@@ -303,7 +304,7 @@ What one client can make the server hold or read, all set by flags:
 | `--max-list-entries` | 64 | `limit_exceeded` for an `intent` or `observe` field list with more entries. |
 | `--max-viewers` | 1024 | `limit_exceeded` for a new viewer on a key that already has that many. |
 | `--max-records` | 10000000 | `limit_exceeded` for an `acquire` or `observe` that would create a record past it; keys that exist are unaffected. A `release` is never refused for it. About 1 KB of memory per record, so lower it to fit your RAM. 0 = no cap. |
-| `--enable-acquire-many` | off | Accept `acquire_many`. Turn it on only when every node runs a version that can read its log entry. |
+| `--disable-acquire-many` | on | Refuse `acquire_many` on this node. In a cluster the leader also needs every member to report it can apply the entry. |
 | `--refuse-behind` | none | Comma-separated intents (for example `delete`). A new `acquire` on a key whose owner or queue declared one gets `intent_refused`. Per-prefix override with `set_policy`. |
 | `--max-outcomes` | 10000000 | A `release` past it still applies, but its idempotency outcome is not recorded (`outcome` answers `null`). 0 = no cap. |
 | `--idle-timeout-ms` | 0 (off) | The connection is closed after this long without a request. Set it above your longest `watch` silence, or have watchers send `ping`. |

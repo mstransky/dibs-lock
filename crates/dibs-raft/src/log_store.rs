@@ -120,25 +120,24 @@ impl LogStore {
             let mut good = 0;
             let mut lines = bytes.split_inclusive(|b| *b == b'\n');
             for line in lines.by_ref() {
-                // A record counts only if complete: ends in a newline and parses.
-                let rec = line
-                    .strip_suffix(b"\n")
-                    .and_then(|l| serde_json::from_slice::<Rec>(l).ok());
-                let Some(rec) = rec else {
-                    // The torn tail of a crash. If a valid record follows, this
-                    // is damage in the middle of the file, not a tear: refuse
-                    // to throw away what comes after it.
-                    let more = lines.any(|l| {
-                        l.strip_suffix(b"\n")
-                            .is_some_and(|l| serde_json::from_slice::<Rec>(l).is_ok())
-                    });
-                    if more {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            format!("{}: corrupt record at byte {good}", path.display()),
-                        ));
-                    }
+                // Only a line without its newline can be the tear of a crash: the newline is the last byte of
+                // a record, so a record that was written whole ends with it. A whole line that does not parse is
+                // not a tear. It is damage, or a record from a newer version (for example a command this build
+                // does not know), and cutting it off would silently drop an entry that was acknowledged.
+                let Some(body) = line.strip_suffix(
+                    b"
+",
+                ) else {
                     break;
+                };
+                let Ok(rec) = serde_json::from_slice::<Rec>(body) else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!(
+                            "{}: record at byte {good} is complete but not readable: damaged, or written by a newer dibsd;                              refusing to start rather than drop it",
+                            path.display()
+                        ),
+                    ));
                 };
                 inner.replay(rec);
                 good += line.len();

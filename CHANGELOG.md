@@ -6,11 +6,14 @@ to the protocol is listed here.
 ## Unreleased
 
 - Protocol: new op `acquire_many` takes up to 32 keys in one replicated step, all or nothing, never queueing (ADR 0014).
-  Reply `owners` or `busy_many` (every blocker). It is off until each node starts with `--enable-acquire-many`, because an
-  older node cannot read its log entry. Not in the SDKs yet; `holdAll` is unchanged and works without it.
-  **Upgrading a cluster:** first put every node on this release (the op answers `bad_request`, nothing new is written to
-  the log), then restart each node with `--enable-acquire-many`. Before moving back to 0.5 or older, stop using the op and
-  wait for a snapshot past its last entry. See "Upgrading a cluster" in `docs/deploy.md`.
+  Reply `owners` or `busy_many` (every blocker). In a cluster the leader proposes it only while every other member has
+  said it can apply it (a new peer request, `Caps`), so during a rolling upgrade it answers `bad_request` ("not available
+  yet") until the last node is upgraded; there is no flag to set. `--disable-acquire-many` turns it off on a node. Not in
+  the SDKs yet; `holdAll` is unchanged and works without it. **Going back to 0.5 or older** after the op was used needs
+  the log purged first; see "Upgrading a cluster" in `docs/deploy.md`.
+- Fixed (server): the Raft log loader treated any last line it could not parse as a crash tear and cut it off, even a
+  complete line (one that ends in a newline). Such a line may be an acknowledged entry from a newer version, so the node
+  now refuses to start with an error that names the problem. Only a last line without a newline is cut off.
 
 ## 0.5.0 (2026-12-11)
 
