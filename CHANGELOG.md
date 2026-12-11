@@ -3,6 +3,12 @@
 Versions are git tags. Until 1.0 the wire protocol (`docs/protocol.md`) and the SDK APIs may still change; every change
 to the protocol is listed here.
 
+## Unreleased
+
+- Protocol: new op `acquire_many` takes up to 32 keys in one replicated step, all or nothing, never queueing (ADR 0014).
+  Reply `owners` or `busy_many` (every blocker). It is off until each node starts with `--enable-acquire-many`, because an
+  older node cannot read its log entry. Not in the SDKs yet; `holdAll` is unchanged and works without it.
+
 ## 0.5.0 (2026-12-11)
 
 - SDKs: `holdAll` / `guardAll` (Java), `hold_all` / `guard_all` (Python), `holdAll` (TypeScript) and `HoldAllAsync` (.NET) take

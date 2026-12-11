@@ -41,6 +41,8 @@ struct Limits {
     max_line_bytes: usize,
     /// Most keys in one `status_many`.
     max_status_keys: usize,
+    /// Accept `acquire_many` (ADR 0014). Off until every node runs a version that can read its log entry.
+    acquire_many: bool,
     /// Most keys one connection follows (`watch`, holding, waiting, `observe`).
     max_subscriptions: usize,
     /// Close a connection that sends nothing for this long; 0 = never.
@@ -66,6 +68,7 @@ impl Default for Limits {
         Self {
             max_line_bytes: 1 << 20,
             max_status_keys: 1_000,
+            acquire_many: false,
             max_subscriptions: 10_000,
             idle_timeout_ms: 0,
             first_request_timeout_ms: 15_000,
@@ -209,6 +212,7 @@ fn parse_opts() -> Result<Opts, String> {
             "--max-queue" => o.config.max_queue = num(val()?)? as usize,
             "--max-line-bytes" => o.limits.max_line_bytes = num(val()?)?.max(1) as usize,
             "--max-status-keys" => o.limits.max_status_keys = num(val()?)? as usize,
+            "--enable-acquire-many" => o.limits.acquire_many = true,
             "--max-subscriptions" => o.limits.max_subscriptions = num(val()?)? as usize,
             "--max-outbound-bytes" => o.limits.max_outbound_bytes = num(val()?)? as usize,
             "--idle-timeout-ms" => o.limits.idle_timeout_ms = num(val()?)?,
@@ -242,7 +246,7 @@ fn parse_opts() -> Result<Opts, String> {
                 println!(
                     "dibsd [--dev [--manual-clock]] [--listen ADDR] [--data DIR] [--tick-ms N] [--snapshot-ms N]\n      \
                      [--cutin-cap-ms N] [--outcome-ttl-ms N] [--max-queue N] [--event-queue-max N]\n      \
-                     [--tls-cert FILE --tls-key FILE [--tls-client-ca FILE]] [--tls-reload-secs N] [--auth-file FILE] [--peer-secret-file FILE] [--peer-tls-cert FILE --peer-tls-key FILE --peer-tls-ca FILE] [--max-window-ms N] [--reserve-max-ms N] [--reserve-max-total-ms N] [--request-ttl-ms N] [--request-gap-ms N] [--max-reason-bytes N] [--max-line-bytes N] [--max-status-keys N] [--max-subscriptions N] [--max-outbound-bytes N] [--idle-timeout-ms N] [--first-request-timeout-ms N] [--max-key-bytes N] [--max-list-entries N] [--max-viewers N] [--max-records N] [--max-outcomes N] [--refuse-behind INTENT,...] [--max-connections N] [--max-connections-per-ip N] [--max-requests-per-sec N] [--request-burst N]\n      \
+                     [--tls-cert FILE --tls-key FILE [--tls-client-ca FILE]] [--tls-reload-secs N] [--auth-file FILE] [--peer-secret-file FILE] [--peer-tls-cert FILE --peer-tls-key FILE --peer-tls-ca FILE] [--max-window-ms N] [--reserve-max-ms N] [--reserve-max-total-ms N] [--request-ttl-ms N] [--request-gap-ms N] [--max-reason-bytes N] [--max-line-bytes N] [--max-status-keys N] [--enable-acquire-many] [--max-subscriptions N] [--max-outbound-bytes N] [--idle-timeout-ms N] [--first-request-timeout-ms N] [--max-key-bytes N] [--max-list-entries N] [--max-viewers N] [--max-records N] [--max-outcomes N] [--refuse-behind INTENT,...] [--max-connections N] [--max-connections-per-ip N] [--max-requests-per-sec N] [--request-burst N]\n      \
                      [--change-log-len N] [--change-log-ttl-ms N]\n      \
                      [--age-to-high-ms N] [--policy FILE] [--admin-listen ADDR] [--audit-log FILE|-]\n      \
                      [--node-id N --peers ID=PEER@CLIENT,... --data DIR [--no-flush]]"
@@ -686,6 +690,21 @@ impl Hub {
                         .insert((key.clone(), *token));
                 }
             }
+            Command::AcquireMany { .. } => {
+                if let Reply::Owners { owners } = reply {
+                    for h in owners {
+                        self.subscribe(&h.key, conn);
+                        self.claims
+                            .entry(h.key.clone())
+                            .or_default()
+                            .insert(h.token, conn);
+                        self.conn_claims
+                            .entry(conn)
+                            .or_default()
+                            .insert((h.key.clone(), h.token));
+                    }
+                }
+            }
             Command::Observe { key, fields, .. } => self.subscribe_viewer(key, conn, fields),
             _ => {}
         }
@@ -927,6 +946,20 @@ impl Hub {
         if matches!(op, "reserve" | "extend") && !self.durable {
             return json!({"id": id, "result": "error", "code": "bad_request",
                 "message": "a reservation must survive a restart: start dibsd with --data (or as a cluster node; --dev is for tests)"});
+        }
+        if op == "acquire_many" {
+            if !self.limits.acquire_many {
+                return json!({"id": id, "result": "error", "code": "bad_request",
+                    "message": "acquire_many is not enabled: start every node on this version, then dibsd --enable-acquire-many"});
+            }
+            let n = req
+                .get("keys")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            if n == 0 || n > dibs_core::MAX_MANY_KEYS {
+                return json!({"id": id, "result": "error", "code": "bad_request",
+                    "message": format!("acquire_many needs 1 to {} keys, got {n}", dibs_core::MAX_MANY_KEYS)});
+            }
         }
         if matches!(op, "watch" | "acquire" | "observe") {
             if let Some(k) = &key {

@@ -87,6 +87,19 @@ impl Audit {
                     json!({"event": "broken", "key": key, "by": by, "then": then}),
                 );
             }
+            if let (Command::AcquireMany { actor, .. }, Reply::Owners { owners }) = (cmd, reply) {
+                for h in owners {
+                    self.actors
+                        .lock()
+                        .unwrap()
+                        .insert(h.token, actor.id.clone());
+                    self.line(
+                        ts,
+                        json!({"event": "granted", "key": h.key, "token": h.token,
+                               "actor": actor.id, "why": "immediate", "expires_at": h.expires_at}),
+                    );
+                }
+            }
             let token = match reply {
                 Reply::Owner { token, .. }
                 | Reply::Queued { token, .. }

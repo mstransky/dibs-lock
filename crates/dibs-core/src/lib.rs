@@ -404,6 +404,19 @@ pub enum Command {
         #[serde(default = "yes")]
         wait: bool,
     },
+    /// Try to take every key in `keys` in one step, all or nothing (ADR 0014). Never queues: if any key is not free
+    /// (or already this actor's), nothing changes and the reply names every blocker.
+    AcquireMany {
+        keys: Vec<String>,
+        actor: Actor,
+        #[serde(default)]
+        class: WorkClass,
+        #[serde(default)]
+        urgency: Urgency,
+        window_ms: Millis,
+        #[serde(default)]
+        intent: Option<Vec<String>>,
+    },
     /// Change the urgency of a queued claim. Anyone may ask; `actor` is who
     /// asked and is recorded in the event. Dibs executes, it does not judge.
     Reprioritize {
@@ -493,6 +506,26 @@ pub enum Command {
     Tick,
 }
 
+/// One key taken by `acquire_many`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Held {
+    pub key: String,
+    pub token: Token,
+    pub expires_at: Millis,
+}
+
+/// One key that kept `acquire_many` from taking the set.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Blocker {
+    pub key: String,
+    pub owner: Actor,
+    pub expires_in_ms: Millis,
+    pub queue_depth: usize,
+}
+
+/// The most keys one `acquire_many` may name (the same cap as the SDK `holdAll`).
+pub const MAX_MANY_KEYS: usize = 32;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum Reply {
@@ -513,6 +546,14 @@ pub enum Reply {
     Viewer {
         token: Token,
         expires_at: Millis,
+    },
+    /// `acquire_many` took every key. In sorted key order.
+    Owners {
+        owners: Vec<Held>,
+    },
+    /// `acquire_many` took nothing: these keys are in the way. No claim exists.
+    BusyMany {
+        blockers: Vec<Blocker>,
     },
     Ok,
     Error {
@@ -900,6 +941,14 @@ impl Engine {
             } => self.acquire(
                 key, actor, class, urgency, window_ms, intent, wait, now, &mut ev,
             ),
+            Command::AcquireMany {
+                keys,
+                actor,
+                class,
+                urgency,
+                window_ms,
+                intent,
+            } => self.acquire_many(keys, actor, class, urgency, window_ms, intent, now, &mut ev),
             Command::Reprioritize {
                 key,
                 token,
@@ -1199,6 +1248,99 @@ impl Engine {
         let by = bypass(&before, &after, token);
         ev.push(queue_event(&key, after, by));
         Reply::Queued { token, position }
+    }
+
+    /// All or nothing (ADR 0014): check every key first, change state only when the whole set can be taken.
+    #[allow(clippy::too_many_arguments)]
+    fn acquire_many(
+        &mut self,
+        mut keys: Vec<String>,
+        actor: Actor,
+        class: WorkClass,
+        urgency: Urgency,
+        window_ms: Millis,
+        intent: Option<Vec<String>>,
+        now: Millis,
+        ev: &mut Vec<Event>,
+    ) -> Reply {
+        keys.sort();
+        let distinct = keys.windows(2).all(|w| w[0] != w[1]);
+        if keys.is_empty() || keys.len() > MAX_MANY_KEYS || !distinct {
+            return Reply::Error {
+                code: ErrorCode::LimitExceeded,
+            };
+        }
+        if window_ms == 0 || window_ms > self.config.max_window_ms {
+            return Reply::Error {
+                code: ErrorCode::InvalidWindow,
+            };
+        }
+        let mut fresh = 0;
+        for k in &keys {
+            if self.over_limit(
+                [
+                    k.as_str(),
+                    actor.id.as_str(),
+                    actor.principal.as_deref().unwrap_or(""),
+                ],
+                &[intent.as_deref().unwrap_or(&[])],
+                None,
+            ) {
+                return Reply::Error {
+                    code: ErrorCode::LimitExceeded,
+                };
+            }
+            fresh += usize::from(!self.records.contains_key(k));
+        }
+        let cap = self.config.max_records;
+        if cap != 0 && self.records.len() + fresh > cap {
+            return Reply::Error {
+                code: ErrorCode::LimitExceeded,
+            };
+        }
+        // Every key must be free or already this actor's (a retry gets the same token back, rule 1).
+        let blockers: Vec<Blocker> = keys
+            .iter()
+            .filter_map(|k| {
+                let rec = self.records.get(k)?;
+                if rec.is_idle() || rec.owner.as_ref().is_some_and(|o| o.actor.id == actor.id) {
+                    return None;
+                }
+                let held = rec.owner.as_ref().or(rec.suspended.as_ref());
+                Some(Blocker {
+                    key: k.clone(),
+                    owner: held.map_or_else(|| actor.clone(), |o| o.actor.clone()),
+                    expires_in_ms: held.map_or(0, |o| o.expires_at.saturating_sub(now)),
+                    queue_depth: rec.queue.len(),
+                })
+            })
+            .collect();
+        if !blockers.is_empty() {
+            return Reply::BusyMany { blockers };
+        }
+        let mut owners = Vec::with_capacity(keys.len());
+        for key in keys {
+            let r = self.acquire(
+                key.clone(),
+                actor.clone(),
+                class,
+                urgency,
+                window_ms,
+                intent.clone(),
+                false,
+                now,
+                ev,
+            );
+            match r {
+                Reply::Owner { token, expires_at } => owners.push(Held {
+                    key,
+                    token,
+                    expires_at,
+                }),
+                other => unreachable!("a checked key is free: {other:?}"),
+            }
+        }
+        Reply::Owners { owners }
     }
 
     fn reprioritize(

@@ -3055,3 +3055,148 @@ fn an_outage_moves_a_request_but_not_the_end_of_a_plain_lease() {
     assert_ne!(owner(&e), Some(a));
     assert_eq!(owner(&e), Some(b));
 }
+
+fn many(e: &mut Engine, id: &str, keys: &[&str], now: Millis) -> (Reply, Vec<Event>) {
+    e.apply(
+        Command::AcquireMany {
+            keys: keys.iter().map(|k| k.to_string()).collect(),
+            actor: actor(id, ActorKind::Autonomous),
+            class: WorkClass::default(),
+            urgency: Urgency::Normal,
+            window_ms: 60_000,
+            intent: None,
+        },
+        now,
+    )
+}
+
+fn many_keys(r: &Reply) -> Vec<(&str, Token)> {
+    match r {
+        Reply::Owners { owners } => owners.iter().map(|h| (h.key.as_str(), h.token)).collect(),
+        other => panic!("not taken: {other:?}"),
+    }
+}
+
+#[test]
+fn acquire_many_takes_a_free_set_in_sorted_order() {
+    let mut e = Engine::new(Config::default());
+    let (r, _) = many(&mut e, "a", &["k/c", "k/a", "k/b"], 1_000);
+    let got = many_keys(&r);
+    assert_eq!(
+        got.iter().map(|g| g.0).collect::<Vec<_>>(),
+        ["k/a", "k/b", "k/c"]
+    );
+    // One fresh token per key, in key order.
+    assert!(got.windows(2).all(|w| w[0].1 < w[1].1));
+    for (k, t) in got {
+        assert_eq!(
+            e.status(k).and_then(|r| r.owner.as_ref()).map(|o| o.token),
+            Some(t)
+        );
+    }
+}
+
+#[test]
+fn acquire_many_blocked_by_one_key_changes_nothing_and_names_every_blocker() {
+    let mut e = Engine::new(Config::default());
+    many(&mut e, "b", &["k/b"], 1_000);
+    many(&mut e, "c", &["k/c"], 1_000);
+    let before = e.len();
+    let (r, ev) = many(&mut e, "a", &["k/a", "k/b", "k/c", "k/d"], 2_000);
+    let Reply::BusyMany { blockers } = r else {
+        panic!("expected busy_many")
+    };
+    assert_eq!(
+        blockers.iter().map(|b| b.key.as_str()).collect::<Vec<_>>(),
+        ["k/b", "k/c"]
+    );
+    assert_eq!(blockers[0].owner.id, "b");
+    assert!(ev.is_empty());
+    assert_eq!(e.len(), before);
+    assert!(e.status("k/a").is_none() && e.status("k/d").is_none());
+}
+
+#[test]
+fn acquire_many_never_queues_behind_a_waiter_either() {
+    let mut e = Engine::new(Config::default());
+    many(&mut e, "b", &["k/b"], 1_000);
+    e.apply(
+        Command::Acquire {
+            wait: true,
+            key: "k/b".into(),
+            actor: actor("w", ActorKind::Autonomous),
+            class: WorkClass::default(),
+            urgency: Urgency::Normal,
+            window_ms: 60_000,
+            intent: None,
+        },
+        1_100,
+    );
+    let (r, _) = many(&mut e, "a", &["k/a", "k/b"], 1_200);
+    assert!(matches!(r, Reply::BusyMany { .. }));
+    assert_eq!(e.status("k/b").map(|r| r.queue.len()), Some(1));
+}
+
+#[test]
+fn acquire_many_retry_by_the_owner_returns_the_same_tokens() {
+    let mut e = Engine::new(Config::default());
+    let first = many(&mut e, "a", &["k/a", "k/b"], 1_000).0;
+    let again = many(&mut e, "a", &["k/b", "k/a"], 2_000).0;
+    assert_eq!(many_keys(&first), many_keys(&again));
+}
+
+#[test]
+fn acquire_many_a_failed_call_does_not_use_up_tokens() {
+    let mut e = Engine::new(Config::default());
+    many(&mut e, "b", &["k/b"], 1_000);
+    many(&mut e, "a", &["k/a", "k/b"], 2_000);
+    let (r, _) = many(&mut e, "c", &["k/c"], 3_000);
+    // k/b took token 1, so the next free one is 2: the blocked call issued none.
+    assert_eq!(many_keys(&r), [("k/c", 2)]);
+}
+
+#[test]
+fn acquire_many_refuses_bad_sets_and_limits_without_changing_anything() {
+    let mut e = Engine::new(Config {
+        max_records: 2,
+        ..Config::default()
+    });
+    assert_eq!(many(&mut e, "a", &[], 1_000).0, LIMIT);
+    assert_eq!(many(&mut e, "a", &["k/a", "k/a"], 1_000).0, LIMIT);
+    let too_many: Vec<String> = (0..=MAX_MANY_KEYS).map(|i| format!("k/{i:02}")).collect();
+    let refs: Vec<&str> = too_many.iter().map(String::as_str).collect();
+    assert_eq!(many(&mut e, "a", &refs, 1_000).0, LIMIT);
+    // Three new records would pass max_records = 2: nothing is taken.
+    assert_eq!(many(&mut e, "a", &["k/a", "k/b", "k/c"], 1_000).0, LIMIT);
+    assert!(e.is_empty());
+    let long = "x".repeat(Config::default().max_key_bytes + 1);
+    assert_eq!(many(&mut e, "a", &["k/a", &long], 1_000).0, LIMIT);
+    assert!(e.is_empty());
+    // A set that fits is taken.
+    assert!(matches!(
+        many(&mut e, "a", &["k/a", "k/b"], 1_000).0,
+        Reply::Owners { .. }
+    ));
+}
+
+#[test]
+fn acquire_many_checks_the_window_like_acquire() {
+    let mut e = Engine::new(Config::default());
+    let (r, _) = e.apply(
+        Command::AcquireMany {
+            keys: vec!["k/a".into()],
+            actor: actor("a", ActorKind::Autonomous),
+            class: WorkClass::default(),
+            urgency: Urgency::Normal,
+            window_ms: 0,
+            intent: None,
+        },
+        1_000,
+    );
+    assert_eq!(
+        r,
+        Reply::Error {
+            code: ErrorCode::InvalidWindow
+        }
+    );
+}

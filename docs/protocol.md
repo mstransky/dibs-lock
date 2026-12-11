@@ -11,6 +11,7 @@ A reply is always written before the events it caused.
 | `op` | Fields | Reply `result` |
 |---|---|---|
 | `acquire` | `key`, `actor{id,kind,principal?}`, `window_ms`, `class?` (`short`/`long`, default `long`), `urgency?` (`normal`/`high`, default `normal`), `intent?` (string[]), `wait?` (default `true`) | `owner{token,expires_at}` · `queued{token,position}` · `busy{owner,expires_in_ms,queue_depth}` (only with `wait:false`) · `error` |
+| `acquire_many` | `keys` (1 to 32), `actor{id,kind,principal?}`, `window_ms`, `class?`, `urgency?`, `intent?` | `owners{owners:[{key,token,expires_at}]}` (sorted by key) · `busy_many{blockers:[{key,owner,expires_in_ms,queue_depth}]}` · `error` |
 | `renew` | `key`, `token` | `owner{token,expires_at}` · `queued{token,position}` · `viewer{token,expires_at}` · `ok` (suspended delegator) · `error` |
 | `reprioritize` | `key`, `token` (a waiter), `urgency`, `actor{id,kind,principal?}` (who asks) | `ok` · `error` (`not_queued`) |
 | `set_policy` | `prefix`, `policy?` (`{cutin_cap_ms?, age_to_high_ms?, refuse_behind?, reserve_max_total_ms?}`; absent/`null` removes) | `ok` |
@@ -64,6 +65,20 @@ overlap the union of its observed `fields`; an empty list on either side means
 deliver. A connection that also holds or waits on the key, or used `watch`,
 receives everything. Only `changed` is filtered; replay via `watch since` is
 unfiltered.
+
+## Take a set of keys (`acquire_many`)
+
+`acquire_many` tries to take every key in `keys` in one replicated step, all or nothing (ADR 0014). It never queues.
+Every key must be free, or already owned by this actor (then its own token comes back, as a retried `acquire` does).
+If any key is in the way, nothing changes: no token is issued, no record is created, and `busy_many` lists every
+blocker. Otherwise `owners` lists one token per key, sorted by key. Auth checks every key; one forbidden key refuses the
+whole call. Limits as for `acquire`; a set that would pass `--max-records` is `limit_exceeded` with nothing taken. An
+empty set, more than 32 keys or a repeated key is `bad_request` (or `limit_exceeded` from the engine).
+
+It is **off by default**. Start every node on a version that knows the op, then give each node `--enable-acquire-many`.
+Until then the answer is `bad_request` and nothing is written to the log, so an older follower never has to read the
+new entry. To go back to an older binary, stop using the op and wait for a snapshot past its last entry first. The
+SDK `holdAll` works without it and stays the fallback.
 
 ## Try mode (`wait:false`)
 
@@ -288,6 +303,7 @@ What one client can make the server hold or read, all set by flags:
 | `--max-list-entries` | 64 | `limit_exceeded` for an `intent` or `observe` field list with more entries. |
 | `--max-viewers` | 1024 | `limit_exceeded` for a new viewer on a key that already has that many. |
 | `--max-records` | 10000000 | `limit_exceeded` for an `acquire` or `observe` that would create a record past it; keys that exist are unaffected. A `release` is never refused for it. About 1 KB of memory per record, so lower it to fit your RAM. 0 = no cap. |
+| `--enable-acquire-many` | off | Accept `acquire_many`. Turn it on only when every node runs a version that can read its log entry. |
 | `--refuse-behind` | none | Comma-separated intents (for example `delete`). A new `acquire` on a key whose owner or queue declared one gets `intent_refused`. Per-prefix override with `set_policy`. |
 | `--max-outcomes` | 10000000 | A `release` past it still applies, but its idempotency outcome is not recorded (`outcome` answers `null`). 0 = no cap. |
 | `--idle-timeout-ms` | 0 (off) | The connection is closed after this long without a request. Set it above your longest `watch` silence, or have watchers send `ping`. |
