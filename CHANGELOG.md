@@ -3,7 +3,7 @@
 Versions are git tags. Until 1.0 the wire protocol (`docs/protocol.md`) and the SDK APIs may still change; every change
 to the protocol is listed here.
 
-## 0.5.0 (2026-12-10)
+## 0.5.0 (2026-12-11)
 
 - SDKs: `holdAll` / `guardAll` (Java), `hold_all` / `guard_all` (Python), `holdAll` (TypeScript) and `HoldAllAsync` (.NET) take
   up to 32 keys in sorted order without queueing, and give them all back if one is busy; the error names every blocker
