@@ -3229,3 +3229,81 @@ fn acquire_many_with_a_refusing_intent_config_retries_without_panicking() {
     assert_eq!(a[1], b[1]);
     assert_eq!(b.len(), 3);
 }
+
+/// Repro for a review finding: `Break` names no owner, so a retry of a `break` whose reply was lost ends whoever holds
+/// the key by then. Pins today's behaviour; a fix (for example an optional expected token) should change this test.
+#[test]
+fn a_retried_break_ends_the_next_owners_hold() {
+    let mut e = reserving_engine();
+    let a = token(&acquire(
+        &mut e,
+        "a",
+        ActorKind::Human,
+        WorkClass::Long,
+        60_000,
+        0,
+    ));
+    let b = token(&acquire(
+        &mut e,
+        "b",
+        ActorKind::Human,
+        WorkClass::Long,
+        60_000,
+        1,
+    ));
+    let brk = |e: &mut Engine, now| {
+        e.apply(
+            Command::Break {
+                key: K.into(),
+                then: None,
+                by: Some("admin".into()),
+            },
+            now,
+        )
+        .0
+    };
+    assert_eq!(brk(&mut e, 2), Reply::Ok);
+    let o = e.status(K).unwrap().owner.as_ref().unwrap().token;
+    assert_eq!(o, b, "the break moved the key to b (a was {a})");
+    // The admin's client never saw the first reply and sends the same break again.
+    assert_eq!(brk(&mut e, 3), Reply::Ok);
+    assert!(
+        e.status(K).and_then(|r| r.owner.as_ref()).is_none(),
+        "the retry ended b's hold, which nobody asked for"
+    );
+}
+
+/// Repro for a review finding: engine limits come from each node's own flags, not from the log, so two nodes that apply
+/// the same entries with different `--max-records` answer differently and their states diverge. Pins today's behaviour;
+/// `docs/deploy.md` says to keep the flags identical, and nothing enforces it.
+#[test]
+fn nodes_with_different_limits_diverge_on_the_same_entries() {
+    let cfg = |max_records| Config {
+        max_records,
+        ..Config::default()
+    };
+    let (mut a, mut b) = (Engine::new(cfg(1)), Engine::new(cfg(2)));
+    for e in [&mut a, &mut b] {
+        acquire_key(e, "k/1", "x", 0);
+    }
+    let (ra, _) = acquire_key(&mut a, "k/2", "x", 1);
+    let (rb, _) = acquire_key(&mut b, "k/2", "x", 1);
+    assert!(matches!(ra, Reply::Error { .. }), "{ra:?}");
+    assert!(matches!(rb, Reply::Owner { .. }), "{rb:?}");
+    assert_ne!(a.len(), b.len());
+}
+
+fn acquire_key(e: &mut Engine, key: &str, who: &str, now: Millis) -> (Reply, Vec<Event>) {
+    e.apply(
+        Command::Acquire {
+            wait: false,
+            key: key.into(),
+            actor: actor(who, ActorKind::Autonomous),
+            class: WorkClass::default(),
+            urgency: Urgency::Normal,
+            window_ms: 60_000,
+            intent: None,
+        },
+        now,
+    )
+}
