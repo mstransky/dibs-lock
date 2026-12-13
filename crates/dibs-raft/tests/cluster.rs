@@ -177,3 +177,31 @@ async fn failover_keeps_claims_tokens_and_time() {
     assert!(t3 > t2 && t2 > t1, "tokens only increase: {t1} {t2} {t3}");
     assert!(nodes[&new].sm.last_now().await >= 5_010);
 }
+
+/// Repro for a review finding: all time comes from the leader's clock, and the state machine only stops it going
+/// backwards. A new leader whose clock is ahead of the old one's therefore ends a lease early, by the whole difference.
+/// Pins today's behaviour (ADR 0002 promises monotonic time, not agreement between nodes); the fix, if any, is a
+/// decision about bounding how far time may jump at a failover.
+#[tokio::test]
+async fn a_new_leader_with_a_fast_clock_cuts_a_lease_short() {
+    let (router, nodes) = cluster().await;
+    let old = leader_among(&nodes, None).await;
+    // alice's 60 s lease, granted at 5 000 on the old leader's clock, runs to 65 000.
+    let Reply::Owner { expires_at, .. } = propose(&nodes[&old], acquire("k", "alice"), 5_000).await
+    else {
+        panic!("alice should own k");
+    };
+    assert_eq!(expires_at, 65_000);
+    settle(&nodes, None, "k", "alice").await;
+
+    router.cut(old);
+    let new = leader_among(&nodes, Some(old)).await;
+
+    // The new leader's clock reads 200 000 (two minutes of skew). Only a moment has passed in real time.
+    propose(&nodes[&new], Command::Tick, 200_000).await;
+    let owner = nodes[&new]
+        .sm
+        .read(|e| e.status("k").and_then(|r| r.owner.clone()))
+        .await;
+    assert!(owner.is_none(), "alice's lease was cut short: {owner:?}");
+}

@@ -3307,3 +3307,82 @@ fn acquire_key(e: &mut Engine, key: &str, who: &str, now: Millis) -> (Reply, Vec
         now,
     )
 }
+
+/// Repro for a review finding: which streams a `Tick` drops depends on `last_sweep`, which a snapshot does not carry, so
+/// above `SWEEP_ALWAYS_BELOW` records a node restored from a snapshot cleans up at different moments than one that kept
+/// running. A key's stream restarts at `seq_floor` once dropped, so the same command then gets a different `seq` on each
+/// node. Pins today's behaviour.
+#[test]
+fn a_restored_node_cleans_up_at_other_moments_and_numbers_events_differently() {
+    let cfg = Config {
+        change_log_ttl_ms: 1_000,
+        ..Config::default()
+    };
+    let mut n = [Engine::new(cfg.clone()), Engine::new(cfg)];
+    fn both(n: &mut [Engine; 2], f: &mut dyn FnMut(&mut Engine)) {
+        n.iter_mut().for_each(f);
+    }
+    // More records than SWEEP_ALWAYS_BELOW, so cleanup is limited to once a second.
+    both(&mut n, &mut |e| {
+        for i in 0..2_100 {
+            let who = format!("w{i}");
+            many_filler(e, &format!("fill/{i}"), &who, 0);
+        }
+    });
+    // A busy key (high seq) and a quiet one, both idle again by t = 100.
+    both(&mut n, &mut |e| {
+        for _ in 0..5 {
+            let (r, _) = acquire_key(e, "hot", "x", 100);
+            let Reply::Owner { token, .. } = r else {
+                panic!("{r:?}")
+            };
+            release_key(e, "hot", token, 100);
+        }
+        let (r, _) = acquire_key(e, "s", "x", 100);
+        let Reply::Owner { token, .. } = r else {
+            panic!("{r:?}")
+        };
+        release_key(e, "s", token, 100);
+    });
+    // Both clean up at t = 1000 (their first tick since the start); the streams are not yet old enough to drop.
+    both(&mut n, &mut |e| {
+        e.apply(Command::Tick, 1_000);
+    });
+    // `a` is restored from a snapshot, which loses `last_sweep`.
+    n[0] = serde_json::from_slice(&serde_json::to_vec(&n[0]).unwrap()).unwrap();
+    both(&mut n, &mut |e| {
+        e.apply(Command::Tick, 1_200);
+    });
+    // The next event on "s" is numbered from the stream's head: on `a` the stream was dropped and restarts at the
+    // floor, on `b` it carries on.
+    let head = |e: &Engine| e.changes_since("s", u64::MAX).unwrap_err().seq;
+    let (ha, hb) = (head(&n[0]), head(&n[1]));
+    assert_ne!(ha, hb, "both nodes are at {ha}");
+}
+
+fn many_filler(e: &mut Engine, key: &str, who: &str, now: Millis) {
+    e.apply(
+        Command::Acquire {
+            wait: false,
+            key: key.into(),
+            actor: actor(who, ActorKind::Autonomous),
+            class: WorkClass::default(),
+            urgency: Urgency::Normal,
+            window_ms: 600_000,
+            intent: None,
+        },
+        now,
+    );
+}
+
+fn release_key(e: &mut Engine, key: &str, token: Token, now: Millis) {
+    e.apply(
+        Command::Release {
+            key: key.into(),
+            token,
+            change: None,
+            idempotency_key: None,
+        },
+        now,
+    );
+}
