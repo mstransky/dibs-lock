@@ -364,13 +364,27 @@ struct Cluster {
     peers: BTreeMap<NodeId, Node>,
     sm: StateMachine,
     propose: UnboundedSender<Proposal>,
-    /// When every other member last said it can apply an `acquire_many` entry. The leader proposes the command only
-    /// while this is recent, so a member that still runs an older build never receives an entry it cannot read.
-    many_ok: Arc<Mutex<Option<std::time::Instant>>>,
+    /// For each optional feature (`dibs_raft::FEATURES`): when every other member last said it can apply it. The leader
+    /// proposes such a command only while this is recent, so a member that still runs an older build never receives
+    /// an entry it cannot read or would read differently.
+    ready: Arc<Mutex<HashMap<&'static str, std::time::Instant>>>,
+}
+
+impl Cluster {
+    /// Whether the leader may propose a command that needs `feature` (a single node always may).
+    fn can_apply_everywhere(&self, feature: &str) -> bool {
+        self.peers.len() == 1
+            || self
+                .ready
+                .lock()
+                .unwrap()
+                .get(feature)
+                .is_some_and(|t| t.elapsed() < FEATURE_OK_FOR)
+    }
 }
 
 /// How long a "every member can apply it" answer is good for.
-const MANY_OK_FOR: Duration = Duration::from_secs(10);
+const FEATURE_OK_FOR: Duration = Duration::from_secs(10);
 
 /// A fingerprint of the engine settings every replica must share (FNV-1a over their JSON). Peers compare it; a
 /// difference is reported, never acted on (ADR 0015, item 2).
@@ -392,14 +406,14 @@ async fn probe_features(
     me: NodeId,
     peers: BTreeMap<NodeId, Node>,
     security: dibs_raft::PeerSecurity,
-    ok: Arc<Mutex<Option<std::time::Instant>>>,
+    ok: Arc<Mutex<HashMap<&'static str, std::time::Instant>>>,
     hub: Arc<Mutex<Hub>>,
     mine: String,
 ) {
     let mut net = TcpNetwork::new(security);
     let (mut warned_skew, mut warned_cfg) = (false, 0u64);
     loop {
-        let mut all = true;
+        let mut all: Vec<&str> = dibs_raft::FEATURES.to_vec();
         let (mut skew, mut differ) = (0u64, 0u64);
         for (id, node) in peers.iter().filter(|(id, _)| **id != me) {
             let t0 = now_ms();
@@ -411,10 +425,13 @@ async fn probe_features(
                 }
                 differ += u64::from(!c.info.config.is_empty() && c.info.config != mine);
             }
-            all &= c.is_some_and(|c| c.features.iter().any(|x| x == "acquire_many"));
+            all.retain(|f| {
+                c.as_ref()
+                    .is_some_and(|c| c.features.iter().any(|x| x == f))
+            });
         }
-        if all {
-            *ok.lock().unwrap() = Some(std::time::Instant::now());
+        for f in all {
+            ok.lock().unwrap().insert(f, std::time::Instant::now());
         }
         hub.lock().unwrap().metrics.peers_compared(skew, differ);
         if (skew > SKEW_WARN_MS) != warned_skew {
@@ -1020,6 +1037,17 @@ impl Hub {
             return json!({"id": id, "result": "error", "code": "bad_request",
                 "message": "a reservation must survive a restart: start dibsd with --data (or as a cluster node; --dev is for tests)"});
         }
+        // A guarded break carries a field an older node would ignore, and so end the hold anyway: the leader holds it
+        // back until every member reports `break_guard`. A follower falls through to `not_leader` as usual.
+        if op == "break" && req.get("token").is_some_and(|t| !t.is_null()) {
+            if let Some(c) = &self.cluster {
+                let lead = c.raft.metrics().borrow_watched().current_leader == Some(c.me);
+                if lead && !c.can_apply_everywhere("break_guard") {
+                    return json!({"id": id, "result": "error", "code": "bad_request",
+                        "message": "a break with a token is not available yet: some member of the cluster does not report that it can apply it (still on an older version?)"});
+                }
+            }
+        }
         if op == "acquire_many" {
             if !self.limits.acquire_many {
                 return json!({"id": id, "result": "error", "code": "bad_request",
@@ -1029,12 +1057,7 @@ impl Hub {
             // the usual `not_leader` redirect, so a client is never told "unsupported" by a node that is not asked.
             if let Some(c) = &self.cluster {
                 let lead = c.raft.metrics().borrow_watched().current_leader == Some(c.me);
-                let ready = c.peers.len() == 1
-                    || c.many_ok
-                        .lock()
-                        .unwrap()
-                        .is_some_and(|t| t.elapsed() < MANY_OK_FOR);
-                if lead && !ready {
+                if lead && !c.can_apply_everywhere("acquire_many") {
                     return json!({"id": id, "result": "error", "code": "bad_request",
                         "message": "acquire_many is not available yet: some member of the cluster does not report that it can apply it (still on an older version?)"});
                 }
@@ -1637,7 +1660,7 @@ async fn start_cluster(hub: &Arc<Mutex<Hub>>, opts: &Opts) {
     .expect("start raft");
 
     let (propose, rx) = unbounded_channel();
-    let many_ok = Arc::new(Mutex::new(None));
+    let ready = Arc::new(Mutex::new(HashMap::new()));
     let policy_sm = sm.clone();
     let snap_sm = sm.clone();
     hub.lock().unwrap().cluster = Some(Cluster {
@@ -1646,13 +1669,13 @@ async fn start_cluster(hub: &Arc<Mutex<Hub>>, opts: &Opts) {
         peers: opts.peers.clone(),
         sm,
         propose: propose.clone(),
-        many_ok: many_ok.clone(),
+        ready: ready.clone(),
     });
     tokio::spawn(probe_features(
         me,
         opts.peers.clone(),
         security.clone(),
-        many_ok,
+        ready,
         hub.clone(),
         config_fingerprint(&opts.config),
     ));

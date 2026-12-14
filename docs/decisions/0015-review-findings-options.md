@@ -8,7 +8,7 @@ timestamp: 2026-12-13
 # 0015 — Four review findings: options
 
 ## Status
-Proposed. Items 4 (A), 3 (A, D) and 2 (A) are built (2026-12-14); item 1 and the larger fixes for items 2 and 3 are not. Each finding has a test that passes today and pins the current behaviour (commits
+Proposed. Items 4 (A), 3 (A, D), 2 (A) and 1 (A) are built (2026-12-14); the larger fixes for items 2 and 3 are not. Each finding has a test that passes today and pins the current behaviour (commits
 `878d943` and `2c904a4`); a fix changes that test. Related: [0002](0002-in-memory-state-raft-ha.md) (time and the log),
 [0003](0003-report-not-gatekeep.md), [0013](0013-request-for-turn.md) and [0014](0014-acquire-many.md) (the `Caps` request
 that gates a new log entry).
@@ -45,7 +45,7 @@ Cost of A: a new field on a replicated command. Nothing in the code rejects unkn
 silently ignore the guard and end the hold anyway, and replicas would disagree. So A needs the `Caps` gate: the leader
 accepts a guarded `break` only while every member reports it, as for `acquire_many`.
 
-**Recommend A**, with the audit line stating the token. B can follow in a later major version.
+**Recommend A (built)**, with the audit line stating the token. B can follow in a later major version.
 
 ## 2. Limits differ between nodes
 

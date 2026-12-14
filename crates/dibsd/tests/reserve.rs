@@ -152,6 +152,13 @@ fn capabilities_gate_reserve_extend_and_break() {
     assert_eq!(r["result"], "ok", "{r}");
     let st = op.call(json!({"op": "status", "key": "doc/1"}));
     assert_eq!(st["record"]["owner"]["actor"]["id"], "bo", "{st}");
+    // A break that names the owner it means ends only that hold: the retry of the break above names ed's old token.
+    let r = op.call(json!({"op": "break", "key": "doc/1", "token": t}));
+    assert_eq!(code(&r), "unknown_token", "{r}");
+    let st = op.call(json!({"op": "status", "key": "doc/1"}));
+    assert_eq!(st["record"]["owner"]["actor"]["id"], "bo", "{st}");
+    let r = op.call(json!({"op": "break", "key": "doc/1", "token": w["token"]}));
+    assert_eq!(r["result"], "ok", "{r}");
     let _ = std::fs::remove_dir_all(&d);
 }
 

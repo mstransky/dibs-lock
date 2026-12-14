@@ -20,7 +20,7 @@ A reply is always written before the events it caused.
 | `delegate` | `key`, `token` (owner), `to` (waiter token) | `ok` · `error` |
 | `reserve` | `key`, `token` (owner), `duration_ms` | `owner{token,expires_at}` · `error` (`invalid_window`, `limit_exceeded`, `not_owner`, `unknown_token`, or `bad_request` on a server without `--data`). Needs `+reserve` with `--auth-file`. See *Offline reservations* |
 | `extend` | `key`, `token` (owner), `duration_ms` | `owner{token,expires_at}` · `error` (`not_reserved`, and the `reserve` ones). Never moves the end earlier. Needs `+reserve` |
-| `break` | `key`, `then?` (a queued token) | `ok` · `error` (`unknown_token` when nobody holds the key, `not_queued` when `then` is not waiting). Ends a lease or a reservation whoever holds it (reason `broken`) and promotes `then`, else the next waiter. The grant carries `why: admin` when `then` is named. Needs `+break`; the audit names the authenticated client |
+| `break` | `key`, `token?` (the owner to end), `then?` (a queued token) | `ok` · `error` (`unknown_token` when nobody holds the key, or `token` is given and is not the owner's; `not_queued` when `then` is not waiting). With `token`, a retried break whose reply was lost cannot end the next owner's hold; without it the call ends whoever holds the key. In a cluster the leader takes a `token` only while every member reports it can apply it (else `bad_request`, "not available yet"), because an older node would ignore the field. Ends a lease or a reservation whoever holds it (reason `broken`) and promotes `then`, else the next waiter. The grant carries `why: admin` when `then` is named. Needs `+break`; the audit names the authenticated client |
 | `request_turn` | `key`, `token` (a waiter), `actor{id,kind,principal?}` (who asks), `reason?`, `need_ms?` | `ok` · `error` (`not_queued`, `limit_exceeded`). One open request per claim; a new one replaces it after `--request-gap-ms`. See *Request for turn* |
 | `decline_turn` | `key`, `token` (owner), `to` (the asking waiter's token), `note?` | `ok` · `error` (`not_owner`, `not_queued`, `limit_exceeded`) |
 | `requests` | `prefix?` | `requests{requests[]}`: open requests oldest first, each `{key, token, waiter, request, owner?, reserved_ms_left?}`. Needs `+break`, and a prefix inside the credential's key prefixes |
@@ -174,7 +174,7 @@ A waiter asks the owner for the key ([ADR 0013](decisions/0013-request-for-turn.
 - An administrator lists requests with `requests` and may `break` the hold, naming who goes next with `then`.
   Dibs never breaks a hold itself.
 - CLI: `dibs request KEY TOKEN --reason TEXT --need-ms N`, `dibs decline KEY TOKEN --to TOKEN --note TEXT`,
-  `dibs requests [--prefix P]`, `dibs break KEY --then TOKEN`; `dibs status` shows the request under the waiter.
+  `dibs requests [--prefix P]`, `dibs break KEY [--token OWNER] [--then TOKEN]`; `dibs status` shows the request under the waiter.
 - Metrics: `dibs_turn_requests_total`, `dibs_turn_declines_total`, `dibs_turn_requests_answered_total`,
   `dibs_grants_admin_total`. The audit log has `turn_requested`, `turn_declined`, `broken` (with `by`) and
   `answered_request` on `granted`.

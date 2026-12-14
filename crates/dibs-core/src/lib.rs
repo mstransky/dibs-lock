@@ -475,9 +475,14 @@ pub enum Command {
         duration_ms: Millis,
     },
     /// End the owner's hold on `key`, reservation or plain lease, whoever holds it; `then` (a waiter) goes next,
-    /// else the usual order. Who may do this is decided by the caller, not here.
+    /// else the usual order. Who may do this is decided by the caller, not here. With `token`, only that owner's hold
+    /// is ended; another owner (or none) answers `unknown_token`, so a retried break cannot end the next owner's hold
+    /// (ADR 0015). Replicas that do not know the field would ignore it, so a cluster proposes it only when every
+    /// member reports the `break_guard` feature.
     Break {
         key: String,
+        #[serde(default)]
+        token: Option<Token>,
         #[serde(default)]
         then: Option<Token>,
         /// Who ended it (the server fills this from the authenticated client); for the audit only.
@@ -985,7 +990,9 @@ impl Engine {
                 token,
                 duration_ms,
             } => self.reserve(&key, token, duration_ms, true, now, &mut ev),
-            Command::Break { key, then, .. } => self.break_hold(&key, then, now, &mut ev),
+            Command::Break {
+                key, token, then, ..
+            } => self.break_hold(&key, token, then, now, &mut ev),
             Command::RequestTurn {
                 key,
                 token,
@@ -1691,6 +1698,7 @@ impl Engine {
     fn break_hold(
         &mut self,
         key: &str,
+        expect: Option<Token>,
         then: Option<Token>,
         now: Millis,
         ev: &mut Vec<Event>,
@@ -1700,7 +1708,11 @@ impl Engine {
                 code: ErrorCode::UnknownToken,
             };
         };
-        let Some(o) = rec.owner.as_ref() else {
+        let Some(o) = rec
+            .owner
+            .as_ref()
+            .filter(|o| expect.is_none_or(|t| t == o.token))
+        else {
             return Reply::Error {
                 code: ErrorCode::UnknownToken,
             };

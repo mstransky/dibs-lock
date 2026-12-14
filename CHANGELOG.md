@@ -11,6 +11,11 @@ to the protocol is listed here.
   yet") until the last node is upgraded; there is no flag to set. `--disable-acquire-many` turns it off on a node. Not in
   the SDKs yet; `holdAll` is unchanged and works without it. **Going back to 0.5 or older** after the op was used needs
   the log purged first; see "Upgrading a cluster" in `docs/deploy.md`.
+- Protocol: `break` takes an optional `token`, the owner it means to end. A different owner (or none) answers
+  `unknown_token` and nothing is ended, so a retry of a break whose reply was lost cannot end the next owner's hold
+  (ADR 0015, item 1). Without `token` nothing changes. In a cluster the leader accepts it only while every member
+  reports the new `break_guard` feature, else `bad_request` ("not available yet"). `dibs break KEY --token T`. The
+  audit `broken` line shows the token.
 - Cluster: nodes compare a fingerprint of their engine settings and their clocks every 2 s (the same peer request that
   carries `Caps`). New gauges `dibs_peer_config_mismatches` and `dibs_peer_clock_skew_ms`, and a log line when a node
   differs or the clocks pass 1 s apart. Report only: nothing is refused (ADR 0015, items 2 and 3). `docs/deploy.md`

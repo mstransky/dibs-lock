@@ -51,7 +51,7 @@ decide how the shared state behaves.
 | | `--audit-log FILE\|-` | off | One line per decision, to a file or to stdout (`-`). |
 | Storage | `--data DIR` | none (memory only) | Snapshots, and the Raft log in a cluster. |
 | | `--snapshot-ms N`, `--snapshot-every N` | 1000, 5000 | How often a single node writes a snapshot, by time and by number of changes. |
-| | `--no-flush` (switch) | off | Cluster only: skip the disk flush for speed; risks the newest claims on a crash. |
+| | `--no-flush` (switch) | off | Cluster only: skip the disk flush for speed; risks the newest claims on a crash, and after a power cut a token that was handed out can be handed out again. |
 | Time | `--tick-ms N` | 50 | How often leases and waits are checked. |
 | Queue rules | `--cutin-cap-ms N` | 2000 | How long short jobs may cut in ahead of a key's line. |
 | | `--age-to-high-ms N` | 300000 | A normal waiter counts as high urgency after this long; 0 = never. |

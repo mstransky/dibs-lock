@@ -42,7 +42,8 @@ or more across regions), `f` = disk flush (0.1-1 ms NVMe, 1-5 ms cloud disk).
 - **`--no-flush` option.** The log is acknowledged once a majority holds it in
   memory. Write latency drops by `f`. The risk: if two of three nodes lose
   power at the same moment, committed grants can be lost, and the cluster
-  restarts from the surviving snapshot. Document it next to the flag. Dibs state
+  restarts from the surviving snapshot, so a token that was handed out can be handed out again to another claim.
+  That is why the caller's version check stays mandatory (ADR 0003). Document it next to the flag. Dibs state
   is short-lived (leases of seconds) and the caller's version check stays
   mandatory (ADR 0003), so the loss is bounded to recent grants.
 - **Placement guidance.** Three nodes in one region across availability zones

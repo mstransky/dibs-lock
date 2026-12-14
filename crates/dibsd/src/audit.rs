@@ -81,10 +81,19 @@ impl Audit {
                 Command::Acquire { actor, .. } | Command::Observe { actor, .. } => Some(actor),
                 _ => None,
             };
-            if let (Command::Break { key, then, by }, Reply::Ok) = (cmd, reply) {
+            if let (
+                Command::Break {
+                    key,
+                    token,
+                    then,
+                    by,
+                },
+                Reply::Ok,
+            ) = (cmd, reply)
+            {
                 self.line(
                     ts,
-                    json!({"event": "broken", "key": key, "by": by, "then": then}),
+                    json!({"event": "broken", "key": key, "token": token, "by": by, "then": then}),
                 );
             }
             if let (Command::AcquireMany { actor, .. }, Reply::Owners { owners }) = (cmd, reply) {

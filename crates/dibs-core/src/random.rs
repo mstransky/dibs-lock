@@ -230,6 +230,7 @@ impl Run {
             },
             94 => Command::Break {
                 key,
+                token: self.rng.chance(25).then(|| self.token()),
                 then: self.rng.chance(40).then(|| self.token()),
                 by: None,
             },

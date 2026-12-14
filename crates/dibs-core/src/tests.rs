@@ -2396,6 +2396,7 @@ fn break_ends_a_reservation_and_promotes_the_next_waiter() {
     let (r, ev) = e.apply(
         Command::Break {
             key: K.into(),
+            token: None,
             then: None,
             by: None,
         },
@@ -2415,6 +2416,7 @@ fn break_ends_a_reservation_and_promotes_the_next_waiter() {
         e.apply(
             Command::Break {
                 key: K.into(),
+                token: None,
                 then: None,
                 by: None
             },
@@ -2428,6 +2430,7 @@ fn break_ends_a_reservation_and_promotes_the_next_waiter() {
         e.apply(
             Command::Break {
                 key: K.into(),
+                token: None,
                 then: None,
                 by: None
             },
@@ -2934,6 +2937,7 @@ fn break_with_then_serves_the_named_waiter_with_why_admin() {
         e.apply(
             Command::Break {
                 key: K.into(),
+                token: None,
                 then: Some(999),
                 by: None
             },
@@ -2948,6 +2952,7 @@ fn break_with_then_serves_the_named_waiter_with_why_admin() {
     let (r, ev) = e.apply(
         Command::Break {
             key: K.into(),
+            token: None,
             then: Some(c),
             by: None,
         },
@@ -2980,6 +2985,7 @@ fn break_on_a_plain_lease_without_then_uses_the_usual_order() {
     let (r, ev) = e.apply(
         Command::Break {
             key: K.into(),
+            token: None,
             then: None,
             by: None,
         },
@@ -3011,6 +3017,7 @@ fn the_wire_forms_of_the_new_commands_parse() {
         c,
         Command::Break {
             key: "k".into(),
+            token: None,
             then: None,
             by: None
         }
@@ -3230,8 +3237,8 @@ fn acquire_many_with_a_refusing_intent_config_retries_without_panicking() {
     assert_eq!(b.len(), 3);
 }
 
-/// Repro for a review finding: `Break` names no owner, so a retry of a `break` whose reply was lost ends whoever holds
-/// the key by then. Pins today's behaviour; a fix (for example an optional expected token) should change this test.
+/// A `break` without `token` names no owner, so a retry of one whose reply was lost ends whoever holds the key by
+/// then. This stays so for callers that do not send the guard (ADR 0015, item 1); see the guarded test below.
 #[test]
 fn a_retried_break_ends_the_next_owners_hold() {
     let mut e = reserving_engine();
@@ -3255,6 +3262,7 @@ fn a_retried_break_ends_the_next_owners_hold() {
         e.apply(
             Command::Break {
                 key: K.into(),
+                token: None,
                 then: None,
                 by: Some("admin".into()),
             },
@@ -3271,6 +3279,69 @@ fn a_retried_break_ends_the_next_owners_hold() {
         e.status(K).and_then(|r| r.owner.as_ref()).is_none(),
         "the retry ended b's hold, which nobody asked for"
     );
+}
+
+/// With the owner's token named, the retry of a break whose reply was lost ends nothing: the key has moved on.
+#[test]
+fn a_guarded_break_ends_only_the_hold_it_names() {
+    let mut e = reserving_engine();
+    let a = token(&acquire(
+        &mut e,
+        "a",
+        ActorKind::Human,
+        WorkClass::Long,
+        60_000,
+        0,
+    ));
+    let b = token(&acquire(
+        &mut e,
+        "b",
+        ActorKind::Human,
+        WorkClass::Long,
+        60_000,
+        1,
+    ));
+    let brk = |e: &mut Engine, t: Token, now| {
+        e.apply(
+            Command::Break {
+                key: K.into(),
+                token: Some(t),
+                then: None,
+                by: Some("admin".into()),
+            },
+            now,
+        )
+        .0
+    };
+    // A wrong token changes nothing, even though the key is held.
+    assert_eq!(
+        brk(&mut e, b, 2),
+        Reply::Error {
+            code: ErrorCode::UnknownToken
+        }
+    );
+    assert_eq!(e.status(K).unwrap().owner.as_ref().unwrap().token, a);
+    assert_eq!(brk(&mut e, a, 3), Reply::Ok);
+    assert_eq!(e.status(K).unwrap().owner.as_ref().unwrap().token, b);
+    // The retry names a, who is gone: b keeps the key.
+    assert_eq!(
+        brk(&mut e, a, 4),
+        Reply::Error {
+            code: ErrorCode::UnknownToken
+        }
+    );
+    assert_eq!(e.status(K).unwrap().owner.as_ref().unwrap().token, b);
+    // Naming the current owner still works.
+    assert_eq!(brk(&mut e, b, 5), Reply::Ok);
+    assert!(e.status(K).and_then(|r| r.owner.as_ref()).is_none());
+}
+
+/// A command without the new field (an older client, or a log entry written before it) reads as an unguarded break.
+#[test]
+fn a_break_entry_without_a_token_field_still_reads() {
+    let c: Command =
+        serde_json::from_str(r#"{"op":"break","key":"k","then":null,"by":null}"#).unwrap();
+    assert!(matches!(c, Command::Break { token: None, .. }));
 }
 
 /// Repro for a review finding: engine limits come from each node's own flags, not from the log, so two nodes that apply

@@ -841,3 +841,29 @@ fn nodes_report_other_engine_settings_and_clock_skew_without_refusing_anything()
     wait_metric(&c.admins[0], "dibs_peer_config_mismatches", |v| v == 0);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A break that names its owner is a replicated field an older node would ignore, so the leader proposes it only
+/// while every member reports `break_guard` (ADR 0015). With all members current it works, and a retry ends nothing.
+#[test]
+fn a_guarded_break_goes_through_the_cluster_and_a_retry_ends_nothing() {
+    let dir = std::env::temp_dir().join(format!("dibs-break-guard-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let c = Cluster::start(&dir, false);
+    let take = |id: i64, who: &str| json!({"id": id, "op": "acquire", "key": "g/1", "actor": {"id": who, "kind": "human"}, "window_ms": 600000, "wait": true});
+    let (_, a) = c.write(take(1, "alice"), Duration::from_secs(20));
+    let (_, b) = c.write(take(2, "bob"), Duration::from_secs(20));
+    assert_eq!(a["result"], "owner", "{a}");
+    assert_eq!(b["result"], "queued", "{b}");
+    let brk = json!({"id": 3, "op": "break", "key": "g/1", "token": a["token"]});
+    // The first probe round must pass before the leader takes the guarded form.
+    let (_, r) = many_when_ready(&c, brk.clone());
+    assert_eq!(r["result"], "ok", "{r}");
+    let (_, r) = c.write(brk, Duration::from_secs(20));
+    assert_eq!(r["code"], "unknown_token", "{r}");
+    let (_, st) = c.write(
+        json!({"id": 4, "op": "status", "key": "g/1"}),
+        Duration::from_secs(20),
+    );
+    assert_eq!(st["record"]["owner"]["actor"]["id"], "bob", "{st}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

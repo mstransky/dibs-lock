@@ -60,7 +60,9 @@ dibs [--addr HOST:PORT[,HOST:PORT...]] [--json] <command> [args]
   request <key> <token> [--reason TEXT --need-ms N --actor ... --kind ...]   a waiter asks the owner for a turn
   decline <key> <token> --to <token> [--note TEXT]   the owner declines a waiter's request
   requests [--prefix P]              open requests, oldest first (needs +break)
-  break <key> [--then <token>]       end the hold of anyone, a lease or a reservation, and say who goes next (needs +break)
+  break <key> [--token <t>] [--then <token>]
+                                     end the hold of anyone, a lease or a reservation, and say who goes next (needs +break).
+                                     --token ends it only if <t> still owns the key, so a retry cannot end the next one
   observe <key> [--actor ... --window MS --fields a,b]   stays and renews
   reprioritize <key> <token> [--urgency high] [--actor ...]
   set-policy <prefix> [--cutin-cap-ms N] [--age-to-high-ms N] [--reserve-max-total-ms N] | --remove
@@ -1106,6 +1108,9 @@ fn main() {
         "break" => {
             let key = a.arg(0, "key");
             let mut req = json!({"op": "break", "key": key});
+            if let Some(t) = a.num("token") {
+                req["token"] = json!(t);
+            }
             if let Some(t) = a.num("then") {
                 req["then"] = json!(t);
             }

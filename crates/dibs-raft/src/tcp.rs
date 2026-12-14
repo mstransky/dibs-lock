@@ -91,7 +91,7 @@ async fn read_capped<R: AsyncBufRead + Unpin>(
 
 /// The optional log commands this build can apply. A leader proposes one only when every other member lists it, so an
 /// older node never receives an entry it cannot read (ADR 0014).
-pub const FEATURES: &[&str] = &["acquire_many"];
+pub const FEATURES: &[&str] = &["acquire_many", "break_guard"];
 
 /// What a node tells its peers besides its features, so an operator can see a difference before it matters (ADR 0015):
 /// a fingerprint of the engine settings that every replica must share, and the node's own clock.
