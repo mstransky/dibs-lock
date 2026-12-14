@@ -93,6 +93,28 @@ async fn read_capped<R: AsyncBufRead + Unpin>(
 /// older node never receives an entry it cannot read (ADR 0014).
 pub const FEATURES: &[&str] = &["acquire_many"];
 
+/// What a node tells its peers besides its features, so an operator can see a difference before it matters (ADR 0015):
+/// a fingerprint of the engine settings that every replica must share, and the node's own clock.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerInfo {
+    /// Empty when the node does not report one.
+    #[serde(default)]
+    pub config: String,
+    /// The node's time in milliseconds when it answered; 0 when it does not report one.
+    #[serde(default)]
+    pub now_ms: u64,
+}
+
+/// Produces a node's [`PeerInfo`] each time a peer asks.
+pub type InfoFn = Arc<dyn Fn() -> PeerInfo + Send + Sync>;
+
+/// A peer's answer to [`TcpNetwork::probe`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeerCaps {
+    pub features: Vec<String>,
+    pub info: PeerInfo,
+}
+
 #[derive(Serialize, Deserialize)]
 enum Rpc {
     Append(AppendEntriesRequest<TypeConfig>),
@@ -144,7 +166,11 @@ enum Resp {
     Snapshot(SnapshotResponse<TypeConfig>),
     /// A snapshot chunk was taken; more follow.
     Chunk,
-    Caps(Vec<String>),
+    Caps {
+        features: Vec<String>,
+        #[serde(default)]
+        info: PeerInfo,
+    },
     Err(String),
 }
 
@@ -159,6 +185,24 @@ pub async fn serve_peers(raft: Raft, listener: TcpListener, security: PeerSecuri
     serve_peers_with(raft, listener, security, IDLE_TIMEOUT, MAX_MESSAGE).await;
 }
 
+/// `serve_peers` that also reports `info` when a peer asks for this node's capabilities.
+pub async fn serve_peers_info(
+    raft: Raft,
+    listener: TcpListener,
+    security: PeerSecurity,
+    info: InfoFn,
+) {
+    serve_inner(
+        raft,
+        listener,
+        security,
+        IDLE_TIMEOUT,
+        MAX_MESSAGE,
+        Some(info),
+    )
+    .await;
+}
+
 /// `serve_peers` with its own limits (a connection that sends nothing for `idle` is closed; a message longer than
 /// `max_message` bytes closes it too), for tests.
 pub async fn serve_peers_with(
@@ -168,12 +212,24 @@ pub async fn serve_peers_with(
     idle: Duration,
     max_message: usize,
 ) {
+    serve_inner(raft, listener, security, idle, max_message, None).await;
+}
+
+async fn serve_inner(
+    raft: Raft,
+    listener: TcpListener,
+    security: PeerSecurity,
+    idle: Duration,
+    max_message: usize,
+    info: Option<InfoFn>,
+) {
     loop {
         let Ok((stream, _)) = listener.accept().await else {
             return;
         };
         let _ = stream.set_nodelay(true);
         let raft = raft.clone();
+        let info = info.clone();
         let PeerSecurity { secret, tls } = security.clone();
         tokio::spawn(async move {
             let stream: Conn = match tls {
@@ -202,7 +258,7 @@ pub async fn serve_peers_with(
                 tokio::time::timeout(idle, read_capped(&mut lines, max_message)).await
             {
                 let resp = match serde_json::from_str::<Rpc>(&line) {
-                    Ok(rpc) => handle(&raft, rpc, &mut partial).await,
+                    Ok(rpc) => handle(&raft, rpc, &mut partial, info.as_ref()).await,
                     Err(e) => Resp::Err(e.to_string()),
                 };
                 let Ok(mut out) = serde_json::to_vec(&resp) else {
@@ -221,7 +277,7 @@ pub async fn serve_peers_with(
     }
 }
 
-async fn handle(raft: &Raft, rpc: Rpc, partial: &mut Vec<u8>) -> Resp {
+async fn handle(raft: &Raft, rpc: Rpc, partial: &mut Vec<u8>, info: Option<&InfoFn>) -> Resp {
     match rpc {
         Rpc::Append(r) => match raft.append_entries(r).await {
             Ok(x) => Resp::Append(x.map_err(|e| match e {
@@ -238,7 +294,10 @@ async fn handle(raft: &Raft, rpc: Rpc, partial: &mut Vec<u8>) -> Resp {
             Ok(x) => Resp::Vote(x),
             Err(e) => Resp::Err(e.to_string()),
         },
-        Rpc::Caps => Resp::Caps(FEATURES.iter().map(|f| f.to_string()).collect()),
+        Rpc::Caps => Resp::Caps {
+            features: FEATURES.iter().map(|f| f.to_string()).collect(),
+            info: info.map(|f| f()).unwrap_or_default(),
+        },
         Rpc::SnapshotChunk {
             vote,
             meta,
@@ -335,9 +394,9 @@ impl TcpNetwork {
 
     /// Ask `node` which optional commands it can apply. `None` if it cannot be reached or does not know the question
     /// (an older build).
-    pub async fn probe(&mut self, target: u64, node: &Node) -> Option<Vec<String>> {
+    pub async fn probe(&mut self, target: u64, node: &Node) -> Option<PeerCaps> {
         match self.new_client(target, node).await.call(&Rpc::Caps).await {
-            Ok(Resp::Caps(f)) => Some(f),
+            Ok(Resp::Caps { features, info }) => Some(PeerCaps { features, info }),
             _ => None,
         }
     }

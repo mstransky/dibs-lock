@@ -14,7 +14,8 @@ use dibs_raft::openraft::impls::ProgressResponder;
 use dibs_raft::openraft::Instant;
 use dibs_raft::openraft::ReadPolicy;
 use dibs_raft::{
-    serve_peers, LogStore, Node, NodeId, Origin, Raft, Request, Response, StateMachine, TcpNetwork,
+    serve_peers_info, LogStore, Node, NodeId, Origin, PeerInfo, Raft, Request, Response,
+    StateMachine, TcpNetwork,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -371,23 +372,66 @@ struct Cluster {
 /// How long a "every member can apply it" answer is good for.
 const MANY_OK_FOR: Duration = Duration::from_secs(10);
 
+/// A fingerprint of the engine settings every replica must share (FNV-1a over their JSON). Peers compare it; a
+/// difference is reported, never acted on (ADR 0015, item 2).
+fn config_fingerprint(c: &Config) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in serde_json::to_string(c).unwrap_or_default().bytes() {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+/// A difference of clocks between two nodes above this is worth a line in the log (ADR 0015, item 3).
+const SKEW_WARN_MS: u64 = 1_000;
+
 /// Ask every other member, every 2 s, which optional commands it can apply (an older build does not know the question
-/// and says so).
+/// and says so), and compare its settings fingerprint and clock with ours. The comparison only feeds two gauges and a
+/// log line; it never refuses anything.
 async fn probe_features(
     me: NodeId,
     peers: BTreeMap<NodeId, Node>,
     security: dibs_raft::PeerSecurity,
     ok: Arc<Mutex<Option<std::time::Instant>>>,
+    hub: Arc<Mutex<Hub>>,
+    mine: String,
 ) {
     let mut net = TcpNetwork::new(security);
+    let (mut warned_skew, mut warned_cfg) = (false, 0u64);
     loop {
         let mut all = true;
+        let (mut skew, mut differ) = (0u64, 0u64);
         for (id, node) in peers.iter().filter(|(id, _)| **id != me) {
-            let f = net.probe(*id, node).await;
-            all &= f.is_some_and(|f| f.iter().any(|x| x == "acquire_many"));
+            let t0 = now_ms();
+            let c = net.probe(*id, node).await;
+            let t1 = now_ms();
+            if let Some(c) = &c {
+                if c.info.now_ms > 0 {
+                    skew = skew.max(c.info.now_ms.abs_diff(t0 + (t1 - t0) / 2));
+                }
+                differ += u64::from(!c.info.config.is_empty() && c.info.config != mine);
+            }
+            all &= c.is_some_and(|c| c.features.iter().any(|x| x == "acquire_many"));
         }
         if all {
             *ok.lock().unwrap() = Some(std::time::Instant::now());
+        }
+        hub.lock().unwrap().metrics.peers_compared(skew, differ);
+        if (skew > SKEW_WARN_MS) != warned_skew {
+            warned_skew = skew > SKEW_WARN_MS;
+            if warned_skew {
+                eprintln!("dibsd: a peer's clock differs from this node's by {skew} ms; a failover to the faster one cuts leases short (docs/deploy.md)");
+            } else {
+                eprintln!("dibsd: peer clocks agree again (within {SKEW_WARN_MS} ms)");
+            }
+        }
+        if differ != warned_cfg {
+            warned_cfg = differ;
+            if differ > 0 {
+                eprintln!("dibsd: {differ} peer(s) run with different engine settings (--max-records and the like); replicas must be started with identical flags (docs/deploy.md)");
+            } else {
+                eprintln!("dibsd: engine settings agree on every peer again");
+            }
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
@@ -1609,6 +1653,8 @@ async fn start_cluster(hub: &Arc<Mutex<Hub>>, opts: &Opts) {
         opts.peers.clone(),
         security.clone(),
         many_ok,
+        hub.clone(),
+        config_fingerprint(&opts.config),
     ));
     tokio::spawn(propose_loop(
         hub.clone(),
@@ -1622,7 +1668,16 @@ async fn start_cluster(hub: &Arc<Mutex<Hub>>, opts: &Opts) {
     let listener = TcpListener::bind(peer_addr)
         .await
         .expect("bind peer address");
-    tokio::spawn(serve_peers(raft.clone(), listener, security));
+    let mine = config_fingerprint(&opts.config);
+    tokio::spawn(serve_peers_info(
+        raft.clone(),
+        listener,
+        security,
+        Arc::new(move || PeerInfo {
+            config: mine.clone(),
+            now_ms: now_ms(),
+        }),
+    ));
 
     // Every node may call this with the same members; only the first takes effect.
     let init = raft.clone();

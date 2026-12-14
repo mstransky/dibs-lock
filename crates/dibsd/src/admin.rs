@@ -48,6 +48,8 @@ pub struct Metrics {
     snapshot_ms: AtomicU64,
     snapshot_failures: AtomicU64,
     no_leader_ms: AtomicU64,
+    peer_skew_ms: AtomicU64,
+    peer_config_mismatches: AtomicU64,
     snapshots_installed: AtomicU64,
 }
 
@@ -107,6 +109,13 @@ impl Metrics {
     }
 
     /// Time this node spent with no leader known (cluster): new writes fail closed meanwhile.
+    /// The largest clock difference to any peer and how many peers report other engine settings, from the last probe.
+    pub fn peers_compared(&self, skew_ms: u64, config_mismatches: u64) {
+        self.peer_skew_ms.store(skew_ms, Relaxed);
+        self.peer_config_mismatches
+            .store(config_mismatches, Relaxed);
+    }
+
     pub fn no_leader(&self, ms: u64) {
         self.no_leader_ms.fetch_add(ms, Relaxed);
     }
@@ -257,6 +266,18 @@ fn render_metrics(hub: &Hub) -> String {
         "no_leader_seconds_total",
         "Seconds this node spent with no leader known (cluster); writes fail closed meanwhile.",
         hub.metrics.no_leader_ms.load(Relaxed) / 1000,
+    );
+    gauge(
+        &mut o,
+        "peer_clock_skew_ms",
+        "Largest clock difference to any other node at the last probe (cluster). A failover to a node whose clock is ahead cuts leases short by this much.",
+        hub.metrics.peer_skew_ms.load(Relaxed),
+    );
+    gauge(
+        &mut o,
+        "peer_config_mismatches",
+        "Other nodes that report different engine settings (--max-records and the like) at the last probe (cluster). Replicas must have identical flags.",
+        hub.metrics.peer_config_mismatches.load(Relaxed),
     );
     counter(
         &mut o,

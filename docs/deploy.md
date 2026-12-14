@@ -174,6 +174,20 @@ log line it cannot read, and says so; an older release cuts such a line off as i
 2. Keep the cluster running until Raft has taken a snapshot past the last use and purged the log before it.
 3. Then downgrade node by node.
 
+### Keep the nodes alike
+
+Two things must be the same on every node, and the nodes now check each other every 2 s and report, never refuse:
+
+- **Engine settings** (`--max-records`, the key, queue and window limits and the like). Every node applies the same log
+  with its own flags, so a set one node refuses and another takes leaves them with different state. Start every node
+  with identical flags. `dibs_peer_config_mismatches` is the number of other nodes that report different settings; alert
+  on it being above 0, and the node logs a line when it changes.
+- **Clocks.** The leader stamps the time on each entry. After a failover to a node whose clock is ahead, plain leases
+  end early by the difference. Run NTP or chrony on every node. `dibs_peer_clock_skew_ms` is the largest difference to
+  another node; alert above a second (the node also logs when it passes one).
+
+A node that does not report (an older build) counts as neither.
+
 A node whose disk fails (full, read-only, fsync error) does not stay up half
 working: it writes a message to stderr and exits with code 2, and the other
 nodes elect a leader and go on. Run it under a supervisor (systemd

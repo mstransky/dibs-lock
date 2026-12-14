@@ -8,7 +8,7 @@ timestamp: 2026-12-13
 # 0015 — Four review findings: options
 
 ## Status
-Proposed. Item 4 is built (option A, 2026-12-14); items 1 to 3 are not. Each finding has a test that passes today and pins the current behaviour (commits
+Proposed. Items 4 (A), 3 (A, D) and 2 (A) are built (2026-12-14); item 1 and the larger fixes for items 2 and 3 are not. Each finding has a test that passes today and pins the current behaviour (commits
 `878d943` and `2c904a4`); a fix changes that test. Related: [0002](0002-in-memory-state-raft-ha.md) (time and the log),
 [0003](0003-report-not-gatekeep.md), [0013](0013-request-for-turn.md) and [0014](0014-acquire-many.md) (the `Caps` request
 that gates a new log entry).
@@ -62,7 +62,7 @@ the flags identical.
   and a decision on which settings are replicated.
 - **D. Do nothing more.**
 
-**Recommend A now, C as the real fix.** A shows the problem the first time it happens and costs little. B is not
+**Recommend A now (built), C as the real fix.** A shows the problem the first time it happens and costs little. B is not
 recommended: it turns a configuration slip into an outage. C is the only option that removes the class of problem; it is
 worth its own ADR once A shows how often nodes disagree.
 
@@ -84,7 +84,7 @@ by whatever they disagreed by at start.
   ADR 0002 would be rewritten.
 - **D. Leave it.** Run NTP or chrony on every node and say so in `docs/deploy.md`.
 
-**Recommend A, with D's sentence in the deploy notes now.** B and C change what a lease means and interact with `resume`;
+**Recommend A (built), with D's sentence in the deploy notes (written).** B and C change what a lease means and interact with `resume`;
 they should not be chosen without first knowing how big the skew is in real deployments. If A shows seconds, the
 sentence is enough. If it shows minutes, C is the principled fix and B the cheap one.
 

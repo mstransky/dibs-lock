@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use dibs_core::{Actor, ActorKind, Command, Config, Reply, Urgency, WorkClass};
 use dibs_raft::{
-    serve_peers, LogStore, Node as Member, NodeId, PeerSecurity, Raft, Request, StateMachine,
-    TcpNetwork,
+    serve_peers, serve_peers_info, LogStore, Node as Member, NodeId, PeerInfo, PeerSecurity, Raft,
+    Request, StateMachine, TcpNetwork,
 };
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
@@ -221,7 +221,7 @@ async fn a_peer_lists_its_features_and_an_older_or_missing_one_gives_none() {
     let server = tokio::spawn(serve_peers(raft, l, PeerSecurity::secret(None)));
     let mut net = TcpNetwork::new(PeerSecurity::secret(None));
     let f = net.probe(9, &member).await.expect("a current node answers");
-    assert!(f.iter().any(|x| x == "acquire_many"), "{f:?}");
+    assert!(f.features.iter().any(|x| x == "acquire_many"), "{f:?}");
     server.abort();
 
     // An older build answers the unknown request with an error line; so does anything else that is not a node.
@@ -247,4 +247,26 @@ async fn a_peer_lists_its_features_and_an_older_or_missing_one_gives_none() {
     let gone_member = Member::new(gone.local_addr().unwrap().to_string(), "");
     drop(gone);
     assert_eq!(net.probe(7, &gone_member).await, None);
+}
+
+/// A node that was given an info callback reports it with its capabilities; one that was not reports empty values.
+#[tokio::test]
+async fn a_peer_reports_its_settings_fingerprint_and_clock() {
+    let nodes = start().await;
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let member = Member::new(l.local_addr().unwrap().to_string(), "");
+    let server = tokio::spawn(serve_peers_info(
+        nodes[&1].raft.clone(),
+        l,
+        PeerSecurity::secret(None),
+        Arc::new(|| PeerInfo {
+            config: "abc".into(),
+            now_ms: 42,
+        }),
+    ));
+    let mut net = TcpNetwork::new(PeerSecurity::secret(None));
+    let got = net.probe(9, &member).await.unwrap();
+    assert_eq!(got.info.config, "abc");
+    assert_eq!(got.info.now_ms, 42);
+    server.abort();
 }

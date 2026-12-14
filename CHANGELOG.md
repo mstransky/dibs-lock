@@ -11,6 +11,10 @@ to the protocol is listed here.
   yet") until the last node is upgraded; there is no flag to set. `--disable-acquire-many` turns it off on a node. Not in
   the SDKs yet; `holdAll` is unchanged and works without it. **Going back to 0.5 or older** after the op was used needs
   the log purged first; see "Upgrading a cluster" in `docs/deploy.md`.
+- Cluster: nodes compare a fingerprint of their engine settings and their clocks every 2 s (the same peer request that
+  carries `Caps`). New gauges `dibs_peer_config_mismatches` and `dibs_peer_clock_skew_ms`, and a log line when a node
+  differs or the clocks pass 1 s apart. Report only: nothing is refused (ADR 0015, items 2 and 3). `docs/deploy.md`
+  says to run NTP and to start every node with the same flags.
 - Fixed (server): the schedule of the cleanup that drops idle per-key event streams was not saved in a snapshot, so a
   restored node cleaned up at other moments than one that kept running, and a key's event `seq` could differ between
   nodes (a watcher resuming after a failover could then get a spurious `gap`). The schedule is now part of the snapshot

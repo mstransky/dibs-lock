@@ -247,7 +247,8 @@ Metrics, all prefixed `dibs_`: gauges `active_keys`, `owned_keys`,
 `cutin_spent_ms_max` (the most any key has spent on cut-in grants since its budget last reset) and
 `cutin_budget_spent_keys` (keys whose cut-in budget is used up; both are computed when scraped),
 `connections`, `uptime_seconds`, `tick_lag_ms` (how late the last expiry tick ran),
-`tick_lag_max_ms`, and with `--data` `snapshot_age_seconds` and
+`tick_lag_max_ms`, in a cluster `peer_clock_skew_ms` (the largest clock difference to another node at the last
+probe) and `peer_config_mismatches` (nodes that report other engine settings), and with `--data` `snapshot_age_seconds` and
 `snapshot_duration_ms` (after the first successful snapshot); counters `requests_total`, `slow_readers_closed_total`, `connections_refused_total`, `rate_limited_total`, `tls_reloads_total`, `tls_reload_failures_total`, `grants_total`,
 `cut_in_grants_total`, `reverts_total`, `claims_ended_total{reason}`
 (`released`/`left`/`expired`/`not_acked`/`broken`), `changes_total`, `reservations_total`, `auth_failures_total`, `turn_requests_total`, `turn_declines_total`, `turn_requests_answered_total` (grants to a waiter with a request open, by any route), `grants_admin_total`,

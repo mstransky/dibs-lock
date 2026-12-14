@@ -62,6 +62,10 @@ struct Cluster {
     no_flush: bool,
     /// Extra `dibsd` arguments for every node.
     extra: Vec<String>,
+    /// Extra arguments for one node only.
+    node_extra: Vec<Vec<String>>,
+    /// Each node's admin (`/metrics`) address, when asked for.
+    admins: Vec<String>,
     /// Held until the cluster is dropped (after its nodes, which are fields above): see `TURN`.
     _turn: std::sync::MutexGuard<'static, ()>,
 }
@@ -76,6 +80,17 @@ impl Cluster {
     }
 
     fn start_with(dir: &Path, no_flush: bool, extra: &[&str]) -> Cluster {
+        Cluster::start_full(dir, no_flush, extra, &[&[], &[], &[]], false)
+    }
+
+    /// `per_node[i]` goes to node `i` only; `admin` gives every node a `/metrics` address (`Cluster::admins`).
+    fn start_full(
+        dir: &Path,
+        no_flush: bool,
+        extra: &[&str],
+        per_node: &[&[&str]],
+        admin: bool,
+    ) -> Cluster {
         let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
         let addrs: Vec<(String, String)> = (0..3).map(|_| (free_addr(), free_addr())).collect();
         let peers = addrs
@@ -91,6 +106,13 @@ impl Cluster {
             dir: dir.to_owned(),
             no_flush,
             extra: extra.iter().map(|a| a.to_string()).collect(),
+            node_extra: per_node
+                .iter()
+                .map(|a| a.iter().map(|x| x.to_string()).collect())
+                .collect(),
+            admins: (0..3)
+                .map(|_| if admin { free_addr() } else { String::new() })
+                .collect(),
             _turn: turn,
         };
         for i in 0..3 {
@@ -111,10 +133,14 @@ impl Cluster {
         ])
         .arg(self.dir.join(format!("n{}", i + 1)))
         .args(&self.extra)
+        .args(&self.node_extra[i])
         .stdout(Stdio::null())
         .stderr(Stdio::null());
         if self.no_flush {
             cmd.arg("--no-flush");
+        }
+        if !self.admins[i].is_empty() {
+            cmd.args(["--admin-listen", &self.admins[i]]);
         }
         self.members[i] = Some(Member {
             child: cmd.spawn().expect("start dibsd"),
@@ -750,5 +776,68 @@ fn compacted_cluster_restarts_with_its_claims() {
         );
         assert_eq!(r["result"], "owner", "k{i}: {r}");
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// One sample of `GET /metrics` on `addr`, or `None` if the node does not answer.
+fn metric(addr: &str, name: &str) -> Option<u64> {
+    use std::io::Read;
+    let mut s = TcpStream::connect(addr).ok()?;
+    s.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    s.write_all(b"GET /metrics HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        .ok()?;
+    let mut text = String::new();
+    s.read_to_string(&mut text).ok()?;
+    text.lines()
+        .find_map(|l| l.strip_prefix(name)?.strip_prefix(' '))?
+        .parse()
+        .ok()
+}
+
+fn wait_metric(addr: &str, name: &str, want: impl Fn(u64) -> bool) -> u64 {
+    let start = Instant::now();
+    loop {
+        let v = metric(addr, name);
+        if let Some(v) = v.filter(|v| want(*v)) {
+            return v;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "{name} on {addr} stayed at {v:?}"
+        );
+        std::thread::sleep(Duration::from_millis(300));
+    }
+}
+
+/// Nodes tell each other a fingerprint of their engine settings and their clock (ADR 0015, items 2 and 3). A node
+/// started with other settings shows up as a mismatch on every node, and nothing is refused because of it; with equal
+/// settings the gauge stays 0 and the clocks agree to well under the one second that would be logged.
+#[test]
+fn nodes_report_other_engine_settings_and_clock_skew_without_refusing_anything() {
+    let dir = std::env::temp_dir().join(format!("dibs-peer-info-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut c = Cluster::start_full(
+        &dir,
+        false,
+        &[],
+        &[&[], &[], &["--max-records", "123456"]],
+        true,
+    );
+    // Node 1 compares itself with node 2 (same) and node 3 (other); node 3 sees two others.
+    wait_metric(&c.admins[0], "dibs_peer_config_mismatches", |v| v == 1);
+    wait_metric(&c.admins[2], "dibs_peer_config_mismatches", |v| v == 2);
+    let skew = wait_metric(&c.admins[0], "dibs_peer_clock_skew_ms", |_| true);
+    assert!(skew < 1_000, "skew {skew} ms on one machine");
+    // Writes still work: a difference is reported, not refused.
+    let (_, r) = c.write(
+        json!({"id": 1, "op": "acquire", "key": "k/1", "actor": {"id": "a", "kind": "human"}, "window_ms": 60000}),
+        Duration::from_secs(20),
+    );
+    assert_eq!(r["result"], "owner", "{r}");
+    // Restart node 3 with the same settings as the rest: the mismatch goes away.
+    c.members[2] = None;
+    c.node_extra[2] = Vec::new();
+    c.spawn(2);
+    wait_metric(&c.admins[0], "dibs_peer_config_mismatches", |v| v == 0);
     let _ = std::fs::remove_dir_all(&dir);
 }
