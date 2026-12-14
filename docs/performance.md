@@ -356,6 +356,31 @@ spread between rounds (many-keys, 20 clients: 29,781 to 31,564 ops/s). The same 
 run showed a hot-key grant-wait p99 of 30 ms against about 17 ms in the other five; it did not repeat. These are
 x86 numbers from one box; the arm64 tables above are another machine and are not comparable.
 
+## 0.5.0 against 0.6 (Windows laptop, 2026-12-14)
+
+The tag `v0.5.0` (`68f8e77`) and 0.6 (`d1327a1`: `acquire_many` with its cluster check, the guarded `break`, the
+peer settings and clock report, `last_sweep` in snapshots) built as release in separate target directories and run
+alternately on the same Windows laptop with nothing else running: two rounds each of
+`dibs-bench dibsd --clients 1,20 --secs 3` and `dibs-bench --core 1000,100000`. Mean of two rounds, acquire reply:
+
+| scenario | 0.5.0 ops/s | 0.6 ops/s | change | p50 0.5.0, 0.6 (us) |
+|---|---:|---:|---:|---:|
+| many-keys, 1 client | 8,173 | 8,275 | +1.3% | 54, 52 |
+| many-keys, 20 clients | 21,241 | 23,960 | +12.8% | 424, 387 |
+| hot-key, 1 client | 7,743 | 8,378 | +8.2% | 55, 50 |
+| hot-key, 20 clients | 1,664 | 1,705 | +2.5% | 331, 321 |
+
+The engine alone: 1,000 keys tick plus expire 1.5 ms on both builds (1.5 and 1.6 against 1.8 and 1.3). With 100,000 held
+keys tick plus expire was 167 ms on 0.5.0 (166 and 167) and 182 ms on 0.6 (167 and 197); serialize 102 ms and 115 ms; the snapshot
+is 32.2 MB on both. The 100,000-key figures vary by about 40% between identical runs (93 to 141 ms serialize in earlier
+runs of the same code), so that difference is noise, not a cost of 0.6. `dibsd.exe` grew from 4,139,520 to 4,213,760
+bytes (+1.8%); no dependency was added, only versions in the lock file moved.
+
+Read it as no change within the noise of two rounds. The ops/s gains (the largest is many-keys with 20 clients) are not
+a claim that 0.6 is faster: the spread between rounds on this laptop is of the same size, and the code for `acquire`,
+`release` and `renew` did not change in 0.6 (the server only compares the op name with two more strings per request). A fresh 0.6 run on a quiet box should be checked
+against the Hetzner tables before 0.6.0 is tagged.
+
 ## Not measured yet
 
 Open-loop load at tens of thousands of requests per second on separate servers (the tool exists, see above; only a

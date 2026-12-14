@@ -16,6 +16,9 @@ to the protocol is listed here.
   (ADR 0015, item 1). Without `token` nothing changes. In a cluster the leader accepts it only while every member
   reports the new `break_guard` feature, else `bad_request` ("not available yet"). `dibs break KEY --token T`. The
   audit `broken` line shows the token.
+- Performance: no change against 0.5.0 within the noise of the laptop runs (many-keys, 1 and 20 clients: +1.3% and
+  +12.8% ops/s; hot-key: +8.2% and +2.5%; snapshot 32.2 MB at 100,000 keys on both; `dibsd` binary +1.8%). See
+  `docs/performance.md`, "0.5.0 against 0.6".
 - Cluster: nodes compare a fingerprint of their engine settings and their clocks every 2 s (the same peer request that
   carries `Caps`). New gauges `dibs_peer_config_mismatches` and `dibs_peer_clock_skew_ms`, and a log line when a node
   differs or the clocks pass 1 s apart. Report only: nothing is refused (ADR 0015, items 2 and 3). `docs/deploy.md`
