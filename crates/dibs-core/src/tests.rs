@@ -3308,12 +3308,12 @@ fn acquire_key(e: &mut Engine, key: &str, who: &str, now: Millis) -> (Reply, Vec
     )
 }
 
-/// Repro for a review finding: which streams a `Tick` drops depends on `last_sweep`, which a snapshot does not carry, so
-/// above `SWEEP_ALWAYS_BELOW` records a node restored from a snapshot cleans up at different moments than one that kept
-/// running. A key's stream restarts at `seq_floor` once dropped, so the same command then gets a different `seq` on each
-/// node. Pins today's behaviour.
+/// Which streams a `Tick` drops depends on `last_sweep`. Above `SWEEP_ALWAYS_BELOW` records cleanup runs at most once a
+/// second, so a restored node must carry the schedule in its snapshot, or it cleans up at other moments than a node that
+/// kept running, a dropped stream restarts at `seq_floor`, and the same entries number a key's events differently
+/// (ADR 0015, item 4).
 #[test]
-fn a_restored_node_cleans_up_at_other_moments_and_numbers_events_differently() {
+fn a_restored_node_follows_the_same_cleanup_schedule_and_numbers_events_alike() {
     let cfg = Config {
         change_log_ttl_ms: 1_000,
         ..Config::default()
@@ -3353,11 +3353,15 @@ fn a_restored_node_cleans_up_at_other_moments_and_numbers_events_differently() {
     both(&mut n, &mut |e| {
         e.apply(Command::Tick, 1_200);
     });
-    // The next event on "s" is numbered from the stream's head: on `a` the stream was dropped and restarts at the
-    // floor, on `b` it carries on.
+    // The next event on "s" is numbered from the stream's head; it is the same on both.
     let head = |e: &Engine| e.changes_since("s", u64::MAX).unwrap_err().seq;
     let (ha, hb) = (head(&n[0]), head(&n[1]));
-    assert_ne!(ha, hb, "both nodes are at {ha}");
+    assert_eq!(ha, hb, "restored node at {ha}, running node at {hb}");
+    // And a snapshot written before the field existed still loads (the schedule then starts over, as it did).
+    let mut v: serde_json::Value = serde_json::to_value(&n[1]).unwrap();
+    v.as_object_mut().unwrap().remove("last_sweep");
+    let old: Engine = serde_json::from_value(v).unwrap();
+    assert_eq!(old.len(), n[1].len());
 }
 
 fn many_filler(e: &mut Engine, key: &str, who: &str, now: Millis) {

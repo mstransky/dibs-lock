@@ -789,8 +789,9 @@ pub struct Engine {
     /// so it skips the scan of every record. Derived, never saved: 0 after a load, which makes the first tick scan.
     #[serde(skip)]
     next_due: Millis,
-    /// When the cleanup passes of `tick` last ran; see `sweep_due`. Derived, never saved.
-    #[serde(skip)]
+    /// When the cleanup passes of `tick` last ran; see `sweep_due`. Saved: which streams a tick drops decides the
+    /// numbers later events get, so every replica, a restored one included, must follow the same schedule (ADR 0015).
+    #[serde(default)]
     last_sweep: Millis,
     /// The latest time any command carried. A command that arrives more than `config.resume_gap_ms` later means nobody
     /// was serving in between (a full outage, a restart); see `resume`. Saved, so a restart can see the gap.

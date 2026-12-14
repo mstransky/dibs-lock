@@ -8,7 +8,7 @@ timestamp: 2026-12-13
 # 0015 — Four review findings: options
 
 ## Status
-Proposed. Nothing here is built. Each finding has a test that passes today and pins the current behaviour (commits
+Proposed. Item 4 is built (option A, 2026-12-14); items 1 to 3 are not. Each finding has a test that passes today and pins the current behaviour (commits
 `878d943` and `2c904a4`); a fix changes that test. Related: [0002](0002-in-memory-state-raft-ha.md) (time and the log),
 [0003](0003-report-not-gatekeep.md), [0013](0013-request-for-turn.md) and [0014](0014-acquire-many.md) (the `Caps` request
 that gates a new log entry).
@@ -104,7 +104,7 @@ key a different head `seq` on each node. Watchers resume with `changes_since(seq
 - **C. Number events without regard to cleanup:** keep `seq_floor` per key forever, or derive the start from the log
   index. Bigger change to `Stream` and to what clients may rely on.
 
-**Recommend A.** One field, deterministic, no cost on the hot path. A restored node whose snapshot comes from an older
+**Recommend A (built).** One field, deterministic, no cost on the hot path. A restored node whose snapshot comes from an older
 build behaves as it does today until its next snapshot. It still needs the `Caps` gate only if replicas of different
 versions may sweep differently, which they already do; no new gate.
 

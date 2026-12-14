@@ -11,6 +11,10 @@ to the protocol is listed here.
   yet") until the last node is upgraded; there is no flag to set. `--disable-acquire-many` turns it off on a node. Not in
   the SDKs yet; `holdAll` is unchanged and works without it. **Going back to 0.5 or older** after the op was used needs
   the log purged first; see "Upgrading a cluster" in `docs/deploy.md`.
+- Fixed (server): the schedule of the cleanup that drops idle per-key event streams was not saved in a snapshot, so a
+  restored node cleaned up at other moments than one that kept running, and a key's event `seq` could differ between
+  nodes (a watcher resuming after a failover could then get a spurious `gap`). The schedule is now part of the snapshot
+  (ADR 0015, item 4). A snapshot from an older build loads as before.
 - Fixed (server): the Raft log loader treated any last line it could not parse as a crash tear and cut it off, even a
   complete line (one that ends in a newline). Such a line may be an acknowledged entry from a newer version, so the node
   now refuses to start with an error that names the problem. Only a last line without a newline is cut off.
