@@ -60,7 +60,7 @@ Take **B**.
 - **Going back to an older build.** Stop using the op first. Its entries stay in the log until a snapshot has covered
   them and the log before it is purged (up to 1,000 entries are kept after a snapshot). The log loader no longer cuts
   off a complete line it cannot parse: it refuses to start, with an error that says so, because that line may be an
-  acknowledged entry from a newer version. Only an unfinished last line (no newline) is a crash tear. An older build
+  acknowledged entry from a newer version. Only an unfinished last line (no newline), or a whole last line that is not JSON with nothing valid after it, is a crash tear. An older build
   cuts such a line off, so it must not be started on a log that still holds an `acquire_many` entry; see
   `docs/deploy.md`.
 - **Speed.** The check pass is N hash lookups and the take pass is N inserts, in one apply. `Acquire` is unchanged.

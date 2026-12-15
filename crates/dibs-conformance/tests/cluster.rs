@@ -854,7 +854,7 @@ fn a_guarded_break_goes_through_the_cluster_and_a_retry_ends_nothing() {
     let (_, b) = c.write(take(2, "bob"), Duration::from_secs(20));
     assert_eq!(a["result"], "owner", "{a}");
     assert_eq!(b["result"], "queued", "{b}");
-    let brk = json!({"id": 3, "op": "break", "key": "g/1", "token": a["token"]});
+    let brk = json!({"id": 3, "op": "break_owner", "key": "g/1", "token": a["token"]});
     // The first probe round must pass before the leader takes the guarded form.
     let (_, r) = many_when_ready(&c, brk.clone());
     assert_eq!(r["result"], "ok", "{r}");

@@ -34,16 +34,16 @@ fix.
 `break` names the key, not the owner it means to end. The reply can be lost after the break was applied; the retry then
 ends whoever holds the key now. Naming `then` is already safe (the retry gets `not_queued`). The plain form is not.
 
-- **A. An optional `token` on `break`: end the hold only if it is still this one.** Without `token` nothing changes. With
+- **A. A guard on `break`: end the hold only if it is still this one.** Built as a separate op, `break_owner` (`key`, `token`); `break` is unchanged. With
   it, a different or missing owner answers `unknown_token` and nothing is ended. The tool for an administrator reads the
   owner, then breaks that token.
 - **B. Make `token` required.** Closes the hole for every client. Breaks every existing caller and script.
 - **C. Leave it, document it.** Tell administrators to name `then`, or to read `status` first. Costs nothing, and keeps the
   hazard for anyone who does not read the note.
 
-Cost of A: a new field on a replicated command. Nothing in the code rejects unknown fields, so an older node would
-silently ignore the guard and end the hold anyway, and replicas would disagree. So A needs the `Caps` gate: the leader
-accepts a guarded `break` only while every member reports it, as for `acquire_many`.
+Cost of A: a new replicated command. As a field on `break` an older node would silently ignore the guard (nothing
+rejects unknown fields) and end the hold anyway, so it is its own op: an older node fails loudly on it. It also needs the
+`Caps` gate: the leader accepts `break_owner` only while every member reports `break_guard`, as for `acquire_many`.
 
 **Recommend A (built)**, with the audit line stating the token. B can follow in a later major version.
 

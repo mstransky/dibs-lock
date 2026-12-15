@@ -417,25 +417,44 @@ async fn a_failed_fsync_is_not_acknowledged() {
     failing_disk_is_never_acknowledged(Fault::SyncFails, 0).await;
 }
 
-/// A whole line (newline and all) that this build cannot read is not a crash tear: it may be an entry a newer
-/// version acknowledged. Open refuses and leaves the file as it was, instead of cutting the entry off.
-#[tokio::test]
-async fn a_complete_line_that_does_not_parse_is_refused_not_dropped() {
-    let dir = std::env::temp_dir().join(format!("dibs-raft-future-{}", std::process::id()));
+/// An entry of this build's own shape, with the command swapped for one it does not know: what a newer version could
+/// have acknowledged. Parseable JSON, not parseable as a record.
+fn a_record_from_a_newer_version(path: &std::path::Path) -> Vec<u8> {
+    let text = std::fs::read_to_string(path).unwrap();
+    let line = text
+        .lines()
+        .rev()
+        .find(|l| l.contains("\"op\":\"acquire\""))
+        .expect("an entry with a command");
+    let mut v = line.replace("\"op\":\"acquire\"", "\"op\":\"a_command_from_the_future\"");
+    v.push('\n');
+    v.into_bytes()
+}
+
+async fn a_log_with_one_entry(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("dibs-raft-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let (raft, _sm) = start(&dir, true, true).await;
     raft.client_write(Request::new(acquire("a", "alice"), 100))
         .await
         .unwrap();
     raft.shutdown().await.unwrap();
+    dir
+}
+
+/// A whole line (newline and all) that this build cannot read, but that is JSON, is not a crash tear: it may be an
+/// entry a newer version acknowledged. Open refuses and leaves the file as it was, instead of cutting the entry off.
+#[tokio::test]
+async fn a_complete_line_that_does_not_parse_is_refused_not_dropped() {
+    let dir = a_log_with_one_entry("future").await;
     let path = dir.join("raft.log");
-    let mut f = std::fs::OpenOptions::new()
+    let future = a_record_from_a_newer_version(&path);
+    std::fs::OpenOptions::new()
         .append(true)
         .open(&path)
+        .unwrap()
+        .write_all(&future)
         .unwrap();
-    f.write_all(b"{\"Entry\":{\"payload\":{\"op\":\"a_command_from_the_future\"}}}\n")
-        .unwrap();
-    drop(f);
     let before = std::fs::read(&path).unwrap();
     let err = LogStore::open(&dir, true).err().expect("must refuse");
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
@@ -445,5 +464,56 @@ async fn a_complete_line_that_does_not_parse_is_refused_not_dropped() {
         before,
         "the file was changed"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// After a power cut a file system can leave zeroed or stale blocks at the end, and a whole last line of them is
+/// not JSON. That is a tear that happens to end in a newline: the node starts, and cuts it off.
+#[tokio::test]
+async fn a_last_line_of_garbage_is_cut_off_like_a_tear() {
+    let dir = a_log_with_one_entry("garbage-tail").await;
+    let path = dir.join("raft.log");
+    let before = std::fs::read(&path).unwrap();
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
+    f.write_all(
+        b"\0\0\0\0\0\0\0\0 rest of a record\"}}
+",
+    )
+    .unwrap();
+    drop(f);
+    LogStore::open(&dir, true).expect("a garbage tail must not stop the node");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Garbage with records after it is damage in the middle of the journal, not a tear: refuse, change nothing.
+#[tokio::test]
+async fn garbage_followed_by_a_record_is_refused() {
+    let dir = a_log_with_one_entry("garbage-middle").await;
+    let path = dir.join("raft.log");
+    let good = std::fs::read(&path).unwrap();
+    let last = good
+        .split_inclusive(|b| *b == b'\n')
+        .next_back()
+        .unwrap()
+        .to_vec();
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
+    f.write_all(
+        b"\0\0\0\0 damaged
+",
+    )
+    .unwrap();
+    f.write_all(&last).unwrap();
+    drop(f);
+    let before = std::fs::read(&path).unwrap();
+    let err = LogStore::open(&dir, true).err().expect("must refuse");
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(std::fs::read(&path).unwrap(), before);
     let _ = std::fs::remove_dir_all(&dir);
 }

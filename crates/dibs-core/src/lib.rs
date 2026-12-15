@@ -482,10 +482,20 @@ pub enum Command {
     Break {
         key: String,
         #[serde(default)]
-        token: Option<Token>,
-        #[serde(default)]
         then: Option<Token>,
         /// Who ended it (the server fills this from the authenticated client); for the audit only.
+        #[serde(default)]
+        by: Option<String>,
+    },
+    /// `Break`, but only if `token` is the owner's: another owner (or none) answers `unknown_token` and nothing
+    /// changes, so a retried break cannot end the next owner's hold (ADR 0015). A separate command, not a field on
+    /// `Break`, so a node that does not know it fails loudly (an unknown op) instead of ignoring the guard and
+    /// ending the hold anyway. A cluster proposes it only when every member reports the `break_guard` feature.
+    BreakOwner {
+        key: String,
+        token: Token,
+        #[serde(default)]
+        then: Option<Token>,
         #[serde(default)]
         by: Option<String>,
     },
@@ -990,9 +1000,10 @@ impl Engine {
                 token,
                 duration_ms,
             } => self.reserve(&key, token, duration_ms, true, now, &mut ev),
-            Command::Break {
+            Command::Break { key, then, .. } => self.break_hold(&key, None, then, now, &mut ev),
+            Command::BreakOwner {
                 key, token, then, ..
-            } => self.break_hold(&key, token, then, now, &mut ev),
+            } => self.break_hold(&key, Some(token), then, now, &mut ev),
             Command::RequestTurn {
                 key,
                 token,
@@ -1076,6 +1087,11 @@ impl Engine {
     fn note_due(&mut self, reply: &Reply, ev: &[Event]) {
         if let Reply::Owner { expires_at, .. } | Reply::Viewer { expires_at, .. } = reply {
             self.next_due = self.next_due.min(*expires_at);
+        }
+        if let Reply::Owners { owners } = reply {
+            for h in owners {
+                self.next_due = self.next_due.min(h.expires_at);
+            }
         }
         for e in ev {
             if let Event::Granted { expires_at, .. } | Event::Reverted { expires_at, .. } = e {

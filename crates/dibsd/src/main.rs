@@ -367,19 +367,33 @@ struct Cluster {
     /// For each optional feature (`dibs_raft::FEATURES`): when every other member last said it can apply it. The leader
     /// proposes such a command only while this is recent, so a member that still runs an older build never receives
     /// an entry it cannot read or would read differently.
-    ready: Arc<Mutex<HashMap<&'static str, std::time::Instant>>>,
+    ready: Ready,
+}
+
+type Ready = Arc<Mutex<HashMap<&'static str, std::time::Instant>>>;
+
+/// Whether every other member said, recently, that it can apply `feature`.
+fn feature_fresh(ready: &Ready, feature: &str) -> bool {
+    ready
+        .lock()
+        .unwrap()
+        .get(feature)
+        .is_some_and(|t| t.elapsed() < FEATURE_OK_FOR)
+}
+
+/// The optional feature (see `dibs_raft::FEATURES`) a command needs every member to have.
+fn feature_for(cmd: &Command) -> Option<&'static str> {
+    match cmd {
+        Command::AcquireMany { .. } => Some("acquire_many"),
+        Command::BreakOwner { .. } => Some("break_guard"),
+        _ => None,
+    }
 }
 
 impl Cluster {
     /// Whether the leader may propose a command that needs `feature` (a single node always may).
     fn can_apply_everywhere(&self, feature: &str) -> bool {
-        self.peers.len() == 1
-            || self
-                .ready
-                .lock()
-                .unwrap()
-                .get(feature)
-                .is_some_and(|t| t.elapsed() < FEATURE_OK_FOR)
+        self.peers.len() == 1 || feature_fresh(&self.ready, feature)
     }
 }
 
@@ -545,6 +559,7 @@ async fn propose_loop(
     hub: Arc<Mutex<Hub>>,
     raft: Raft,
     single: bool,
+    ready: Ready,
     mut rx: UnboundedReceiver<Proposal>,
 ) {
     while let Some(p) = rx.recv().await {
@@ -552,6 +567,16 @@ async fn propose_loop(
             let _ = raft.client_write_ff(p.req, None).await;
             continue;
         };
+        // The check in `handle` ran when the request came in, and a leader change can land between it and here: this
+        // node may have become the leader since, or a member may have stopped answering. Ask again at the last moment.
+        if let Some(f) = feature_for(&p.req.cmd) {
+            if !single && !feature_fresh(&ready, f) {
+                let r = json!({"id": id, "result": "error", "code": "bad_request",
+                    "message": format!("{f} is not available yet: some member of the cluster does not report that it can apply it (still on an older version?)")});
+                let _ = tx.send(annotate(r).to_string());
+                continue;
+            }
+        }
         // A stranded leader would take the entry and never commit it.
         let stranded = {
             let m = raft.metrics().borrow_watched().clone();
@@ -953,7 +978,7 @@ impl Hub {
                 ),
             );
         }
-        if matches!(op, "break" | "requests") && !who.break_ {
+        if matches!(op, "break" | "break_owner" | "requests") && !who.break_ {
             return deny(
                 "forbidden",
                 format!("`{}` has no `+break` capability in the auth file", who.name),
@@ -1023,7 +1048,7 @@ impl Hub {
             return refusal;
         }
         // The audit names who broke a hold: the authenticated client, never a name the caller sends.
-        if op == "break" {
+        if matches!(op, "break" | "break_owner") {
             let by = self.who.get(&conn).map(|w| json!(w.name));
             if let Some(o) = req.as_object_mut() {
                 match by {
@@ -1037,14 +1062,15 @@ impl Hub {
             return json!({"id": id, "result": "error", "code": "bad_request",
                 "message": "a reservation must survive a restart: start dibsd with --data (or as a cluster node; --dev is for tests)"});
         }
-        // A guarded break carries a field an older node would ignore, and so end the hold anyway: the leader holds it
-        // back until every member reports `break_guard`. A follower falls through to `not_leader` as usual.
-        if op == "break" && req.get("token").is_some_and(|t| !t.is_null()) {
+        // A guarded break is a command an older node cannot read: the leader holds it back until every member reports
+        // `break_guard`. A follower falls through to `not_leader` as usual. (An older server answers the unknown op
+        // `bad_request` itself, so the guard is never silently dropped.)
+        if op == "break_owner" {
             if let Some(c) = &self.cluster {
                 let lead = c.raft.metrics().borrow_watched().current_leader == Some(c.me);
                 if lead && !c.can_apply_everywhere("break_guard") {
                     return json!({"id": id, "result": "error", "code": "bad_request",
-                        "message": "a break with a token is not available yet: some member of the cluster does not report that it can apply it (still on an older version?)"});
+                        "message": "break_owner is not available yet: some member of the cluster does not report that it can apply it (still on an older version?)"});
                 }
             }
         }
@@ -1675,7 +1701,7 @@ async fn start_cluster(hub: &Arc<Mutex<Hub>>, opts: &Opts) {
         me,
         opts.peers.clone(),
         security.clone(),
-        ready,
+        ready.clone(),
         hub.clone(),
         config_fingerprint(&opts.config),
     ));
@@ -1683,6 +1709,7 @@ async fn start_cluster(hub: &Arc<Mutex<Hub>>, opts: &Opts) {
         hub.clone(),
         raft.clone(),
         opts.peers.len() == 1,
+        ready,
         rx,
     ));
     tokio::spawn(stop_when_raft_stops(raft.clone()));

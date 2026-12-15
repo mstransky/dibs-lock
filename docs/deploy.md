@@ -167,7 +167,7 @@ enable.
 
 Going back is the risky direction. An entry from a newer release stays in the log until a snapshot has covered it and
 the log before it is purged (up to 1,000 entries are kept after a snapshot). This release refuses to start on a complete
-log line it cannot read, and says so; an older release cuts such a line off as if it were a crash tear. To go back:
+log line it cannot read when that line is JSON or valid records follow it, and says so; an older release cuts such a line off as if it were a crash tear. To go back:
 
 1. Stop using the new op (for `acquire_many`, clients fall back to `holdAll`, or start the nodes with
    `--disable-acquire-many`).

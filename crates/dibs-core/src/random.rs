@@ -228,12 +228,23 @@ impl Run {
                 token: self.token(),
                 duration_ms: 1 + self.rng.below(4_000),
             },
-            94 => Command::Break {
-                key,
-                token: self.rng.chance(25).then(|| self.token()),
-                then: self.rng.chance(40).then(|| self.token()),
-                by: None,
-            },
+            94 => {
+                let then = self.rng.chance(40).then(|| self.token());
+                if self.rng.chance(50) {
+                    Command::BreakOwner {
+                        key,
+                        token: self.token(),
+                        then,
+                        by: None,
+                    }
+                } else {
+                    Command::Break {
+                        key,
+                        then,
+                        by: None,
+                    }
+                }
+            }
             95..=96 => Command::RequestTurn {
                 key,
                 token: self.token(),
@@ -247,6 +258,23 @@ impl Run {
                 to: self.token(),
                 note: None,
             },
+            98 => {
+                let mut keys = vec![key];
+                for _ in 0..self.rng.below(3) {
+                    let k = self.key();
+                    if !keys.contains(&k) {
+                        keys.push(k);
+                    }
+                }
+                Command::AcquireMany {
+                    keys,
+                    actor: self.actor(),
+                    class: WorkClass::Long,
+                    urgency: Urgency::Normal,
+                    window_ms,
+                    intent: None,
+                }
+            }
             _ => Command::Tick,
         }
     }

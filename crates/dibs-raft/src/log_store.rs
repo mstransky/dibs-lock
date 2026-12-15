@@ -120,24 +120,35 @@ impl LogStore {
             let mut good = 0;
             let mut lines = bytes.split_inclusive(|b| *b == b'\n');
             for line in lines.by_ref() {
-                // Only a line without its newline can be the tear of a crash: the newline is the last byte of
-                // a record, so a record that was written whole ends with it. A whole line that does not parse is
-                // not a tear. It is damage, or a record from a newer version (for example a command this build
-                // does not know), and cutting it off would silently drop an entry that was acknowledged.
-                let Some(body) = line.strip_suffix(
-                    b"
-",
-                ) else {
+                // A line without its newline is the tear of a crash: the newline is the last byte of a record, so a
+                // record that was written whole ends with it. A whole line that does not parse is not a tear when
+                // it is JSON (a record from a newer version, say a command this build does not know: cutting it off
+                // would drop an entry that was acknowledged) or when valid records follow it (damage in the middle).
+                // A whole last line that is not JSON at all, such as zeroed or stale blocks a file system left
+                // after a power cut with `--no-flush`, is a tear that happens to end in a newline.
+                let Some(body) = line.strip_suffix(b"\n") else {
                     break;
                 };
                 let Ok(rec) = serde_json::from_slice::<Rec>(body) else {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!(
-                            "{}: record at byte {good} is complete but not readable: damaged, or written by a newer dibsd;                              refusing to start rather than drop it",
-                            path.display()
-                        ),
-                    ));
+                    let rest = &bytes[good..];
+                    let json_follows = rest
+                        .split(|b| *b == b'\n')
+                        .any(|l| serde_json::from_slice::<serde_json::Value>(l).is_ok());
+                    if json_follows {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!(
+                                "{}: record at byte {good} is complete but not readable: damaged, or written by a newer dibsd; refusing to start rather than drop it",
+                                path.display()
+                            ),
+                        ));
+                    }
+                    eprintln!(
+                        "{}: cutting off {} bytes at byte {good} that are not a record (a crash can leave this)",
+                        path.display(),
+                        rest.len()
+                    );
+                    break;
                 };
                 inner.replay(rec);
                 good += line.len();

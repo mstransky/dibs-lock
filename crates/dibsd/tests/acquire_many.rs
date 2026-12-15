@@ -1,4 +1,4 @@
-//! `acquire_many` (ADR 0014) over the wire: off by default, then all or nothing.
+//! `acquire_many` (ADR 0014) over the wire: all or nothing.
 
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};

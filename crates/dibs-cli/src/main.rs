@@ -1107,8 +1107,10 @@ fn main() {
         }
         "break" => {
             let key = a.arg(0, "key");
+            // With --token only that owner's hold is ended: a different op, so a server that lacks it says so.
             let mut req = json!({"op": "break", "key": key});
             if let Some(t) = a.num("token") {
+                req["op"] = json!("break_owner");
                 req["token"] = json!(t);
             }
             if let Some(t) = a.num("then") {
