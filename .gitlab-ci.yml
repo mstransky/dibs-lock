@@ -106,7 +106,9 @@ java-sdk:
     - (cd testcontainers && mvn -B install)   # skipped without Docker
     - (cd starter && mvn -B -q install)
     - (cd starter-test && mvn -B -q install)
-    - (cd ../../examples/notes-api-spring && mvn -B test)
+    # the example takes the version just installed above; the published one comes from the GitLab registry, which rate-limits (429)
+    - V=$(mvn -B -q help:evaluate -Dexpression=project.version -DforceStdout)
+    - (cd ../../examples/notes-api-spring && mvn -B test -Ddibs.version=$V)
     - cd ../../examples/notes-sidecar-java
     - javac -d out ../../sdk/java/src/main/java/dev/dibs/*.java NotesServer.java NotesServerTest.java
     - java -cp out NotesServerTest

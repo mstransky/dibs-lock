@@ -13,6 +13,8 @@
   <version>0.1.0</version>
   <properties>
     <java.version>11</java.version>
+    <!-- the published version; CI passes -Ddibs.version=<the one it just built> so it does not download -->
+    <dibs.version>0.5.0</dibs.version>
   </properties>
   <repositories>
     <!-- the Dibs Java packages, 0.5.0, are in the GitLab Package Registry (readable without a login) -->
@@ -25,8 +27,8 @@
     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-web</artifactId></dependency>
     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-data-jpa</artifactId></dependency>
     <dependency><groupId>com.h2database</groupId><artifactId>h2</artifactId><scope>runtime</scope></dependency>
-    <dependency><groupId>io.gitlab.mstransky</groupId><artifactId>dibs-spring-boot-starter</artifactId><version>0.5.0</version></dependency>
-    <dependency><groupId>io.gitlab.mstransky</groupId><artifactId>dibs-spring-boot-starter-test</artifactId><version>0.5.0</version><scope>test</scope></dependency>
+    <dependency><groupId>io.gitlab.mstransky</groupId><artifactId>dibs-spring-boot-starter</artifactId><version>${dibs.version}</version></dependency>
+    <dependency><groupId>io.gitlab.mstransky</groupId><artifactId>dibs-spring-boot-starter-test</artifactId><version>${dibs.version}</version><scope>test</scope></dependency>
     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-test</artifactId><scope>test</scope></dependency>
   </dependencies>
 </project>
