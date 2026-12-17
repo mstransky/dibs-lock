@@ -444,6 +444,8 @@ async fn probe_features(
                 c.as_ref()
                     .is_some_and(|c| c.features.iter().any(|x| x == f))
             });
+            // a peer that does not confirm a feature ends its freshness now, not when the round is over
+            ok.lock().unwrap().retain(|f, _| all.contains(f));
         }
         {
             // a feature a peer did not confirm this round stops counting at once; a confirmed one counts from the

@@ -90,6 +90,10 @@ One key or several, by SDK (`guardAll` and the body forms release what the call 
 Options for a set are the ones of `hold` that apply to every key: `window`, `class`, `urgency`, `intent`, `actor`.
 Each lease keeps its own heartbeat, token (a fencing token per key) and release.
 
+Known limit: which keys are "borrowed" is read just before the call. If the same actor changes a key's hold through
+another client in that gap, the SDK can misjudge it, and an undo may then release a hold it did not create or keep one it
+did. The reply does not say which tokens are new; a flag for that would be a protocol change (see the roadmap).
+
 The call only gives back what it created. Leases it returns are the caller's: closing one releases that key, also a borrowed
 one, so close only what you meant to give up.
 
