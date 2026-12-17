@@ -1108,6 +1108,43 @@ class WithoutAcquireMany(unittest.TestCase):
         finally:
             srv.stop()
 
+    def test_a_one_shot_intent_reaches_every_key_of_the_fallback(self):
+        srv = DibsTestServer("--disable-acquire-many", exe=EXE)
+        try:
+            a = dibs.Client(srv.endpoint, dibs.Actor("alice", "human"))
+            sent, real = [], a._request
+            def spy(req, *x, **kw):
+                sent.append(dict(req))
+                return real(req, *x, **kw)
+            a._request = spy
+            leases = a.hold_all(["hi/1", "hi/2"], intent=iter(["delete"]))
+            self.assertEqual([r.get("intent") for r in sent if r["op"] == "acquire"], [["delete"], ["delete"]])
+            for l in leases:
+                l.release()
+        finally:
+            srv.stop()
+
+
+class HoldAllAckFails(unittest.TestCase):
+    def test_a_failed_ack_releases_every_key_of_the_set(self):
+        srv = DibsTestServer(exe=EXE)
+        try:
+            a = dibs.Client(srv.endpoint, dibs.Actor("alice", "human"))
+            b = dibs.Client(srv.endpoint, dibs.Actor("bob", "human"))
+            real = a._request
+            def spy(req, *x, **kw):
+                if req["op"] == "renew":
+                    raise dibs.DibsProtocolError("internal", "ack failed")
+                return real(req, *x, **kw)
+            a._request = spy
+            with self.assertRaises(dibs.DibsProtocolError):
+                a.hold_all(["ha/1", "ha/2", "ha/3"])
+            a._request = real
+            for k in ("ha/1", "ha/2", "ha/3"):
+                self.assertIsNone(b.status(k), k)  # none left held until it expires
+        finally:
+            srv.stop()
+
 
 if __name__ == "__main__":
     unittest.main()
