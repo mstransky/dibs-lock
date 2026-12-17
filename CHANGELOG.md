@@ -3,7 +3,7 @@
 Versions are git tags. Until 1.0 the wire protocol (`docs/protocol.md`) and the SDK APIs may still change; every change
 to the protocol is listed here.
 
-## Unreleased
+## 0.6.0 (2026-12-17)
 
 - Protocol: new op `acquire_many` takes up to 32 keys in one replicated step, all or nothing, never queueing (ADR 0014).
   Reply `owners` or `busy_many` (every blocker). In a cluster the leader proposes it only while every other member has
@@ -11,6 +11,9 @@ to the protocol is listed here.
   yet") until the last node is upgraded; there is no flag to set. `--disable-acquire-many` turns it off on a node. All four SDKs
   use it in `holdAll` / `guardAll` and fall back to one `acquire` per key on `bad_request`. **Going back to 0.5 or older** after the op was used needs
   the log purged first; see "Upgrading a cluster" in `docs/deploy.md`.
+- SDKs: `holdAll` known limit: which keys count as "borrowed" (held by the same actor through another client) is read
+  just before the call, so a change in that gap can make an undo release or keep the wrong hold. The reply does not say
+  which tokens are new; a flag for it would be a protocol change (`docs/sdk-spec.md`).
 - Protocol: a new op `break_owner` (`key`, `token`, `then?`) ends the hold only if `token` is the owner's. A different owner
   (or none) answers `unknown_token` and nothing is ended, so a retry of a break whose reply was lost cannot end the next
   owner's hold (ADR 0015, item 1). `break` is unchanged. It is a separate op, not a field on `break`, so a node that
