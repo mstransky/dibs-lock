@@ -409,8 +409,13 @@ public sealed class DibsClient : IDibsClient
                 var token = ow.GetProperty("token").GetInt64();
                 var lease = new Lease(this, key, token, o.Window, o.IdempotencyKey is null ? Guid.NewGuid().ToString("N") : $"{o.IdempotencyKey}/{key}", o.OnQueued);
                 _leases[token] = lease;
+                made.Add(lease); // every grant is known to the undo before the first ack
+            }
+            foreach (var lease in made)
+            {
+                var key = lease.Key;
+                var token = lease.Token;
                 lease.Start();
-                made.Add(lease);
                 // the ack right after a grant (design rule 5)
                 var ack = await CallAsync(c => c.RenewAsync(key, token, ct), o.Window, ct);
                 if (ack.Result != "owner") throw new DibsProtocolException("not_granted", $"expected owner, got {ack.Result}");

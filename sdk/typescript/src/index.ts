@@ -624,11 +624,13 @@ export class Client {
     }
     const made: Lease[] = [];
     try {
-      for (const ow of r.owners as Msg[]) {
+      for (const ow of r.owners as Msg[]) {  // every grant is known to the undo before the first ack
         const lease = new Lease(this, ow.key, ow.token, windowMs);
         this.leases.set(ow.token, lease);
         made.push(lease);
-        await this.send({ op: "renew", key: ow.key, token: ow.token });  // the ack after a grant, then keep it alive
+      }
+      for (const lease of made) {
+        await this.send({ op: "renew", key: lease.key, token: lease.token });  // the ack after a grant, then keep it alive
         lease.start();
       }
     } catch (e) {

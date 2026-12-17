@@ -283,8 +283,10 @@ public final class Dibs implements AutoCloseable {
                 long token = num(m.get("token"));
                 Lease lease = new Lease(this, (String) m.get("key"), token, windowMs);
                 leases.put(token, lease);
-                made.add(lease);
-                send(map("op", "renew", "key", lease.key(), "token", token)); // the ack after a grant, then keep it alive
+                made.add(lease); // every grant is known to the undo before the first ack
+            }
+            for (Lease lease : made) {
+                send(map("op", "renew", "key", lease.key(), "token", lease.token())); // the ack after a grant, then keep it alive
                 lease.start();
             }
         } catch (RuntimeException e) {

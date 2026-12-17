@@ -427,6 +427,7 @@ async fn probe_features(
     let mut net = TcpNetwork::new(security);
     let (mut warned_skew, mut warned_cfg) = (false, 0u64);
     loop {
+        let round_start = std::time::Instant::now();
         let mut all: Vec<&str> = dibs_raft::FEATURES.to_vec();
         let (mut skew, mut differ) = (0u64, 0u64);
         for (id, node) in peers.iter().filter(|(id, _)| **id != me) {
@@ -444,8 +445,14 @@ async fn probe_features(
                     .is_some_and(|c| c.features.iter().any(|x| x == f))
             });
         }
-        for f in all {
-            ok.lock().unwrap().insert(f, std::time::Instant::now());
+        {
+            // a feature a peer did not confirm this round stops counting at once; a confirmed one counts from the
+            // start of the round, so a slow round cannot make an early answer look fresh
+            let mut ok = ok.lock().unwrap();
+            ok.retain(|f, _| all.contains(f));
+            for f in all {
+                ok.insert(f, round_start);
+            }
         }
         hub.lock().unwrap().metrics.peers_compared(skew, differ);
         if (skew > SKEW_WARN_MS) != warned_skew {

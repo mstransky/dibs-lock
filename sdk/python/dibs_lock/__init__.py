@@ -790,7 +790,7 @@ class Client:
         req: dict = {"op": "acquire_many", "keys": keys, "actor": who.to_json(), "window_ms": int(win * 1000),
                      "class": "short" if kw.get("short") else "long", "urgency": kw.get("urgency", "normal")}
         if kw.get("intent"):
-            req["intent"] = list(kw["intent"])
+            kw["intent"] = req["intent"] = list(kw["intent"])  # a one-shot iterable must survive for the fallback
         try:
             r = self._request(req)
         except DibsProtocolError as e:
@@ -803,10 +803,11 @@ class Client:
                                for b in sorted(r.get("blockers") or [], key=lambda b: self._order(b["key"]))])
         made: list = []
         try:
-            for o in r["owners"]:
+            for o in r["owners"]:  # every grant is known to the undo before the first ack, so a failed ack leaves none behind
                 lease = Lease(self, o["key"], int(o["token"]), win, str(uuid.uuid4()))
                 self._leases[lease.token] = lease
                 made.append(lease)
+            for lease in made:
                 self._request({"op": "renew", "key": lease.key, "token": lease.token})  # the ack after a grant (design rule 5)
                 lease._ok_at = time.monotonic()
                 lease._thread.start()
