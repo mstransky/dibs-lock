@@ -104,7 +104,7 @@
 <button class="themebtn" id="themebtn" type="button">Light / dark</button>
 <div class="wrap">
   <h1>A day with Dibs</h1>
-  <p class="lead">One record, <code>title/42</code>. Start with the <b>simple</b> story (two people and a watcher), then see the <b>advanced</b> one: a nightly job that checks the line and comes back later, a statistics agent that Ann lets go ahead by hand, and an urgent security correction. Then <b>offline work</b>: Ann reserves the record, closes her laptop, and comes back; and an <b>administrator break</b> when she does not. Every move is something Dibs really does (<a href="design.md">design rules</a>, <a href="protocol.md">protocol</a>).</p>
+  <p class="lead">One record, <code>title/42</code> (and, near the end of the advanced story, a second one, <code>price/42</code>). Start with the <b>simple</b> story (two people and a watcher), then see the <b>advanced</b> one: a nightly job that checks the line and comes back later, a statistics agent that Ann lets go ahead by hand, an urgent security correction, and a change that needs <b>two IDs at once</b> (step 13). Then <b>offline work</b>: Ann reserves the record, closes her laptop, and comes back; and an <b>administrator break</b> when she does not. Every move is something Dibs really does (<a href="design.md">design rules</a>, <a href="protocol.md">protocol</a>).</p>
   <div class="tabs"><button class="c main" id="tab-simple" type="button">Simple usage</button> <button class="c" id="tab-adv" type="button">Advanced usage</button> <button class="c" id="tab-res" type="button">Offline work</button> <button class="c" id="tab-req" type="button">Request for turn</button> <button class="c" id="tab-brk" type="button">Administrator break</button></div>
 
   <div class="controls">
@@ -116,7 +116,7 @@
   </div>
 
   <div class="stage" id="stage" aria-label="Animated diagram of who owns the record and who waits">
-    <div class="rec"><span>record <b>title/42</b></span><span>version <span class="ver" id="ver">v7</span></span></div>
+    <div class="rec"><span id="recname">record <b>title/42</b></span><span>version <span class="ver" id="ver">v7</span></span></div>
     <div class="lane own"><span>owner</span></div>
     <div class="lane sus"><span>keeps the key for later</span></div>
     <div class="lane que"><span>waiting, first in line on the left</span></div>
@@ -181,7 +181,15 @@
       { h: "Ben saves, and the record is free again", p: "The line is empty. Nobody overwrote anybody.", r: "Release carries the change; the record goes idle.",
         ver: "v11", ping: "changed: title", pos: { ben: ["gone"], dana: ["view", 0] } },
       { h: "The nightly job comes back", p: "Later the job tries again. The key is free, so it becomes the owner at once, with no wait.", r: "Event: <code>granted</code> (immediate).",
-        lease: true, pos: { job: ["own"], dana: ["view", 0] } }
+        lease: true, pos: { job: ["own"], dana: ["view", 0] } },
+      { h: "Later, one change needs two records", p: "Ben has to change <code>title/42</code> and <code>price/42</code> together. He asks for both in one call. Both are free, so he gets both at once, one token for each. Asking for a set never puts him in a line.", r: "<code>acquire_many</code> (SDK <code>holdAll</code>): all or nothing, up to 32 keys, sorted by key. Event: <code>granted</code> (immediate) per key.",
+        rec: "records <b>title/42</b> + <b>price/42</b>", ver: "v11", lease: true, pos: { ben: ["own"], dana: ["view", 0] } },
+      { h: "Ann wants just one of them: a single ID still queues", p: "Ann needs only <code>title/42</code>. That is an ordinary claim on one key, so she joins the line behind Ben, exactly as in the simple story.", r: "<code>acquire</code> on one key may wait. One ID, or many: the key decides who is owner, not the call.",
+        rec: "records <b>title/42</b> + <b>price/42</b>", ver: "v11", lease: true, pos: { ben: ["own"], ann: ["q", 0], dana: ["view", 0] } },
+      { h: "The statistics agent asks for a set and is turned away, not queued", p: "It wants <code>price/42</code> and <code>stock/42</code>. <code>stock/42</code> is free but <code>price/42</code> is Ben's, so the agent gets neither and is told who is in the way and for how long. It does not hold <code>stock/42</code> while waiting, so it cannot block anyone, and nobody can end up waiting for each other in a circle.", r: "Reply <code>busy_many</code> lists every blocker (key, owner, time left, queue depth). Nothing is taken; no place in line. SDK: <code>BusyAll</code>.",
+        rec: "records <b>title/42</b> + <b>price/42</b>", ver: "v11", lease: true, note: "stats-agent asked for price/42 + stock/42: busy, took nothing", pos: { ben: ["own"], ann: ["q", 0], stat: ["view", 1], dana: ["view", 0] } },
+      { h: "Ben saves both records and releases; Ann is next", p: "Each record is saved with its own version check and released with its own token. Ann is called for <code>title/42</code> at once. The agent can try its set again now that <code>price/42</code> is free.", r: "Each key is an ordinary claim after the grant: <code>release</code> per key, fencing token per key. Event: <code>granted</code> (<code>why: fifo</code>).",
+        rec: "records <b>title/42</b> + <b>price/42</b>", ver: "v12", ping: "changed: price, title", lease: true, pos: { ann: ["own"], ben: ["gone"], stat: ["gone"], dana: ["view", 0] } }
     ]
   };
   STORIES.res = [
@@ -260,6 +268,7 @@
     el("lease").firstChild.textContent = s.lbl || "lease";
     ["ben", "dana"].forEach(function (n) { var a = el(n); a.querySelector(".note").textContent = s.note || ""; a.classList.toggle("noted", !!s.note); });
     var rt = el("rtag"); rt.textContent = s.rtag || ""; el("ann").classList.toggle("res", !!s.rtag);
+    el("recname").innerHTML = s.rec || "record <b>title/42</b>";
     var pg = el("ping"); pg.classList.remove("on");
     if (s.ping) { pg.textContent = s.ping; setTimeout(function () { pg.classList.add("on"); }, 500); }
     el("say").innerHTML = "<h2>" + (cur + 1) + ". " + s.h + "</h2><p>" + s.p + "</p><p class=\"rule\">" + s.r + "</p>";

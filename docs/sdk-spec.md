@@ -75,6 +75,21 @@ server the client takes the keys one by one. Both paths give the same result to 
 6. Return the leases in sorted key order. `guardAll` (or a `body` form) undoes the same way in `finally`: it releases what
    this call took and never what the caller already held.
 
+One key or several, by SDK (`guardAll` and the body forms release what the call took, like `guard`):
+
+| | one key | several keys |
+|---|---|---|
+| TypeScript | `client.hold(key, opts)` | `client.holdAll(keys, opts)` |
+| Python | `client.hold(key, **kw)`, `client.guard(key)` | `client.hold_all(keys, **kw)`, `client.guard_all(keys)` |
+| Java | `dibs.hold(key)`, `dibs.guard(key, body)` | `dibs.holdAll(keys)`, `dibs.guardAll(keys, body)` |
+| .NET | `HoldAsync(key, options)` | `HoldAllAsync(keys, options)` |
+| Waits in line | yes (`queue` option, default on for `hold`) | never; `queue` and `waitTimeout` are ignored |
+| Result | one lease | leases in sorted key order, one per key (a key the client already held comes back as the same lease) |
+| Busy | `Busy{key, owner, expires_in_ms, queue_depth}` | `BusyAll{blocked: Busy[]}`, every blocker in key order |
+
+Options for a set are the ones of `hold` that apply to every key: `window`, `class`, `urgency`, `intent`, `actor`.
+Each lease keeps its own heartbeat, token (a fencing token per key) and release.
+
 The call only gives back what it created. Leases it returns are the caller's: closing one releases that key, also a borrowed
 one, so close only what you meant to give up.
 

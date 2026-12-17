@@ -76,6 +76,29 @@ blocker. Otherwise `owners` lists one token per key, sorted by key. Auth checks 
 whole call. Limits as for `acquire`; a set that would pass `--max-records` is `limit_exceeded` with nothing taken. An
 empty set, more than 32 keys or a repeated key is `bad_request`.
 
+Fields and replies (`acquire` is the same call for one key):
+
+| | `acquire` (one key) | `acquire_many` (several keys) |
+|---|---|---|
+| Key field | `key` | `keys`: 1 to 32 distinct strings, any order (the reply is sorted) |
+| Shared fields | `actor`, `window_ms`, `class?`, `urgency?`, `intent?` | the same, applied to every key |
+| Waits in line? | yes, unless `wait:false` | never |
+| Granted | `owner{token,expires_at}` | `owners{owners:[{key,token,expires_at}]}`: one token and one end per key |
+| In the way | `queued{token,position}` or, with `wait:false`, `busy{owner,expires_in_ms,queue_depth}` | `busy_many{blockers:[{key,owner,expires_in_ms,queue_depth}]}`: every blocked key, in key order; nothing taken |
+| Each token | renewed, released and fenced on its own | the same: after the grant they are ordinary single-key claims |
+
+```
+→ {"id":1,"op":"acquire","key":"title/42","actor":{"id":"alice","kind":"human"},"window_ms":30000}
+← {"id":1,"result":"owner","token":7,"expires_at":1763720400000}
+
+→ {"id":2,"op":"acquire_many","keys":["title/42","price/42"],"actor":{"id":"bob","kind":"human"},"window_ms":30000}
+← {"id":2,"result":"busy_many","blockers":[{"key":"title/42","owner":{"id":"alice","kind":"human"},"expires_in_ms":24100,"queue_depth":0}]}
+
+→ {"id":3,"op":"release","key":"title/42","token":7}
+→ {"id":4,"op":"acquire_many","keys":["title/42","price/42"],"actor":{"id":"bob","kind":"human"},"window_ms":30000}
+← {"id":4,"result":"owners","owners":[{"key":"price/42","token":8,"expires_at":1763720460000},{"key":"title/42","token":9,"expires_at":1763720460000}]}
+```
+
 In a cluster the leader proposes it only while every other member has said, in the last 10 s, that it can apply it.
 If one has not (during a rolling upgrade, or while it is down), the answer is `bad_request` ("not available yet") and
 nothing is written to the log, so an older node never has to read the new entry. A follower redirects with `not_leader`
