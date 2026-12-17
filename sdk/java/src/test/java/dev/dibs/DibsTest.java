@@ -387,6 +387,73 @@ public final class DibsTest {
                 check(b.status("ha/1") == null && b.status("ha/2") == null && b.status("ha/3") == null, "all released");
             });
 
+            test("holdAll takes the set with one acquire_many", () -> {
+                Dibs a = as("a", "human"), b = as("b", "human");
+                List<String> sent = new CopyOnWriteArrayList<>();
+                a.sentOps = sent::add;
+                List<Lease> ls = a.holdAll(List.of("hm/2", "hm/1", "hm/3"));
+                check(ls.get(0).key().equals("hm/1") && ls.get(2).key().equals("hm/3"), "sorted");
+                check(sent.stream().filter("acquire_many"::equals).count() == 1 && !sent.contains("acquire"), "one acquire_many: " + sent);
+                check("a".equals(ownerId(b, "hm/2")), "held");
+                for (Lease l : ls) l.close();
+                check(b.status("hm/2") == null, "released");
+            });
+
+            test("holdAll names every blocker from one acquire_many and takes nothing", () -> {
+                Dibs a = as("a", "human"), b = as("b", "human"), c = as("c", "human");
+                try (Lease l2 = b.hold("hn/2"); Lease l3 = c.hold("hn/3")) {
+                    List<String> sent = new CopyOnWriteArrayList<>();
+                    a.sentOps = sent::add;
+                    try {
+                        a.holdAll(List.of("hn/1", "hn/2", "hn/3"));
+                        check(false, "must be busy");
+                    } catch (DibsException.BusyAll e) {
+                        check(e.blocked.size() == 2 && e.blocked.get(0).key.equals("hn/2") && e.blocked.get(1).owner.id.equals("c"), "both blockers: " + e.blocked.size());
+                    }
+                    check(sent.equals(List.of("status_many", "acquire_many")), "ops: " + sent);
+                    check(b.status("hn/1") == null, "nothing taken");
+                }
+            });
+
+            test("holdAll returns a key the same actor holds elsewhere and never releases it", () -> {
+                Dibs a1 = as("al", "human"), a2 = as("al", "human");
+                try (Lease held = a1.hold("ho/2")) {
+                    List<Lease> ls = a2.holdAll(List.of("ho/1", "ho/2"));
+                    check(ls.size() == 2, "both");
+                    a2.guardAll(List.of("ho/1", "ho/2", "ho/3"), () -> null);
+                    check("al".equals(ownerId(a1, "ho/2")), "the borrowed key is still held");
+                    check(a1.status("ho/3") == null, "the new key was released");
+                    for (Lease l : ls) l.close();
+                }
+            });
+
+            test("holdAll falls back to one acquire per key when the server refuses acquire_many", () -> {
+                int port2 = port + 1;
+                String ep2 = "127.0.0.1:" + port2;
+                Process p2 = serve(exe, ep2, "--disable-acquire-many");
+                try {
+                    Dibs a = null;
+                    for (int i = 0; i < 50 && a == null; i++) {
+                        try { a = Dibs.connect(new String[] {ep2}, new Actor("alice", "human"), Duration.ofSeconds(30), Duration.ofMillis(500)); }
+                        catch (DibsException.Unavailable e) { sleep(100); }
+                    }
+                    Dibs b = Dibs.connect(new String[] {ep2}, new Actor("b", "human"), Duration.ofSeconds(30), Duration.ofSeconds(2));
+                    List<String> sent = new CopyOnWriteArrayList<>();
+                    a.sentOps = sent::add;
+                    List<Lease> ls = a.holdAll(List.of("hp/1", "hp/2"));
+                    check(sent.stream().filter("acquire_many"::equals).count() == 1 && sent.stream().filter("acquire"::equals).count() == 2, "ops: " + sent);
+                    check("alice".equals(ownerId(b, "hp/2")), "held");
+                    for (Lease l : ls) l.close();
+                    sent.clear();
+                    for (Lease l : a.holdAll(List.of("hp/3"))) l.close();
+                    check(!sent.contains("acquire_many"), "remembered for a while: " + sent);
+                    try (Lease l5 = b.hold("hp/5")) {
+                        try { a.holdAll(List.of("hp/4", "hp/5")); check(false, "must be busy"); } catch (DibsException.BusyAll e) { /* expected */ }
+                        check(b.status("hp/4") == null, "nothing taken");
+                    }
+                } finally { p2.destroy(); }
+            });
+
             test("holdAll with one busy key holds nothing and names every blocker", () -> {
                 Dibs a = as("a", "human"), b = as("b", "human"), c = as("c", "human");
                 try (Lease l2 = b.hold("hb/2"); Lease l4 = c.hold("hb/4")) {

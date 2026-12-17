@@ -367,6 +367,67 @@ public sealed class DibsClient : IDibsClient
         }
     }
 
+    internal int ManyTries; // for tests: how often HoldAllAsync asked the server for acquire_many
+    private long _manyOffUntil; // Environment.TickCount64 before which HoldAllAsync does not try the server's acquire_many
+
+    /// <summary>Tries the server's <c>acquire_many</c>: the leases, or null when the server cannot do it (an older version,
+    /// <c>--disable-acquire-many</c>, a cluster not ready yet), so the caller takes the keys one by one. Busy keys throw <see cref="DibsBusyAllException"/>.</summary>
+    private async Task<List<Lease>?> TakeManyAsync(List<string> keys, HoldOptions o, HashSet<string> already, CancellationToken ct)
+    {
+        var windowMs = (int)o.Window.TotalMilliseconds;
+        var actor = o.Actor ?? _opt.Actor;
+        var cls = o.Class == LeaseClass.Short ? "short" : "long";
+        var urg = o.Urgency == Urgency.High ? "high" : "normal";
+        JsonElement r;
+        Interlocked.Increment(ref ManyTries);
+        try { r = await CallAsync(c => c.AcquireManyAsync(keys, actor, windowMs, cls, o.Intent, urg, ct), o.Window, ct); }
+        catch (DibsProtocolException e) when (e.Code == "bad_request")
+        {
+            Interlocked.Exchange(ref _manyOffUntil, Environment.TickCount64 + 30_000); // "not available yet" passes once every node is upgraded
+            return null;
+        }
+        if (r.GetProperty("result").GetString() == "busy_many")
+        {
+            var blocked = new List<DibsBusyException>();
+            foreach (var b in r.GetProperty("blockers").EnumerateArray())
+            {
+                var ow = b.GetProperty("owner");
+                blocked.Add(new DibsBusyException(b.GetProperty("key").GetString() ?? "",
+                    new DibsActor(ow.GetProperty("id").GetString() ?? "", ow.GetProperty("kind").GetString() ?? "",
+                        ow.TryGetProperty("principal", out var pr) ? pr.GetString() : null),
+                    b.GetProperty("expires_in_ms").GetInt64(), b.GetProperty("queue_depth").GetInt32()));
+            }
+            blocked.Sort((x, y) => string.CompareOrdinal(x.Key, y.Key));
+            throw new DibsBusyAllException(blocked);
+        }
+        var made = new List<Lease>();
+        try
+        {
+            foreach (var ow in r.GetProperty("owners").EnumerateArray())
+            {
+                var key = ow.GetProperty("key").GetString() ?? "";
+                var token = ow.GetProperty("token").GetInt64();
+                var lease = new Lease(this, key, token, o.Window, o.IdempotencyKey is null ? Guid.NewGuid().ToString("N") : $"{o.IdempotencyKey}/{key}", o.OnQueued);
+                _leases[token] = lease;
+                lease.Start();
+                made.Add(lease);
+                // the ack right after a grant (design rule 5)
+                var ack = await CallAsync(c => c.RenewAsync(key, token, ct), o.Window, ct);
+                if (ack.Result != "owner") throw new DibsProtocolException("not_granted", $"expected owner, got {ack.Result}");
+                lease.ApplyRenew(ack);
+                lease.MarkHeld();
+            }
+        }
+        catch
+        {
+            var mine = made.Where(l => !already.Contains(l.Key)).ToList();
+            var others = made.Where(l => already.Contains(l.Key)).ToList();
+            await new HeldSet([], mine, others).UndoAsync();
+            throw;
+        }
+        return made;
+    }
+
     private async Task<HeldSet> HoldAllPartsAsync(IEnumerable<string> keys, HoldOptions? options, CancellationToken ct)
     {
         var o = (options ?? new HoldOptions()) with { Queue = false };
@@ -394,6 +455,16 @@ public sealed class DibsClient : IDibsClient
         var taken = new List<Lease>();
         var borrowed = new List<Lease>();
         var blocked = new List<DibsBusyException>();
+        if (todo.Count > 0 && Environment.TickCount64 >= Interlocked.Read(ref _manyOffUntil))
+        {
+            var fast = await TakeManyAsync(todo, o, already, ct);
+            if (fast is not null) // the server took the whole set in one step
+            {
+                foreach (var l in fast) { (already.Contains(l.Key) ? borrowed : taken).Add(l); got[l.Key] = l; }
+                foreach (var (k, l) in have) got[k] = l;
+                return new HeldSet(wanted.Select(k => got[k]).ToList(), taken, borrowed);
+            }
+        }
         try
         {
             foreach (var key in wanted)

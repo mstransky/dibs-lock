@@ -4,6 +4,7 @@ import { execFileSync, spawn } from "child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import * as path from "path";
+import { DibsTestServer } from "../src/testing";
 import { Client, connect, DibsAborted, DibsBusy, DibsBusyAll, HOLD_ALL_MAX_KEYS, DibsConflict, DibsProtocolError, retryConflicts, DibsUnavailable, DibsWaitTimeout, Actor } from "../src";
 
 const root = path.resolve(__dirname, "..", "..", "..", "..");
@@ -13,6 +14,12 @@ const ep = `127.0.0.1:${port}`;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const as = (id: string, kind: Actor["kind"] = "human") => ({ id, kind });
 const c = (who: Actor, window?: number) => connect({ endpoints: [ep], actor: who, window });
+/** The ops this client sends, in order. */
+function spy(client: Client): string[] {
+  const sent: string[] = [], real = client.send.bind(client);
+  (client as any).send = (req: any) => { sent.push(req.op); return real(req); };
+  return sent;
+}
 
 async function main() {
   const proc = spawn(exe, ["--dev", "--listen", ep], { stdio: "ignore" });
@@ -166,6 +173,57 @@ async function main() {
         assert.equal((await b.status("ha/3"))!.owner.actor.id, "alice");
         for (const l of leases) await l.release();
         assert.deepEqual([await b.status("ha/1"), await b.status("ha/2"), await b.status("ha/3")], [null, null, null]);
+      },
+      async "holdAll takes the set with one acquire_many"() {
+        const a = await c(as("alice")), b = await c(as("bob"));
+        const sent = spy(a);
+        const leases = await a.holdAll(["hm/2", "hm/1", "hm/3"]);
+        assert.deepEqual(leases.map((l) => l.key), ["hm/1", "hm/2", "hm/3"]);
+        assert.equal(sent.filter((o) => o === "acquire_many").length, 1);
+        assert.ok(!sent.includes("acquire"));
+        assert.equal((await b.status("hm/2"))!.owner.actor.id, "alice");
+        for (const l of leases) await l.release();
+        assert.equal(await b.status("hm/2"), null);
+      },
+      async "holdAll names every blocker from one acquire_many and takes nothing"() {
+        const a = await c(as("alice")), b = await c(as("bob")), d = await c(as("carol"));
+        const lb = await b.hold("hn/2"), ld = await d.hold("hn/3");
+        const sent = spy(a);
+        await assert.rejects(a.holdAll(["hn/1", "hn/2", "hn/3"]), (e: any) =>
+          e instanceof DibsBusyAll && e.blocked.map((x: any) => `${x.key}:${x.owner.id}`).join() === "hn/2:bob,hn/3:carol");
+        assert.deepEqual(sent, ["status_many", "acquire_many"]);
+        assert.equal(await b.status("hn/1"), null);
+        await lb.release(); await ld.release();
+      },
+      async "holdAll returns a key the same actor holds elsewhere and never releases it"() {
+        const a1 = await c(as("alice")), a2 = await c(as("alice"));
+        const held = await a1.hold("ho/2");
+        const leases = await a2.holdAll(["ho/1", "ho/2"]);
+        assert.deepEqual(leases.map((l) => l.key), ["ho/1", "ho/2"]);
+        await a2.holdAll(["ho/1", "ho/2", "ho/3"], async () => undefined);
+        assert.equal((await a1.status("ho/2"))!.owner.actor.id, "alice");   // the guard did not release the borrowed key
+        assert.equal(await a1.status("ho/3"), null);
+        for (const l of leases) await l.release();
+        await held.release();
+      },
+      async "holdAll falls back to one acquire per key when the server refuses acquire_many"() {
+        const srv = await DibsTestServer.start({ args: ["--disable-acquire-many"] });
+        try {
+          const a = await connect({ endpoints: [srv.endpoint], actor: as("alice") }), b = await connect({ endpoints: [srv.endpoint], actor: as("bob") });
+          const sent = spy(a);
+          const leases = await a.holdAll(["hp/1", "hp/2"]);
+          assert.equal(sent.filter((o) => o === "acquire_many").length, 1);
+          assert.equal(sent.filter((o) => o === "acquire").length, 2);
+          assert.equal((await b.status("hp/2"))!.owner.actor.id, "alice");
+          for (const l of leases) await l.release();
+          sent.length = 0;
+          for (const l of await a.holdAll(["hp/3"])) await l.release();
+          assert.ok(!sent.includes("acquire_many"));                  // remembered for a while
+          const held = await b.hold("hp/5");
+          await assert.rejects(a.holdAll(["hp/4", "hp/5"]), (e: any) => e instanceof DibsBusyAll);
+          assert.equal(await b.status("hp/4"), null);
+          await held.release();
+        } finally { await srv.stop(); }
       },
       async "holdAll with a busy key holds nothing and names every blocker"() {
         const a = await c(as("alice")), b = await c(as("bob")), d = await c(as("carol"));

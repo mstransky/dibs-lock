@@ -158,6 +158,50 @@ class Tests(Dibsd):
         except dibs.DibsError:
             pass
 
+    def _spy(self, client):
+        """The ops this client sends, in order."""
+        sent, real = [], client._request
+        def spy(req, *a, **kw):
+            sent.append(req["op"])
+            return real(req, *a, **kw)
+        client._request = spy
+        return sent
+
+    def test_hold_all_takes_the_set_with_one_acquire_many(self):
+        a, b = self.client("alice"), self.client("bob")
+        sent = self._spy(a)
+        leases = a.hold_all(["hm/2", "hm/1", "hm/3"])
+        self.assertEqual([l.key for l in leases], ["hm/1", "hm/2", "hm/3"])
+        self.assertEqual(sent.count("acquire_many"), 1)
+        self.assertNotIn("acquire", sent)
+        self.assertEqual(b.status("hm/2")["owner"]["actor"]["id"], "alice")
+        for l in leases:
+            l.release()
+        self.assertIsNone(b.status("hm/2"))
+
+    def test_hold_all_names_every_blocker_from_one_acquire_many_and_takes_nothing(self):
+        a, b, c = self.client("alice"), self.client("bob"), self.client("carol")
+        with b.hold("hn/2"), c.hold("hn/3"):
+            sent = self._spy(a)
+            with self.assertRaises(dibs.DibsBusyAll) as cm:
+                a.hold_all(["hn/1", "hn/2", "hn/3"])
+            self.assertEqual([(x.key, x.owner.id) for x in cm.exception.blocked], [("hn/2", "bob"), ("hn/3", "carol")])
+            self.assertEqual(sent, ["status_many", "acquire_many"])
+            self.assertIsNone(b.status("hn/1"))
+
+    def test_hold_all_returns_a_key_the_same_actor_holds_elsewhere_and_never_releases_it(self):
+        a1, a2 = self.client("alice"), self.client("alice")
+        with a1.hold("ho/2"):
+            leases = a2.hold_all(["ho/1", "ho/2"])
+            self.assertEqual([l.key for l in leases], ["ho/1", "ho/2"])
+            with a2.guard_all(["ho/1", "ho/2", "ho/3"]):
+                pass
+            self.assertEqual(a1.status("ho/2")["owner"]["actor"]["id"], "alice")  # guard_all did not release the borrowed key
+            self.assertIsNone(a1.status("ho/3"))
+            for l in leases:
+                l.release()
+
+
     def test_hold_all_sorts_keys_by_utf16_units(self):
         a = self.client("alice")
         keys = ["hi/\U0001F600", "hi/\uffee", "hi/a"]
@@ -1033,6 +1077,36 @@ class ReservationTests(unittest.TestCase):
         self.assertEqual(ed.extend("res/short/1", res.token, 3600).expires_at, first + 5_000)   # no later than the total
         self.server.advance_clock(2_000)
         self.assertIsNone(ed.reservation("res/short/1"))
+
+
+class WithoutAcquireMany(unittest.TestCase):
+    """A server that refuses acquire_many (an older version, or --disable-acquire-many): hold_all takes the keys one by one."""
+
+    def test_hold_all_falls_back_and_does_not_ask_again_for_a_while(self):
+        srv = DibsTestServer("--disable-acquire-many", exe=EXE)
+        try:
+            a = dibs.Client(srv.endpoint, dibs.Actor("alice", "human"))
+            b = dibs.Client(srv.endpoint, dibs.Actor("bob", "human"))
+            sent, real = [], a._request
+            def spy(req, *x, **kw):
+                sent.append(req["op"])
+                return real(req, *x, **kw)
+            a._request = spy
+            leases = a.hold_all(["hp/1", "hp/2"])
+            self.assertEqual(sent.count("acquire_many"), 1)
+            self.assertEqual(sent.count("acquire"), 2)
+            self.assertEqual(b.status("hp/2")["owner"]["actor"]["id"], "alice")
+            for l in leases:
+                l.release()
+            sent.clear()
+            a.hold_all(["hp/3"])[0].release()
+            self.assertNotIn("acquire_many", sent)  # remembered for a while
+            with b.hold("hp/5"):
+                with self.assertRaises(dibs.DibsBusyAll):
+                    a.hold_all(["hp/4", "hp/5"])
+                self.assertIsNone(b.status("hp/4"))
+        finally:
+            srv.stop()
 
 
 if __name__ == "__main__":

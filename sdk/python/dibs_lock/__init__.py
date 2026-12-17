@@ -542,6 +542,7 @@ class Client:
         self._ep = 0
         self._lock_refused = threading.Lock()
         self._refused_n = 0       # connections the server turned away since one last worked
+        self._many_off_until = 0.0  # monotonic time before which hold_all does not try the server's acquire_many
         self._refused_until = 0.0
         self._request({"op": "ping"})  # fail early if nobody is there
 
@@ -740,6 +741,15 @@ class Client:
         taken: list = []
         borrowed: list = []
         blocked: list = []
+        if todo and time.monotonic() >= self._many_off_until:
+            fast = self._take_many(todo, kw, who, already)
+            if fast is not None:  # the server took the whole set in one step (or said who is in the way)
+                for lease in fast:
+                    (borrowed if lease.key in already else taken).append(lease)
+                    got[lease.key] = lease
+                for k in wanted:
+                    got.setdefault(k, have.get(k))
+                return [got[k] for k in wanted], taken, borrowed
         try:
             for key in wanted:
                 if key in have:
@@ -771,6 +781,41 @@ class Client:
             except DibsError:
                 pass  # the first blocker is enough
         raise DibsBusyAll(blocked)
+
+    def _take_many(self, keys: "list[str]", kw: dict, who: "Actor", already: set) -> "Optional[list[Lease]]":
+        """Try the server's ``acquire_many`` (all or nothing, one step). Returns the leases, raises
+        :class:`DibsBusyAll` when keys are in the way, and returns ``None`` when the server cannot do it (an older
+        version, ``--disable-acquire-many``, or a cluster that is not ready yet): then the caller takes the keys one by one."""
+        win = kw.get("window") or self.window
+        req: dict = {"op": "acquire_many", "keys": keys, "actor": who.to_json(), "window_ms": int(win * 1000),
+                     "class": "short" if kw.get("short") else "long", "urgency": kw.get("urgency", "normal")}
+        if kw.get("intent"):
+            req["intent"] = list(kw["intent"])
+        try:
+            r = self._request(req)
+        except DibsProtocolError as e:
+            if e.code != "bad_request":
+                raise
+            self._many_off_until = time.monotonic() + 30  # try again later: "not available yet" passes once every node is upgraded
+            return None
+        if r.get("result") == "busy_many":
+            raise DibsBusyAll([DibsBusy(b["key"], _actor(b.get("owner")), int(b.get("expires_in_ms", 0)), int(b.get("queue_depth", 0)))
+                               for b in sorted(r.get("blockers") or [], key=lambda b: self._order(b["key"]))])
+        made: list = []
+        try:
+            for o in r["owners"]:
+                lease = Lease(self, o["key"], int(o["token"]), win, str(uuid.uuid4()))
+                self._leases[lease.token] = lease
+                made.append(lease)
+                self._request({"op": "renew", "key": lease.key, "token": lease.token})  # the ack after a grant (design rule 5)
+                lease._ok_at = time.monotonic()
+                lease._thread.start()
+        except BaseException:
+            for lease in made:
+                self._leases.pop(lease.token, None)
+            _undo([l for l in made if l.key not in already], [l for l in made if l.key in already])
+            raise
+        return made
 
     @contextmanager
     def guard_all(self, keys: Iterable[str], **kw):

@@ -218,6 +218,20 @@ public sealed class DibsConnection : IAsyncDisposable
         return Claim(await RequestAsync(req, ct));
     }
 
+    /// <summary>All or nothing, never queues (ADR 0014): the reply is <c>owners</c> or <c>busy_many</c>.</summary>
+    public async Task<JsonElement> AcquireManyAsync(IEnumerable<string> keys, DibsActor actor, int windowMs,
+        string cls = "long", string[]? intent = null, string urgency = "normal", CancellationToken ct = default)
+    {
+        var req = new JsonObject
+        {
+            ["op"] = "acquire_many", ["keys"] = Strings(keys), ["actor"] = ActorJson(actor),
+            ["window_ms"] = windowMs, ["class"] = cls,
+        };
+        if (urgency != "normal") req["urgency"] = urgency;
+        if (intent is not null) req["intent"] = Strings(intent);
+        return await RequestAsync(req, ct);
+    }
+
     /// <summary>Lease renewal; also the ack after a grant.</summary>
     public async Task<DibsClaim> RenewAsync(string key, long token, CancellationToken ct = default) =>
         Claim(await RequestAsync(new JsonObject { ["op"] = "renew", ["key"] = key, ["token"] = token }, ct));

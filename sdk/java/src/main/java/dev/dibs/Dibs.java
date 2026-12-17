@@ -214,6 +214,14 @@ public final class Dibs implements AutoCloseable {
         List<Lease> taken = new java.util.ArrayList<>();
         List<Lease> borrowed = new java.util.ArrayList<>();
         List<DibsException.Busy> blocked = new java.util.ArrayList<>();
+        if (!todo.isEmpty() && System.nanoTime() - manyOffUntil >= 0) {
+            List<Lease> fast = takeMany(todo, o, already);
+            if (fast != null) { // the server took the whole set in one step
+                for (Lease l : fast) { (already.contains(l.key()) ? borrowed : taken).add(l); got.put(l.key(), l); }
+                got.putAll(have);
+                return new HeldSet(new java.util.ArrayList<>(got.values()), taken, borrowed);
+            }
+        }
         try {
             for (String key : sorted) {
                 Lease mine = have.get(key);
@@ -235,6 +243,58 @@ public final class Dibs implements AutoCloseable {
         new HeldSet(null, taken, borrowed).undo();
         blocked.addAll(otherBlockers(sorted, blocked.get(0).key, have.keySet()));
         throw new DibsException.BusyAll(blocked);
+    }
+
+    private volatile long manyOffUntil = System.nanoTime() - 1; // before this time holdAll does not try the server's acquire_many
+
+    /**
+     * Tries the server's {@code acquire_many} (all or nothing, one step). Returns the leases, throws
+     * {@link DibsException.BusyAll} when keys are in the way, and returns {@code null} when the server cannot do it (an
+     * older version, {@code --disable-acquire-many}, or a cluster that is not ready yet): the caller then takes the keys one by one.
+     */
+    @SuppressWarnings("unchecked")
+    private List<Lease> takeMany(List<String> keys, HoldOptions o, java.util.Set<String> already) {
+        Actor a = o.actor != null ? o.actor : actor;
+        long windowMs = (o.window != null ? o.window : window).toMillis();
+        Map<String, Object> req = map("op", "acquire_many", "keys", keys, "window_ms", windowMs,
+                "class", o.shortWork ? "short" : "long", "urgency", o.urgency, "actor", a.json());
+        if (!o.intent.isEmpty()) req.put("intent", o.intent);
+        Map<String, Object> r;
+        try {
+            r = send(req);
+        } catch (DibsException.Protocol e) {
+            if (!"bad_request".equals(e.code())) throw e;
+            manyOffUntil = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(30); // try again later: "not available yet" passes once every node is upgraded
+            return null;
+        }
+        if ("busy_many".equals(r.get("result"))) {
+            List<DibsException.Busy> blocked = new java.util.ArrayList<>();
+            for (Object b : (List<Object>) r.get("blockers")) {
+                Map<String, Object> m = (Map<String, Object>) b;
+                blocked.add(new DibsException.Busy((String) m.get("key"), actorOf(m.get("owner")), num(m.get("expires_in_ms")), (int) num(m.get("queue_depth"))));
+            }
+            blocked.sort(java.util.Comparator.comparing(x -> x.key));
+            throw new DibsException.BusyAll(blocked);
+        }
+        List<Lease> made = new java.util.ArrayList<>();
+        try {
+            for (Object ow : (List<Object>) r.get("owners")) {
+                Map<String, Object> m = (Map<String, Object>) ow;
+                long token = num(m.get("token"));
+                Lease lease = new Lease(this, (String) m.get("key"), token, windowMs);
+                leases.put(token, lease);
+                made.add(lease);
+                send(map("op", "renew", "key", lease.key(), "token", token)); // the ack after a grant, then keep it alive
+                lease.start();
+            }
+        } catch (RuntimeException e) {
+            for (Lease l : made) leases.remove(l.token());
+            List<Lease> mine = new java.util.ArrayList<>(), others = new java.util.ArrayList<>();
+            for (Lease l : made) (already.contains(l.key()) ? others : mine).add(l);
+            new HeldSet(null, mine, others).undo();
+            throw e;
+        }
+        return made;
     }
 
     /** Which of {@code keys} the actor {@code id} holds right now (one read), so the undo never releases a hold it did not create. */
@@ -606,7 +666,12 @@ public final class Dibs implements AutoCloseable {
         return c == null ? null : c.ended.remove(token);
     }
 
+    /** For tests in this package: told the op of every request this client sends. */
+    volatile java.util.function.Consumer<String> sentOps;
+
     Map<String, Object> send(Map<String, Object> req) {
+        java.util.function.Consumer<String> spy = sentOps;
+        if (spy != null) spy.accept((String) req.get("op"));
         Map<String, Object> r = connection().request(req);
         refusedN = 0; // a connection that works: forget the backoff
         return r;

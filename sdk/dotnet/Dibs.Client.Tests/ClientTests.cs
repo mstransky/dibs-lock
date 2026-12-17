@@ -195,6 +195,53 @@ public class ClientTests : IClassFixture<ServerFixture>
     }
 
     [Fact]
+    public async Task HoldAll_takes_the_set_with_one_acquire_many()
+    {
+        var p = Key();
+        await using var a = await NewClient("alice");
+        await using var b = await NewClient("bob");
+        var leases = await a.HoldAllAsync([p + "/2", p + "/1"]);
+        Assert.Equal(1, ((DibsClient)a).ManyTries);
+        Assert.Equal([p + "/1", p + "/2"], leases.Select(l => l.Key).ToArray());
+        Assert.Equal("alice", (await b.StatusAsync(p + "/2")).GetProperty("owner").GetProperty("actor").GetProperty("id").GetString());
+        foreach (var l in leases) await l.DisposeAsync();
+        Assert.Equal(JsonValueKind.Null, (await b.StatusAsync(p + "/2")).ValueKind);
+    }
+
+    [Fact]
+    public async Task HoldAll_returns_a_key_the_same_actor_holds_elsewhere_and_never_releases_it()
+    {
+        var p = Key();
+        await using var a1 = await NewClient("alice");
+        await using var a2 = await NewClient("alice");
+        await using var held = await a1.HoldAsync(p + "/2");
+        await a2.HoldAllAsync([p + "/1", p + "/2", p + "/3"], new HoldOptions(), async ls =>
+        {
+            Assert.Equal(3, ls.Count);
+            await Task.CompletedTask;
+        });
+        Assert.Equal("alice", (await a1.StatusAsync(p + "/2")).GetProperty("owner").GetProperty("actor").GetProperty("id").GetString());
+        Assert.Equal(JsonValueKind.Null, (await a1.StatusAsync(p + "/3")).ValueKind);
+    }
+
+    [Fact]
+    public async Task HoldAll_falls_back_to_one_acquire_per_key_when_the_server_refuses_acquire_many()
+    {
+        using var server = new DibsTestServer("--disable-acquire-many");
+        await using var a = await DibsClient.ConnectAsync(server.Endpoint);
+        await using var b = await DibsClient.ConnectAsync(new DibsClientOptions { Endpoints = [server.Endpoint], Actor = new DibsActor("bob", "human") });
+        var leases = await a.HoldAllAsync(["f/2", "f/1"]);
+        Assert.Equal(1, ((DibsClient)a).ManyTries);
+        Assert.Equal(["f/1", "f/2"], leases.Select(l => l.Key).ToArray());
+        foreach (var l in leases) await l.DisposeAsync();
+        await a.HoldAllAsync(["f/3"], new HoldOptions(), _ => Task.CompletedTask);
+        Assert.Equal(1, ((DibsClient)a).ManyTries); // remembered for a while
+        await using var l5 = await b.HoldAsync("f/5");
+        await Assert.ThrowsAsync<DibsBusyAllException>(() => a.HoldAllAsync(["f/4", "f/5"]));
+        Assert.Equal(JsonValueKind.Null, (await b.StatusAsync("f/4")).ValueKind);
+    }
+
+    [Fact]
     public async Task HoldAll_with_a_busy_key_holds_nothing_and_names_every_blocker()
     {
         var p = Key();

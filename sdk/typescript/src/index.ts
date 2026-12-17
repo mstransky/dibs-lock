@@ -560,6 +560,14 @@ export class Client {
     const taken: Lease[] = [];
     const borrowed: Lease[] = [];
     const blocked: DibsBusy[] = [];
+    if (todo.length && Date.now() >= this.manyOffUntil) {
+      const fast = await this.takeMany(todo, opts, who, already);
+      if (fast) {  // the server took the whole set in one step
+        for (const l of fast) { (already.has(l.key) ? borrowed : taken).push(l); got.set(l.key, l); }
+        for (const [k, l] of have) got.set(k, l);
+        return { leases: wanted.map((k) => got.get(k)!), taken, borrowed };
+      }
+    }
     try {
       for (const key of wanted) {
         const mine = have.get(key);
@@ -590,6 +598,45 @@ export class Client {
       throw new DibsBusyAll(blocked);
     }
     return { leases: wanted.map((k) => got.get(k)!), taken, borrowed };
+  }
+
+  private manyOffUntil = 0; // before this time `holdAll` does not try the server's `acquire_many`
+
+  /**
+   * Try the server's `acquire_many` (all or nothing, one step). Gives the leases, throws `DibsBusyAll` when keys are
+   * in the way, and gives `undefined` when the server cannot do it (an older version, `--disable-acquire-many`, or a
+   * cluster that is not ready yet): the caller then takes the keys one by one.
+   */
+  private async takeMany(keys: string[], o: HoldOptions, who: string, already: Set<string>): Promise<Lease[] | undefined> {
+    const actor = o.actor ?? this.actor;
+    checkKind(actor.kind);
+    const windowMs = Math.round((o.window ?? this.windowMs / 1000) * 1000);
+    const req: Msg = { op: "acquire_many", keys, actor, window_ms: windowMs, class: o.short ? "short" : "long", urgency: o.urgency ?? "normal" };
+    if (o.intent?.length) req.intent = o.intent;
+    let r: Msg;
+    try { r = await this.send(req); } catch (e) {
+      if (e instanceof DibsProtocolError && e.code === "bad_request") { this.manyOffUntil = Date.now() + 30_000; return undefined; }  // try again later: "not available yet" passes once every node is upgraded
+      throw e;
+    }
+    if (r.result === "busy_many") {
+      const list = [...(r.blockers ?? [])].sort((x: Msg, y: Msg) => (x.key < y.key ? -1 : x.key > y.key ? 1 : 0));
+      throw new DibsBusyAll(list.map((b: Msg) => new DibsBusy(b.key, actorOf(b.owner), b.expires_in_ms ?? 0, b.queue_depth ?? 0)));
+    }
+    const made: Lease[] = [];
+    try {
+      for (const ow of r.owners as Msg[]) {
+        const lease = new Lease(this, ow.key, ow.token, windowMs);
+        this.leases.set(ow.token, lease);
+        made.push(lease);
+        await this.send({ op: "renew", key: ow.key, token: ow.token });  // the ack after a grant, then keep it alive
+        lease.start();
+      }
+    } catch (e) {
+      for (const l of made) this.leases.delete(l.token);
+      await undo({ taken: made.filter((l) => !already.has(l.key)), borrowed: made.filter((l) => already.has(l.key)) });
+      throw e;
+    }
+    return made;
   }
 
   private async acquire(key: string, o: HoldOptions): Promise<Lease> {
