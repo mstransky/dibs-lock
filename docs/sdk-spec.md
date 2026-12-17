@@ -51,7 +51,8 @@ The SDK does not leave that claim, since it is not the call's own.
 
 ## `holdAll(keys, options)` and `guardAll(keys, body)`
 
-Several keys for one task, all or nothing, with no server change. The server has no multi-key op, so this is client code:
+Several keys for one task, all or nothing. A server with `acquire_many` (ADR 0014) takes the set in one step; for any other
+server the client takes the keys one by one. Both paths give the same result to the caller:
 
 1. Refuse an empty list and more than 32 keys. Ignore the `queue` option: a set is never queued (waiting for several keys
    can deadlock), so every `acquire` below sends `wait: false`.
@@ -59,7 +60,13 @@ Several keys for one task, all or nothing, with no server change. The server has
    not lost) are reused. A claim that still waits in line is not a hold.
 3. Read the other keys once with `status_many` and note those the same actor already owns (another client or process of the
    same actor id; rule 1 gives back the existing token, so the call "takes" a hold it did not create). Call these *borrowed*.
-4. `acquire` each other key in sorted order with `wait: false` (the full `hold` steps, so each one is acked). A `queued`
+4. Ask the server for the rest with one `acquire_many` (`keys`, `actor`, `window_ms`, `class`, `urgency`, `intent`). Reply
+   `owners`: make one lease per entry and ack each with `renew`, as in `hold`; go to step 6. Reply `busy_many`: take
+   nothing, raise `BusyAll` with the blockers in key order (step 5 needs no undo and no `status_many`). Reply `error` with
+   `bad_request` (an older server, `--disable-acquire-many`, or a cluster still being upgraded): remember it for 30 s, so
+   the next calls skip the op, and take the keys one by one as below. Any other error is raised. If an ack fails, undo as
+   in step 5.
+4b. Fallback: `acquire` each other key in sorted order with `wait: false` (the full `hold` steps, so each one is acked). A `queued`
    answer to a `wait: false` acquire means the same actor already waits in line: raise `Busy`, and do not leave that claim.
 5. On the first busy key: release what this call *took*, newest first (ignore errors, an unreleased key lapses with its
    window), `detach` the borrowed ones (stop this client's heartbeat, release nothing), read the keys after it with
@@ -71,8 +78,9 @@ Several keys for one task, all or nothing, with no server change. The server has
 The call only gives back what it created. Leases it returns are the caller's: closing one releases that key, also a borrowed
 one, so close only what you meant to give up.
 
-It is not atomic: others may see part of the set for a moment, and a client that dies half way leaves keys held until
-their window ends. Each key is its own lease, so one lost key does not end the others.
+The fallback is not atomic: others may see part of the set for a moment, and a client that dies half way leaves keys held
+until their window ends. With `acquire_many` the set is one step on the server (the acks that follow are not). Each key is
+its own lease either way, so one lost key does not end the others.
 
 ## `observe(key, fields?, handler)`
 

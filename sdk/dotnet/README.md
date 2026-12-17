@@ -128,7 +128,7 @@ await dibs.HoldAllAsync(["order/7", "customer/3", "stock/9"], new HoldOptions(),
 });
 ```
 
-If one key is busy, the call gives back what it took and throws `DibsBusyAllException` (`Blocked` lists every blocked key with its owner). It is not atomic, and `Queue` is ignored. A key you already hold, or the same actor holds on another connection, is never released by the call. `HoldAllAsync(keys)` without a body returns the leases for you to dispose.
+If one key is busy, the call gives back what it took and throws `DibsBusyAllException` (`Blocked` lists every blocked key with its owner). On a server with `acquire_many` the set is taken in one step; otherwise one key at a time (not atomic). `Queue` is ignored. A key you already hold, or the same actor holds on another connection, is never released by the call. `HoldAllAsync(keys)` without a body returns the leases for you to dispose.
 
 **Keep a lease across a restart.** `var token = await lease.DetachAsync()` stops the heartbeat and returns the token; from any process of the same actor, `dibs.RenewAsync(key, token)` is the heartbeat (it returns the new end) and `dibs.ReleaseAsync(key, token)` ends it. Without a renew the lease ends with its window.
 

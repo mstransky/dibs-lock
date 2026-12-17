@@ -130,7 +130,8 @@ after 10 minutes. Administrators (`+break`) list open requests with `requests(pr
 
 `holdAll` (`hold_all`, `HoldAllAsync`) and `guardAll` (`guard_all`) take up to 32 keys in sorted order without queueing. If
 one is busy they give back what they took and report every blocker (`DibsBusyAll`, `DibsException.BusyAll`,
-`DibsBusyAllException`). They are client code, not atomic, and never release a key you already held. To keep a lease across
+`DibsBusyAllException`). They use the server's `acquire_many` when it has one (one step, all or nothing) and otherwise take the keys one by one (not
+atomic). They never release a key you already held. To keep a lease across
 a restart, `lease.detach()` returns its token and `renew(key, token)` is the heartbeat from any process of the same actor.
 The rules are in [sdk-spec.md](sdk-spec.md).
 

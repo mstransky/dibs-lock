@@ -79,8 +79,8 @@ empty set, more than 32 keys or a repeated key is `bad_request`.
 In a cluster the leader proposes it only while every other member has said, in the last 10 s, that it can apply it.
 If one has not (during a rolling upgrade, or while it is down), the answer is `bad_request` ("not available yet") and
 nothing is written to the log, so an older node never has to read the new entry. A follower redirects with `not_leader`
-as for any write. `--disable-acquire-many` turns the op off on a node. The SDK `holdAll` works without it and stays the
-fallback.
+as for any write. `--disable-acquire-many` turns the op off on a node. The SDK `holdAll` uses it when the server has it and
+falls back to one `acquire` per key on `bad_request`.
 
 ## Try mode (`wait:false`)
 

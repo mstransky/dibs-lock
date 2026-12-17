@@ -8,8 +8,8 @@ to the protocol is listed here.
 - Protocol: new op `acquire_many` takes up to 32 keys in one replicated step, all or nothing, never queueing (ADR 0014).
   Reply `owners` or `busy_many` (every blocker). In a cluster the leader proposes it only while every other member has
   said it can apply it (a new peer request, `Caps`), so during a rolling upgrade it answers `bad_request` ("not available
-  yet") until the last node is upgraded; there is no flag to set. `--disable-acquire-many` turns it off on a node. Not in
-  the SDKs yet; `holdAll` is unchanged and works without it. **Going back to 0.5 or older** after the op was used needs
+  yet") until the last node is upgraded; there is no flag to set. `--disable-acquire-many` turns it off on a node. All four SDKs
+  use it in `holdAll` / `guardAll` and fall back to one `acquire` per key on `bad_request`. **Going back to 0.5 or older** after the op was used needs
   the log purged first; see "Upgrading a cluster" in `docs/deploy.md`.
 - Protocol: a new op `break_owner` (`key`, `token`, `then?`) ends the hold only if `token` is the owner's. A different owner
   (or none) answers `unknown_token` and nothing is ended, so a retry of a break whose reply was lost cannot end the next

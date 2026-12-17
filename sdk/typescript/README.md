@@ -168,7 +168,7 @@ await client.holdAll(["order/7", "customer/3", "stock/9"], async (leases) => {  
 });
 ```
 
-If one key is busy, the call gives back what it took and rejects with `DibsBusyAll` (`e.blocked` lists every blocked key with its owner). It is not atomic, and the `queue` option is ignored. A key you already hold, or the same actor holds on another connection, is never released by the call. `client.holdAll(keys)` without a body returns the leases for you to release.
+If one key is busy, the call gives back what it took and rejects with `DibsBusyAll` (`e.blocked` lists every blocked key with its owner). On a server with `acquire_many` the set is taken in one step; otherwise one key at a time (not atomic), and the `queue` option is ignored. A key you already hold, or the same actor holds on another connection, is never released by the call. `client.holdAll(keys)` without a body returns the leases for you to release.
 
 **Keep a lease across a restart.** `const token = lease.detach()` stops the heartbeat and returns the token; from any process of the same actor, `client.renew(key, token)` is the heartbeat (it returns the new end, in ms) and `client.release(key, token)` ends it. Without a renew the lease ends with its window.
 

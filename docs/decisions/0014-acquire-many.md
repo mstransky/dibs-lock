@@ -67,9 +67,9 @@ Take **B**.
 
 ## Consequences
 - A set of N keys costs about one hold on a cluster; the half-taken window is gone for clients that use it.
-- A new `Command` variant, two reply shapes, one peer request (`Caps`) and one kill switch. SDKs keep `holdAll` until
-  they can tell reliably that the server has the op; a capabilities request is the way, since `bad_request` is also what
-  a malformed request gets.
+- A new `Command` variant, two reply shapes, one peer request (`Caps`) and one kill switch. SDKs try the op in `holdAll`
+  and fall back to one `acquire` per key on `bad_request`, remembered for 30 s. The SDKs build the request themselves, so a
+  malformed one is not expected; a capabilities request was not needed.
 - The hazard on a running cluster is closed by software. A downgrade after the op was used stays an operator step. A
   gate that is itself a replicated log entry would also cover members added later; membership is static today, so that
   is left for when it is not.
