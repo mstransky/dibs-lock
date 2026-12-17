@@ -3,6 +3,13 @@
 Versions are git tags. Until 1.0 the wire protocol (`docs/protocol.md`) and the SDK APIs may still change; every change
 to the protocol is listed here.
 
+## 0.6.1 (2026-12-17)
+
+- Helm chart: the default image tag is `v` plus the chart's `appVersion`. The published image tags carry the `v`
+  (`v0.6.0`), so with 0.6.0 a plain `helm install` asked for `0.6.0` and failed with `ImagePullBackOff`; with 0.6.0 pass
+  `--set image.tag=v0.6.0`. The container registry is now public (anonymous pull). No change to the server, the protocol or
+  the SDK code; the packages are rebuilt with the new version number only.
+
 ## 0.6.0 (2026-12-17)
 
 - Protocol: new op `acquire_many` takes up to 32 keys in one replicated step, all or nothing, never queueing (ADR 0014).
