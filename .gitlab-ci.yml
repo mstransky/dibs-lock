@@ -1,9 +1,9 @@
 # Not yet run on a real runner: the first pipeline will tell. Checked locally: the YAML parses, the pinned Rust version
 # (1.88, what openraft needs) passes `cargo check --locked`, `clippy -D warnings` and `fmt --check`. Every SDK job needs
 # the built dibsd from the `rust` job.
-# Every job image has `pull_policy: if-not-present`: with the default `always`, each job asks Docker Hub again, and
-# anonymous pulls from a shared runner hit its limit (a pipeline failed on "failed to pull image rust:1.88"). If a runner
-# does not allow this policy, the job says so; then switch the images to a mirror or one in this project's registry.
+# Docker Hub images are pulled through mirror.gcr.io (Google's cache of Docker Hub, same images and tags). The runner
+# allows only the pull policy `always`, so every job pulls its image again; from Docker Hub that hit the anonymous limit
+# (a pipeline failed on "failed to pull image rust:1.88"). mcr.microsoft.com, gcr.io and registry.gitlab.com are not Docker Hub.
 stages: [build, test, release, publish]
 
 workflow:
@@ -19,9 +19,7 @@ variables:
   CARGO_TERM_COLOR: never
 
 .rust:
-  image:
-    name: rust:1.88
-    pull_policy: if-not-present
+  image: mirror.gcr.io/library/rust:1.88
   cache:
     key: cargo-$CI_JOB_IMAGE
     paths: [.cargo/registry, target]
@@ -65,9 +63,7 @@ rust-arm64:
   stage: test
   needs: []
   tags: [saas-linux-medium-arm64]
-  image:
-    name: rust:1.88
-    pull_policy: if-not-present
+  image: mirror.gcr.io/library/rust:1.88
   allow_failure: true
   when: manual
   script:
@@ -82,9 +78,7 @@ rust-arm64:
 
 python-sdk:
   extends: .sdk
-  image:
-    name: python:3.12
-    pull_policy: if-not-present
+  image: mirror.gcr.io/library/python:3.12
   script:
     - python scripts/check-snippets.py   # doc code equals the tested code
     - cd sdk/python && python -m unittest discover -s tests
@@ -92,18 +86,14 @@ python-sdk:
 
 typescript-sdk:
   extends: .sdk
-  image:
-    name: node:20
-    pull_policy: if-not-present
+  image: mirror.gcr.io/library/node:20
   script:
     - cd sdk/typescript && npm ci && npm test
     - cd eslint-plugin && npm ci && npm test   # the ESLint rules, and the sample servers linted with them
 
 java-sdk:
   extends: .sdk
-  image:
-    name: maven:3.9-eclipse-temurin-17
-    pull_policy: if-not-present
+  image: mirror.gcr.io/library/maven:3.9-eclipse-temurin-17
   script:
     - cd sdk/java
     - javac -Xlint:all -d out src/main/java/dev/dibs/*.java src/test/java/dev/dibs/DibsTest.java
@@ -123,18 +113,14 @@ java-sdk:
 
 dotnet-sdk:
   extends: .sdk
-  image:
-    name: mcr.microsoft.com/dotnet/sdk:9.0
-    pull_policy: if-not-present
+  image: mcr.microsoft.com/dotnet/sdk:9.0
   script:
     - cd sdk/dotnet && dotnet test Dibs.sln
 
 # The advanced React screen in a real browser (Chromium) against dibsd and each of the three sidecar backends.
 e2e-browser:
   extends: .sdk
-  image:
-    name: node:20
-    pull_policy: if-not-present
+  image: mirror.gcr.io/library/node:20
   script:
     - apt-get update -qq && apt-get install -y -qq chromium python3 python-is-python3 default-jdk-headless
     - export CHROME=/usr/bin/chromium
@@ -214,9 +200,7 @@ deny:
 
 # Scheduled: each fuzz target for a fixed budget (see fuzz/README.md). A crash fails the job and keeps its input.
 fuzz:
-  image:
-    name: rustlang/rust:nightly
-    pull_policy: if-not-present
+  image: mirror.gcr.io/rustlang/rust:nightly
   stage: test
   needs: []
   rules:
@@ -260,9 +244,7 @@ release-windows:
 
 # Static Linux binaries on tags (the image in the Dockerfile builds the same way).
 release-linux-musl:
-  image:
-    name: rust:1.88-alpine
-    pull_policy: if-not-present
+  image: mirror.gcr.io/library/rust:1.88-alpine
   stage: release
   needs: [rust]
   rules:
@@ -278,9 +260,7 @@ release-linux-musl:
 # The same static binaries for 64-bit ARM (Graviton, Ampere, Raspberry Pi, Apple silicon in Docker), cross-built with
 # zig as the linker because `ring` has C code. Not run as a program here: the runner is x86.
 release-linux-musl-arm64:
-  image:
-    name: rust:1.88
-    pull_policy: if-not-present
+  image: mirror.gcr.io/library/rust:1.88
   stage: release
   needs: [rust]
   rules:
@@ -300,7 +280,6 @@ release-linux-musl-arm64:
 .image:
   image:
     name: gcr.io/kaniko-project/executor:v1.23.2-debug
-    pull_policy: if-not-present
     entrypoint: [""]
   stage: release
   rules:
@@ -324,8 +303,7 @@ container-image-arm64:
 
 container-image:
   image:
-    name: mplatform/manifest-tool:alpine-v2.1.9
-    pull_policy: if-not-present
+    name: mirror.gcr.io/mplatform/manifest-tool:alpine-v2.1.9
     entrypoint: [""]
   stage: release
   needs: [container-image-amd64, container-image-arm64]
@@ -338,9 +316,7 @@ container-image:
 # Put the static dibsd into every SDK package directory, so the packing jobs (publishing, later) ship a test server
 # that runs without Rust. One run per platform: linux-x64 and linux-arm64 so far.
 bundle-dibsd:
-  image:
-    name: alpine:3.20
-    pull_policy: if-not-present
+  image: mirror.gcr.io/library/alpine:3.20
   stage: release
   needs: [release-linux-musl, release-linux-musl-arm64]
   rules:
@@ -363,9 +339,7 @@ bundle-dibsd:
 # exists: edit that one by hand, or delete it first.
 release-assets:
   stage: publish
-  image:
-    name: alpine:3.20
-    pull_policy: if-not-present
+  image: mirror.gcr.io/library/alpine:3.20
   needs: [release-linux-musl, release-linux-musl-arm64]
   rules:
     - if: $CI_COMMIT_TAG
@@ -386,9 +360,7 @@ release-assets:
 
 release:
   stage: publish
-  image:
-    name: registry.gitlab.com/gitlab-org/cli:latest
-    pull_policy: if-not-present
+  image: registry.gitlab.com/gitlab-org/cli:latest
   needs: [release-assets, container-image]
   rules:
     - if: $CI_COMMIT_TAG
@@ -433,9 +405,7 @@ release:
 
 publish-npm:
   extends: .publish
-  image:
-    name: node:20
-    pull_policy: if-not-present
+  image: mirror.gcr.io/library/node:20
   script:
     - cd sdk/typescript
     - npm ci && npm run build
@@ -444,9 +414,7 @@ publish-npm:
 
 publish-pypi:
   extends: .publish
-  image:
-    name: python:3.12
-    pull_policy: if-not-present
+  image: mirror.gcr.io/library/python:3.12
   script:
     - cd sdk/python
     - pip install build twine
@@ -458,9 +426,7 @@ publish-pypi:
 # pipeline file .gitlab-ci.yml, no environment) and hands back an upload token that lasts minutes. Manual, on tags.
 publish-pypi-org:
   extends: .publish
-  image:
-    name: python:3.12
-    pull_policy: if-not-present
+  image: mirror.gcr.io/library/python:3.12
   id_tokens:
     PYPI_ID_TOKEN:
       aud: pypi
@@ -478,9 +444,7 @@ publish-npm-org:
   extends: .publish
   # npm's Trusted Publishing accepts GitLab.com shared runners only (self-hosted ones are not supported yet)
   tags: [saas-linux-small-amd64]
-  image:
-    name: node:24
-    pull_policy: if-not-present
+  image: mirror.gcr.io/library/node:24
   id_tokens:
     NPM_ID_TOKEN:
       aud: "npm:registry.npmjs.org"
@@ -499,9 +463,7 @@ publish-npm-org:
 # profile name that owns the policy.
 publish-nuget-org:
   extends: .publish
-  image:
-    name: mcr.microsoft.com/dotnet/sdk:9.0
-    pull_policy: if-not-present
+  image: mcr.microsoft.com/dotnet/sdk:9.0
   id_tokens:
     NUGET_ID_TOKEN:
       aud: "https://www.nuget.org"
@@ -516,9 +478,7 @@ publish-nuget-org:
 
 publish-maven:
   extends: .publish
-  image:
-    name: maven:3.9-eclipse-temurin-17
-    pull_policy: if-not-present
+  image: mirror.gcr.io/library/maven:3.9-eclipse-temurin-17
   script:
     - cd sdk/java
     - |
@@ -541,9 +501,7 @@ publish-maven:
 # check the deployments there and press Publish, which cannot be undone.
 publish-maven-central:
   extends: .publish
-  image:
-    name: maven:3.9-eclipse-temurin-17
-    pull_policy: if-not-present
+  image: mirror.gcr.io/library/maven:3.9-eclipse-temurin-17
   script:
     - apt-get update -qq && apt-get install -y -qq gnupg > /dev/null
     - echo "$GPG_PRIVATE_KEY" | base64 -d | gpg --batch --import
@@ -561,9 +519,7 @@ publish-maven-central:
 
 publish-nuget:
   extends: .publish
-  image:
-    name: mcr.microsoft.com/dotnet/sdk:9.0
-    pull_policy: if-not-present
+  image: mcr.microsoft.com/dotnet/sdk:9.0
   script:
     - cd sdk/dotnet
     - dotnet pack Dibs.sln -c Release -o nupkg
@@ -574,9 +530,7 @@ publish-nuget:
 # page. Needs Pages switched on in Settings > General > Visibility, project features, permissions.
 pages:
   stage: release
-  image:
-    name: python:3.12-slim
-    pull_policy: if-not-present
+  image: mirror.gcr.io/library/python:3.12-slim
   needs: []
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
