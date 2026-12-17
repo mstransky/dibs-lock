@@ -378,8 +378,29 @@ bytes (+1.8%); no dependency was added, only versions in the lock file moved.
 
 Read it as no change within the noise of two rounds. The ops/s gains (the largest is many-keys with 20 clients) are not
 a claim that 0.6 is faster: the spread between rounds on this laptop is of the same size, and the code for `acquire`,
-`release` and `renew` did not change in 0.6 (the server only compares the op name with two more strings per request). A fresh 0.6 run on a quiet box should be checked
-against the Hetzner tables before 0.6.0 is tagged.
+`release` and `renew` did not change in 0.6 (the server only compares the op name with two more strings per request).
+
+## 0.5.0 against 0.6 on x86 (Hetzner ccx13, 2026-12-17)
+
+The quiet-box check for 0.6.0. One Hetzner ccx13 (2 dedicated vCPU AMD EPYC-Milan, Ubuntu 24.04, x86_64, fsn1), one
+`dibsd --dev` per run on loopback, release builds of the tag `v0.5.0` (`68f8e77`) and `2a53fc2` (0.6 with the review fixes),
+three rounds alternating the two, each with its own `dibs-bench`: `dibs-bench dibsd --clients 1,20 --secs 2` and
+`dibs-bench --core 1000,100000`. Median of three rounds, acquire reply (ping for the first two rows):
+
+| scenario | 0.5.0 ops/s | 0.6 ops/s | change | p50 0.5.0, 0.6 (us) |
+|---|---:|---:|---:|---:|
+| ping, 1 client | 34,592 | 34,450 | -0.4% | 28, 28 |
+| ping, 20 clients | 78,856 | 79,273 | +0.5% | 240, 241 |
+| many-keys, 1 client | 16,037 | 16,271 | +1.5% | 31, 30 |
+| many-keys, 20 clients | 34,473 | 34,758 | +0.8% | 287, 282 |
+| hot-key, 1 client | 16,024 | 16,298 | +1.7% | 31, 30 |
+| hot-key, 20 clients | 1,351 | 1,357 | +0.4% | 454, 446 |
+
+The engine alone: tick plus expire 0.7 ms on both at 1,000 keys, and 174 ms (0.5.0) against 174 ms (0.6) at 100,000 held
+keys; serialize 79 ms on both; the snapshot is 32.2 MB on both. Every row is within 2% and inside the spread between
+rounds, so 0.6 costs nothing measurable on the request path. The machine is a different one from the 2026-12-10 table
+(these absolute figures are higher there too: the 0.5.0 build gives 16,037 many-keys ops/s here), so compare the two
+columns of one table, not tables. Not measured: a three-node cluster with `acquire_many`.
 
 ## Not measured yet
 
