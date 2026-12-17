@@ -399,6 +399,16 @@ public final class DibsTest {
                 check(b.status("hm/2") == null, "released");
             });
 
+            test("a failed ack releases every key of the set", () -> {
+                Dibs a = as("a", "human"), b = as("b", "human");
+                a.sentOps = op -> { if ("renew".equals(op)) throw new IllegalStateException("ack failed"); };
+                boolean failed = false;
+                try { a.holdAll(List.of("hk/1", "hk/2", "hk/3")); } catch (IllegalStateException e) { failed = true; }
+                a.sentOps = null;
+                check(failed, "the call fails");
+                check(b.status("hk/1") == null && b.status("hk/2") == null && b.status("hk/3") == null, "none left held");
+            });
+
             test("holdAll names every blocker from one acquire_many and takes nothing", () -> {
                 Dibs a = as("a", "human"), b = as("b", "human"), c = as("c", "human");
                 try (Lease l2 = b.hold("hn/2"); Lease l3 = c.hold("hn/3")) {

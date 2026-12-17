@@ -367,6 +367,9 @@ public sealed class DibsClient : IDibsClient
         }
     }
 
+    /// <summary>For tests in this assembly: runs before each ack of a set taken with acquire_many.</summary>
+    internal Func<string, Task>? BeforeSetAck;
+
     internal int ManyTries; // for tests: how often HoldAllAsync asked the server for acquire_many
     private long _manyOffUntil; // Environment.TickCount64 before which HoldAllAsync does not try the server's acquire_many
 
@@ -415,6 +418,7 @@ public sealed class DibsClient : IDibsClient
             {
                 var key = lease.Key;
                 var token = lease.Token;
+                if (BeforeSetAck is { } before) await before(key);
                 lease.Start();
                 // the ack right after a grant (design rule 5)
                 var ack = await CallAsync(c => c.RenewAsync(key, token, ct), o.Window, ct);

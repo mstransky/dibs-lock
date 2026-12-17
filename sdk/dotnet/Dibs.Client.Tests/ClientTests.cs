@@ -242,6 +242,19 @@ public class ClientTests : IClassFixture<ServerFixture>
     }
 
     [Fact]
+    public async Task HoldAll_a_failed_ack_releases_every_key_of_the_set()
+    {
+        var p = Key();
+        await using var a = await NewClient("alice");
+        await using var b = await NewClient("bob");
+        ((DibsClient)a).BeforeSetAck = _ => throw new InvalidOperationException("ack failed");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => a.HoldAllAsync([p + "/1", p + "/2", p + "/3"]));
+        ((DibsClient)a).BeforeSetAck = null;
+        foreach (var k in new[] { "/1", "/2", "/3" })
+            Assert.Equal(JsonValueKind.Null, (await b.StatusAsync(p + k)).ValueKind);
+    }
+
+    [Fact]
     public async Task HoldAll_with_a_busy_key_holds_nothing_and_names_every_blocker()
     {
         var p = Key();

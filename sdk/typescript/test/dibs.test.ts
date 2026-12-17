@@ -234,7 +234,7 @@ async function main() {
             assert.deepEqual(e.blocked.map((x: DibsBusy) => [x.key, x.owner?.id]), [["hb/2", "bob"], ["hb/4", "carol"]]);
             return true;
           });
-          assert.deepEqual([await b.status("hb/1"), await b.status("hb/3")], [null, null]);
+          assert.deepStrictEqual([await b.status("hb/1"), await b.status("hb/3")], [null, null]);
         } finally { await l2.release(); await l4.release(); }
       },
       async "holdAll keeps keys this client already holds, also when it fails"() {
@@ -249,6 +249,14 @@ async function main() {
         await leases[1].release(); await leases[2].release();
         assert.equal((await b.status("hc/1"))!.owner.actor.id, "alice");
         await mine.release();
+      },
+      async "a failed ack releases every key of the set"() {
+        const a = await c(as("alice")), b = await c(as("bob"));
+        const real = a.send.bind(a);
+        (a as any).send = (req: any) => { if (req.op === "renew") throw new Error("ack failed"); return real(req); };
+        await assert.rejects(a.holdAll(["hk/1", "hk/2", "hk/3"]), /ack failed/);
+        (a as any).send = real;
+        assert.deepStrictEqual([await b.status("hk/1"), await b.status("hk/2"), await b.status("hk/3")], [null, null, null]);
       },
       async "holdAll ignores the queue option and never waits"() {
         const a = await c(as("alice")), b = await c(as("bob"));
