@@ -66,7 +66,9 @@ Take **B**.
 - **Speed.** The check pass is N hash lookups and the take pass is N inserts, in one apply. `Acquire` is unchanged.
 
 ## Consequences
-- A set of N keys costs about one hold on a cluster; the half-taken window is gone for clients that use it.
+- The grant of a set is one replicated write and the half-taken window is gone for clients that use it. Measured on three
+  fsync nodes (performance.md) the SDK call is about 1.8 times faster for 8 keys, not as fast as one hold: each key's ack
+  and release is still its own write. A batched ack and release would need a further op and the same capability check.
 - A new `Command` variant, two reply shapes, one peer request (`Caps`) and one kill switch. SDKs try the op in `holdAll`
   and fall back to one `acquire` per key on `bad_request`, remembered for 30 s. The SDKs build the request themselves, so a
   malformed one is not expected; a capabilities request was not needed.

@@ -935,6 +935,18 @@ title/42: held by alice (human), token 7, lease ends in 24s
     <tr><td>What does a reservation change?</td><td>Its owner cannot delegate, so the request shows the time left on the reservation; only an administrator can end it.</td></tr>
   </table>
   <div class="callout"><b>Dibs never decides.</b> A request is a message with a place to live. The owner, a person or an agent, answers it, and your application decides who may break. The version check at your database stays the last word.</div>
+
+  <h3 id="several-keys">8c. Several keys at once: all or nothing</h3>
+  <p>A transfer touches two accounts, a refactor ten files. Taking them one at a time can deadlock when two callers take them in opposite order, and waiting for one key while holding another is how deadlocks start. So a set is <b>never queued</b>: you get every key, or none and a list of who is in the way.</p>
+  <table>
+    <tr><th>Question</th><th>Answer</th></tr>
+    <tr><td>How do I ask?</td><td><code>holdAll</code> / <code>guardAll</code> in the SDKs (<code>hold_all</code>, <code>HoldAllAsync</code>), 1 to 32 keys. Under the hood the server op is <code>acquire_many</code> (0.6, ADR 0014): one replicated step, reply <code>owners</code> or <code>busy_many</code>.</td></tr>
+    <tr><td>What if one key is busy?</td><td>Nothing is taken. The error names every blocked key with its owner, the time left on that lease and the queue depth, so you can tell the person who is in the way.</td></tr>
+    <tr><td>What if the server is older?</td><td>The SDK sees <code>bad_request</code> and takes the keys one by one in sorted order, giving back what it took if one is busy. The caller sees the same result; only the half-taken moment in between is visible to others. A cluster answers the same way until every node is upgraded.</td></tr>
+    <tr><td>What does it cost?</td><td>On three fsync nodes a set of 8 took about 78 ms against 140 ms one by one, because each key's ack is still its own write (see <a href="#speed-real">the numbers</a> and <code>docs/performance.md</code>).</td></tr>
+    <tr><td>Keys I already hold?</td><td>Reused, and never released by the call. The same goes for a key the same actor holds through another client.</td></tr>
+  </table>
+  <div class="callout"><b>Still not correctness.</b> Holding the set tells everyone the records are being worked on. Your database's version check on each write is still what protects them.</div>
 </section>
 
 <!-- ============================================================ 9 -->

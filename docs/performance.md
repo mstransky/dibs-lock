@@ -410,15 +410,21 @@ gap is an upper bound).
 
 ## Taking several keys with `hold_all`
 
-The SDK helper (`holdAll`, `hold_all`, `HoldAllAsync`) takes the keys one by one, so its cost is N times one hold (an
-acquire plus the ack) and N releases. Python SDK, one client, same laptop, release build, p50 of 15–60 rounds:
+The SDK helper (`holdAll`, `hold_all`, `HoldAllAsync`) has two paths. Against a server without `acquire_many` (0.5 or
+older, `--disable-acquire-many`, or a cluster still being upgraded) it takes the keys one by one: N acquires, N acks and N
+releases. Against 0.6 it sends one `acquire_many`, then acks each grant with a `renew` (design rule 5). Python SDK, one
+client, Windows laptop, release build of `ebcead5`, p50 of 15 rounds (8 on the clusters), 2026-12-17; the three nodes are
+local processes with their own `--data` directories and fsync:
 
-| server | N = 1 | N = 8 | N = 32 | release of N = 8 |
-|---|---:|---:|---:|---:|
-| 1 node, in memory | 0.34 ms | 2.8 ms | 11.4 ms | 1.0 ms |
-| 3 nodes, `--no-flush` | 1.4 ms | 7.6 ms | 30 ms | 3.3 ms |
-| 3 nodes, fsync | 17 ms | 139 ms | 573 ms | 70 ms |
+| server | path | N = 1 | N = 8 | N = 32 | release of N = 8 | release of N = 32 |
+|---|---|---:|---:|---:|---:|---:|
+| 1 node, in memory | one by one | 0.9 ms | 3.2 ms | 12.2 ms | 1.0 ms | 4.3 ms |
+| 1 node, in memory | `acquire_many` | 0.7 ms | 2.2 ms | 8.4 ms | 1.1 ms | 4.2 ms |
+| 3 nodes, fsync | one by one | 18.5 ms | 140 ms | 564 ms | 67 ms | 276 ms |
+| 3 nodes, fsync | `acquire_many` | 17.9 ms | 78 ms | 283 ms | 65 ms | 278 ms |
 
-On one node or without fsync the helper is fine. With fsync every key is two flushed writes, so eight keys take about
-140 ms. A server-side `acquire_many` would cut that to about the cost of one hold, but it changes the Raft log format
-(an old follower cannot apply the new entry), so it is not built yet.
+`acquire_many` takes a set of 8 about 1.8 times as fast on three fsync nodes, and a set of 32 about 2 times, not "about the
+cost of one hold" as ADR 0014 first hoped. The grant itself is one flushed write, but each key's ack is still a replicated
+`renew` (about 9 ms on this laptop), so N acks remain. The release has the same shape: N releases, N flushed writes. A
+batched ack and a batched release would be the next step (an ADR 0014 follow-up: a protocol change, so it needs the same
+capability check). On one node, or without fsync, the one-by-one path was already fine and the gain is about 30%.

@@ -676,9 +676,10 @@ linearizable reads, simultaneous-owner check in the 20-way test (see M3).
 All of these change what the replicated state machine does, so each needs the Raft-compatibility question answered first
 (an old follower cannot apply a new log entry, and a rolling upgrade or a downgrade must stay safe). None is started.
 
-- **Server-side `acquire_many`.** All or nothing, no queue, optional `reserve_ms`. Would cut a set of N keys on three nodes
-  to about the cost of one hold (see [performance.md](performance.md)). Open: the log entry, the auth and `reserve_ms`
-  check, record-limit handling, the reply shape. The SDK `holdAll` stays as the fallback.
+- **Server-side `acquire_many`** is built (0.6, ADR 0014) and the four SDKs use it in `holdAll`, with the one-by-one path
+  as the fallback. Measured on three fsync nodes it makes a set of 8 about 1.8 times faster, not as fast as one hold, because
+  the N acks and N releases are still one write each (see [performance.md](performance.md)). Open: a batched ack and a
+  batched release (`renew_many`, `release_many`), which would need the same capability check.
 - **Renew with `reacquire`.** If the claim is gone but the key is free, grant it again to the same actor in one step and say
   so; otherwise answer lost. Today a client does it in two calls and can lose the race between them.
 - **A reason when a claim is gone.** `unknown_token` with `reason` (`expired`, `released`, `broken`, `not_acked`) and `by`,
