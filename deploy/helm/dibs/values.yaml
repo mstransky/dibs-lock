@@ -1,6 +1,6 @@
 image:
-  repository: registry.gitlab.com/mstransky/dibs-lock   # published on tags once the image job exists (roadmap M5)
-  tag: ""            # defaults to the chart's appVersion
+  repository: registry.gitlab.com/mstransky/dibs-lock   # public; every release tag (v0.6.0, ...) and latest, amd64 and arm64
+  tag: ""            # defaults to v plus the chart's appVersion (the image tags carry the v, as the git tags do)
   pullPolicy: IfNotPresent
 # Extra dibsd flags, for example ["--max-queue", "50", "--audit-log", "-"]. The listen, data and admin flags are set by the chart.
 extraArgs: []
