@@ -398,9 +398,8 @@ three rounds alternating the two, each with its own `dibs-bench`: `dibs-bench di
 
 The engine alone: tick plus expire 0.7 ms on both at 1,000 keys, and 174 ms (0.5.0) against 174 ms (0.6) at 100,000 held
 keys; serialize 79 ms on both; the snapshot is 32.2 MB on both. Every row is within 2% and inside the spread between
-rounds, so 0.6 costs nothing measurable on the request path. The machine is a different one from the 2026-12-10 table
-(these absolute figures are higher there too: the 0.5.0 build gives 16,037 many-keys ops/s here), so compare the two
-columns of one table, not tables. Not measured: a three-node cluster with `acquire_many`.
+rounds, so 0.6 costs nothing measurable on the request path. The absolute figures are higher than in the 2026-12-10 table (0.5.0 many-keys, 1 client: 16,037 here, 11,689 then), so a
+fresh box differs from an older one; compare the two columns of one table, not tables. Not measured: a three-node cluster with `acquire_many`.
 
 ## Not measured yet
 
