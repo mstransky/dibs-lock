@@ -14,10 +14,10 @@
   <properties>
     <java.version>11</java.version>
     <!-- the published version; CI passes -Ddibs.version=<the one it just built> so it does not download -->
-    <dibs.version>0.5.0</dibs.version>
+    <dibs.version>0.6.0</dibs.version>
   </properties>
   <repositories>
-    <!-- the Dibs Java packages, 0.5.0, are in the GitLab Package Registry (readable without a login) -->
+    <!-- the Dibs Java packages, 0.6.0, are in the GitLab Package Registry (readable without a login) -->
     <repository>
       <id>dibs-gitlab</id>
       <url>https://gitlab.com/api/v4/projects/mstransky%2Fdibs-lock/packages/maven</url>
